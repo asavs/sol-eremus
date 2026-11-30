@@ -281,6 +281,21 @@ class PackTests(unittest.TestCase):
             with self.subTest(data=replacement), self.assertRaises(ValueError):
                 Pack(self.root).verify()
 
+    def test_inert_lua_archival_and_other_non_gameplay_data_stay_opaque(self):
+        for category, semantics, data in [
+            ("inertLua", "inert-lua-token-stream", {"tokens": ["dofile"], "interpreted": False,
+                                                     "declarations": [{"name": "dofile", "kind": "call-site"}]}),
+            ("archivalPropertyCsv", "archival-csv-not-authoritative", {"records": [{"values": ["unused", ""]}]}),
+            ("additionalDeclarations", "additional-literal-format", {"uninterpreted": ["unchanged"]}),
+        ]:
+            row = {"source": "server", "path": "File.txt", "category": category, "status": "parsed",
+                   "asset": "tables/decl.json", "semantics": semantics, "count": 1}
+            self.docs["tables"]["files"] = [row]
+            self.write(row["asset"], {**row, "schema": NS + "table/v1", "data": data})
+            self.commit_catalogs()
+            with self.subTest(category=category):
+                self.assertEqual(Pack(self.root).verify().tables["server", "File.txt"]["data"], data)
+
 
 if __name__ == "__main__":
     unittest.main()

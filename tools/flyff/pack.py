@@ -105,6 +105,8 @@ _ORDERED_DATA = {
     "worldRegions": ("typed-rgn-regions-and-respawns", "records", list),
     "soundDeclarations": ("ordered-audio-id-file-pairs", "records", list),
     "itemSummons": ("literal-summon-declarations", "records", list),
+    "archivalPropertyCsv": ("archival-csv-not-authoritative", "records", list),
+    "inertLua": ("inert-lua-token-stream", "declarations", list),
 }
 
 
@@ -142,10 +144,11 @@ def _table_data(row, path):
         expected, field, container = _ORDERED_DATA[category]
         _require(semantics == expected and isinstance(data.get(field), container)
                  and len(data[field]) == row["count"], f"bad {category} table data: {path}")
-    else:
-        _require(semantics in ("ordered-tokens", "ordered-tokens-and-selected-fields")
-                 and isinstance(data.get("tokens"), list) and all(isinstance(t, str) for t in data["tokens"]),
-                 f"unsupported or malformed token table: {path}")
+    if semantics in ("ordered-tokens", "ordered-tokens-and-selected-fields", "inert-lua-token-stream"):
+        _require(isinstance(data.get("tokens"), list) and all(isinstance(t, str) for t in data["tokens"]),
+                 f"malformed token table: {path}")
+    if category == "inertLua":
+        _require(data.get("interpreted") is False, f"invalid inert Lua data: {path}")
     return data
 
 
