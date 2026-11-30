@@ -38,8 +38,11 @@ hz_internal void ff_media_init(FfMedia *m, Allocator *allocator, AssetSystem *as
     m->audio = audio_system_init(allocator, &(AudioSystemDesc){
         .voice_pool = 128, .max_active = 32, .source_pool = FF_CUES_COUNT + 1});
     for (u32 i = 0; i < FF_CUES_COUNT; i++)
-      if (ff_cues[i].asset)
+      if (ff_cues[i].asset) {
         m->sources[i] = audio_source_from_asset(&m->audio, assets, ff_cues[i].asset);
+        if (ff_cues[i].music)
+          audio_bus_set_tap(&m->audio, AUDIO_BUS_MUSIC, true);
+      }
   }
 }
 

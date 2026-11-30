@@ -35,6 +35,10 @@ Inspect the local render at `out/screenshot_commands.png` and the runtime log. I
 
 In a window, use WASD to move the focus over prepared terrain, hold the right mouse button to orbit, scroll to zoom, and press F to preview the first selected SFX. The log distinguishes a music voice from an accepted SFX request and reports when the player's MTI clock advances on every part. A changing palette count is evidence of evaluated skinning, not a comparison against native-client frames.
 
+Press M to cycle between the player and other bindings with explicitly selected motions. This inspects the model and its first selected clip at the current focus. It does not instantiate a monster from a region rectangle or claim that a creature would spawn there.
+
+For ordinary O3D draw blocks the private cook uses the recorded effect flags and amount, following the native [SetState](https://github.com/NukeZero/Flyff-v15/blob/937ca24f966410e13a1a8f8330261b49d5751c51/Source/Source/_Common/Object3D.cpp#L2764-L2821) branch. Diffuse material alpha alone does not enable transparency. This leaves the sealed GLBs unchanged and doesn't emulate instance fades, nighttime additive passes or effects.
+
 ## Reproduce without retail data
 
 Run from the repository root. This explicit test generator writes into a **new** directory; the runtime never invokes it. Its plane has external PNG and vertex-buffer dependencies, and its two static marker placements share one GLB. The selected tile has a nonzero origin so adding that origin twice fails the placement check.

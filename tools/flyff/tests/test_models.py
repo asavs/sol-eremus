@@ -12,6 +12,25 @@ from tools.flyff.tests import rig_fixture as rig
 from tools.flyff.tests import smoke_pack as smoke
 
 
+def with_affine_parents(doc):
+    nodes = doc["nodes"]
+    skin = doc["skins"][0]
+    root, tip = skin["joints"]
+    outer, inner = len(nodes), len(nodes) + 1
+    names = {str(i): f"authored_helper_{i}" for i in range(2)}
+    nodes.extend({"name": names[str(i)], "extras": {"sourceJointIndex": i, "role": "affineParent"},
+                  "children": [j]} for i, j in enumerate((root, tip)))
+    nodes[root]["children"] = [inner]
+    skin["skeleton"] = outer
+    doc["scenes"][0]["nodes"].remove(root)
+    doc["scenes"][0]["nodes"].append(outer)
+    doc["extras"] = {"flyffRig": {"skeleton": {"affineParents": names}}}
+    if "animations" in doc:
+        for h in (outer, inner):
+            doc["animations"][0]["channels"].append({"sampler": 0, "target": {"node": h, "path": "translation"}})
+    return doc
+
+
 class ModelCookTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -88,6 +107,62 @@ class ModelCookTests(unittest.TestCase):
             with self.subTest(defect=defect), self.assertRaises(ValueError):
                 models.stage_models(self.pack, (), self.selection, self.dest)
 
+    def test_affine_channels_map_by_declared_helper_index_and_exact_hierarchy(self):
+        mesh, data = rig.scene("Upper")
+        with_affine_parents(mesh)
+        signature = models._rig(mesh, data)
+        clip, binary = rig.scene("motion")
+        with_affine_parents(clip)
+        staged = copy.deepcopy(mesh)
+        models._attach(staged, bytearray(data), signature, clip, binary, "selection")
+        channels = staged["animations"][0]["channels"]
+        self.assertEqual([staged["nodes"][c["target"]["node"]]["name"] for c in channels],
+                         ["fixture_tip", "authored_helper_0", "authored_helper_1"])
+        self.assertEqual(staged["skins"], mesh["skins"])
+        self.assertEqual(staged["meshes"], mesh["meshes"])
+        for defect in ["index", "name", "parent", "metadata", "unknown", "local"]:
+            bad = copy.deepcopy(clip)
+            if defect == "index":
+                bad["nodes"][2]["extras"]["sourceJointIndex"] = 1
+            elif defect == "name":
+                bad["nodes"][2]["name"] = "unrelated"
+                bad["extras"]["flyffRig"]["skeleton"]["affineParents"]["0"] = "unrelated"
+            elif defect == "parent":
+                bad["nodes"][0]["children"].clear()
+            elif defect == "metadata":
+                bad["extras"]["flyffRig"]["skeleton"]["affineParents"]["0"] = "wrong"
+            elif defect == "local":
+                bad["nodes"][2]["scale"] = [1, 2, 0.5]
+            else:
+                bad["nodes"].append({"name": "lookalike"})
+                bad["animations"][0]["channels"][-1]["target"]["node"] = len(bad["nodes"])-1
+            with self.subTest(defect=defect), self.assertRaises(ValueError):
+                models._attach(copy.deepcopy(mesh), bytearray(data), signature, bad, binary, "rejected")
+
+    def test_private_helper_palette_extends_original_order_and_uses_child_inverse_bind(self):
+        doc, data = rig.scene("Upper")
+        with_affine_parents(doc)
+        skin = doc["skins"][0]
+        weighted = list(skin["joints"])
+        influences = copy.deepcopy(doc["meshes"])
+        matrix = doc["accessors"][skin["inverseBindMatrices"]]
+        offset = doc["bufferViews"][matrix["bufferView"]]["byteOffset"]
+        offset += matrix.get("byteOffset", 0)
+        struct.pack_into("<f", data, offset + 12*4, -7)
+        doc["nodes"][weighted[0]]["translation"] = [2,3,4]
+        doc["nodes"][weighted[0]]["rotation"] = [0,0,1,0]
+        original = bytes(data)
+        models._promote_helpers(doc, data, models._rig(doc, data))
+        self.assertEqual(skin["joints"], [*weighted, 3, 4])
+        self.assertEqual(doc["meshes"], influences)
+        self.assertEqual(data[:len(original)], original)
+        acc = doc["accessors"][skin["inverseBindMatrices"]]
+        self.assertEqual(acc["count"], 4)
+        start = doc["bufferViews"][acc["bufferView"]]["byteOffset"]
+        self.assertEqual(data[start:start+128], original[offset:offset+128])
+        self.assertEqual(struct.unpack_from("<16f", data, start+128),
+                         (-1,0,0,0, 0,-1,0,0, 0,0,1,0, 9,3,4,1))
+
     def test_no_single_mesh_inference_from_null_or_source_alias(self):
         for change in ({"parts": ["AbsentSlot"]}, {"motions": ["MTI_Absent"]},
                        {"parts": [{"binding": "4:95001", "slot": "Upper"}]}):
@@ -127,3 +202,46 @@ class ModelCookTests(unittest.TestCase):
         self.assertEqual(len(doc["animations"]), 1)
         with self.assertRaisesRegex(ValueError, "unknown binding: 5:99"):
             models.prepare_models(self.pack, placements, {"model_motions": {"5:99": [rig.TOKEN]}})
+
+    def test_native_opacity_uses_only_ordinary_o3d_draw_state(self):
+        base, _ = rig.scene("Upper")
+        base["extras"] = {"flyffO3D": {}}
+        material = base["materials"][0]
+        material.update(alphaMode="BLEND", alphaCutoff=0.42, doubleSided=True)
+        pbr = material["pbrMetallicRoughness"]
+        pbr["baseColorFactor"] = [0.2, 0.4, 0.6, 0]
+        pbr["baseColorTexture"] = {"index": 0}
+        for bits, amount, mode, a, cutoff in [(0, 0, "OPAQUE", 1, None), (4, 19, "OPAQUE", 1, None),
+                                               (2, 255, "MASK", 1, 176/255), (6, 63, "BLEND", 63/255, None),
+                                               (2, 0, "BLEND", 0, None)]:
+            with self.subTest(bits=bits, amount=amount):
+                doc = copy.deepcopy(base)
+                mat = doc["materials"][0]
+                mat["extras"] = {"flyffEffectFlags": bits, "flyffAmount": amount}
+                models._native_opacity(doc, None)
+                self.assertEqual(mat["alphaMode"], mode)
+                self.assertEqual(mat.get("alphaCutoff"), cutoff)
+                self.assertEqual(mat["pbrMetallicRoughness"], {**pbr, "baseColorFactor": [0.2,0.4,0.6,a]})
+                self.assertTrue(mat["doubleSided"])
+        for extras in ({}, {"flyffAmount": 0}, {"flyffEffectFlags": 0}, {"flyffEffectFlags": 8, "flyffAmount": 0}):
+            doc = copy.deepcopy(base)
+            doc["materials"][0]["extras"] = extras
+            before = copy.deepcopy(doc)
+            models._native_opacity(doc, None)
+            self.assertEqual(doc, before)
+        doc = copy.deepcopy(base)
+        doc["materials"][0]["extras"] = {"flyffEffectFlags": 0, "flyffAmount": 0}
+        doc["extras"].clear()
+        before = copy.deepcopy(doc)
+        models._native_opacity(doc, None)
+        self.assertEqual(doc, before)
+        doc["extras"]["flyffO3D"] = {}
+        rigid = {"mesh": 0, "extras": {"sourceObjectID": 7}}
+        doc["nodes"].append(rigid)
+        desc = {"lods": [{"level": 0, "objects": [{"objectId": 7, "typeFlags": 0x80000000}]}]}
+        before = copy.deepcopy(doc)
+        models._native_opacity(doc, desc)
+        self.assertEqual(doc, before)
+        desc["lods"][0]["objects"][0]["typeFlags"] = 0
+        models._native_opacity(doc, desc)
+        self.assertEqual(doc["materials"][0]["alphaMode"], "OPAQUE")

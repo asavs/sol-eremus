@@ -66,10 +66,23 @@ def _rig(doc, blob):
     _require(joints and len(joints) == len(set(joints)), "duplicate or missing CHR joints")
     order = {node: i for i, node in enumerate(joints)}
     parents = {}
+    helpers = {}
     for i, node in enumerate(nodes):
         for child in node.get("children", []):
             _require(child not in parents, "multiple glTF parents")
             parents[child] = i
+        extras = node.get("extras", {})
+        if extras.get("role") == "affineParent":
+            index = extras.get("sourceJointIndex")
+            joint = _index(joints, index, "affine helper source joint")
+            _require(i not in order and index not in helpers and node.get("children") == [joint]
+                     and "mesh" not in node and "skin" not in node and isinstance(node.get("name"), str)
+                     and node["name"], "invalid or ambiguous affine helper")
+            helpers[index] = i
+    declared = doc.get("extras", {}).get("flyffRig", {}).get("skeleton", {}).get("affineParents")
+    if declared is not None:
+        _require(declared == {str(index): nodes[h]["name"] for index, h in helpers.items()},
+                 "affine helper identity differs from rig metadata")
     acc = _index(doc["accessors"], skins[0]["inverseBindMatrices"], "inverse bind accessor")
     _require(acc["count"] == len(joints) and acc["type"] == "MAT4" and acc["componentType"] == 5126
              and "sparse" not in acc, "invalid CHR inverse bind matrix accessor")
@@ -89,17 +102,61 @@ def _rig(doc, blob):
             _require(parent not in seen, "cyclic glTF joint ancestry")
             seen.add(parent)
             extra = nodes[parent]
-            path.append(tuple(tuple(extra.get(k, d)) for k, d in _LOCAL))
+            e = extra.get("extras", {})
+            path.append((extra.get("name"), e.get("role"), e.get("sourceJointIndex"), parent == skins[0].get("skeleton"),
+                         tuple(tuple(extra.get(k, d)) for k, d in _LOCAL)))
             parent = parents.get(parent)
         local = tuple(tuple(node.get(k, d)) for k, d in _LOCAL)
         name = node.get("name")
         _require(isinstance(name, str) and name, "unnamed CHR joint")
-        signature.append((name, order.get(parent, -1), tuple(path), local, bind))
-    _require(len({s[0] for s in signature}) == len(joints), "ambiguous CHR joint names")
-    return tuple(signature), joints
+        extras = node.get("extras", {})
+        source_index = extras.get("sourceJointIndex", i)
+        _require(type(source_index) is int and source_index == i, "named joint has wrong CHR index")
+        signature.append((name, extras.get("sourceJointName"), nodeid == skins[0].get("skeleton"),
+                          order.get(parent, -1), tuple(path), local, bind))
+    targets = joints + [helpers[index] for index in sorted(helpers)]
+    _require(len({nodes[i]["name"] for i in targets}) == len(targets), "ambiguous CHR joint/helper names")
+    return tuple(signature), targets
 
 
 _LOCAL = (("matrix", ()), ("translation", (0, 0, 0)), ("rotation", (0, 0, 0, 1)), ("scale", (1, 1, 1)))
+
+
+def _local_matrix(node):
+    if "matrix" in node:
+        return node["matrix"]
+    x, y, z, w = node.get("rotation", (0, 0, 0, 1))
+    sx, sy, sz = node.get("scale", (1, 1, 1))
+    return ((1-2*(y*y+z*z))*sx, 2*(x*y+z*w)*sx, 2*(x*z-y*w)*sx, 0,
+            2*(x*y-z*w)*sy, (1-2*(x*x+z*z))*sy, 2*(y*z+x*w)*sy, 0,
+            2*(x*z+y*w)*sz, 2*(y*z-x*w)*sz, (1-2*(x*x+y*y))*sz, 0,
+            *node.get("translation", (0, 0, 0)), 1)
+
+
+def _promote_helpers(doc, binary, rig):
+    """Keep skin indices intact; Kaigen drops non-skin tracks above its first joint."""
+    signature, targets = rig
+    skin = doc["skins"][0]
+    joints = skin["joints"]
+    helpers = targets[len(joints):]
+    if not helpers:
+        return
+    offset = len(binary) + (-len(binary) % 4)
+    binary.extend(b"\0" * (offset - len(binary)))
+    matrices = [entry[-1] for entry in signature]
+    for h in helpers:
+        j = doc["nodes"][h]["extras"]["sourceJointIndex"]
+        local, inverse = _local_matrix(doc["nodes"][joints[j]]), matrices[j]
+        # G_joint = G_helper * L_joint, so inverse(G_helper) = L_joint * inverse(G_joint).
+        matrices.append(tuple(sum(local[k*4+r] * inverse[c*4+k] for k in range(4))
+                              for c in range(4) for r in range(4)))
+    for matrix in matrices:
+        binary.extend(struct.pack("<16f", *matrix))
+    view = len(doc["bufferViews"])
+    doc["bufferViews"].append({"buffer": 0, "byteOffset": offset, "byteLength": len(matrices)*64})
+    skin["inverseBindMatrices"] = len(doc["accessors"])
+    doc["accessors"].append({"bufferView": view, "componentType": 5126, "type": "MAT4", "count": len(matrices)})
+    skin["joints"] = [*joints, *helpers]
 
 
 def _mesh(doc, ref):
@@ -112,6 +169,42 @@ def _mesh(doc, ref):
             _index(doc.get("materials", []), prim.get("material"), "source material")
 
 
+def _native_opacity(doc, geometry):
+    if "flyffO3D" not in doc.get("extras", {}):
+        return
+    normal, special = set(), set()
+    rigid = {}
+    if geometry:
+        for lod in geometry.get("lods", []):
+            if lod["level"] == 0:
+                for obj in lod["objects"]:
+                    rigid.setdefault(obj["objectId"], set()).add(obj["typeFlags"])
+    for node in doc["nodes"]:
+        if "mesh" not in node:
+            continue
+        object_id = node.get("extras", {}).get("sourceObjectID")
+        # RenderNormal bypasses SetState for native additive light objects (typeFlags bit 31).
+        ordinary = "skin" in node or rigid.get(object_id) == {0}
+        slots = normal if ordinary else special
+        slots.update(p["material"] for p in doc["meshes"][node["mesh"]]["primitives"])
+    for index in normal - special:
+        material = doc["materials"][index]
+        extras = material.get("extras", {})
+        flags, amount = extras.get("flyffEffectFlags"), extras.get("flyffAmount")
+        if type(flags) is not int or flags not in (0, 2, 4, 6) or type(amount) is not int:
+            continue
+        opacity = bool(flags & 2)
+        if opacity:
+            _require(0 <= amount <= 255, "invalid native opacity amount")
+        factor = material.setdefault("pbrMetallicRoughness", {}).setdefault("baseColorFactor", [1, 1, 1, 1])
+        factor[3] = amount / 255 if opacity else 1
+        if opacity and amount == 255:
+            material.update(alphaMode="MASK", alphaCutoff=176/255)
+        else:
+            material["alphaMode"] = "BLEND" if opacity else "OPAQUE"
+            material.pop("alphaCutoff", None)
+
+
 def _clip(doc):
     anims = doc.get("animations", [])
     _require(not doc.get("meshes") and len(anims) == 1 and anims[0].get("channels"),
@@ -121,10 +214,10 @@ def _clip(doc):
 
 
 def _attach(doc, binary, rig, motion, data, alias):
-    signature, joints = rig
+    signature, nodes = rig
     other, targets = _rig(motion, data)
     _require(signature == other, "motion CHR differs in joint order, names, parents or binds")
-    target_map = dict(zip(targets, joints))
+    target_map = dict(zip(targets, nodes, strict=True))
     anim = _clip(motion)
     accmap, viewmap = {}, {}
 
@@ -151,7 +244,7 @@ def _attach(doc, binary, rig, motion, data, alias):
     for channel in anim["channels"]:
         target = channel["target"]
         _require(target.get("node") in target_map and target["path"] in {"translation", "rotation", "scale"},
-                 "CHR animation targets a non-joint or unsupported property")
+                 "CHR animation targets an unbound non-joint or unsupported property")
         _index(anim["samplers"], channel["sampler"], "motion sampler")
         channels.append({**channel, "target": {**target, "node": target_map[target["node"]]}})
     samplers = [{**s, "input": copy_accessor(s["input"]), "output": copy_accessor(s["output"])} for s in anim["samplers"]]
@@ -175,6 +268,7 @@ class Plan:
     motions: list = field(default_factory=list)
     jobs: dict = field(default_factory=dict)
     assemblies: dict = field(default_factory=dict)
+    geometry: dict = field(default_factory=dict)
 
 
 def _tokens(value, name):
@@ -184,7 +278,8 @@ def _tokens(value, name):
 
 
 def _plan(pack, keys, selection):
-    catalog = pack.catalog("models")["bindings"]
+    models = pack.catalog("models")
+    catalog = models["bindings"]
     player = selection.get("player")
     wanted = set(keys)
     if player is not None:
@@ -268,6 +363,13 @@ def _plan(pack, keys, selection):
                                      by_id.get(ident) == {mref}))
             plan.draws.append((variant, slot, render_key, start, len(motions)))
         plan.bindings.append((typ, idx, status, first, len(sources)))
+    for mesh in models.get("meshes", {}).values():
+        if mesh.get("geometry"):
+            for variant in mesh["variants"]:
+                ref = variant.get("asset")
+                if ref in plan.jobs:
+                    _require(plan.geometry.setdefault(ref, mesh["geometry"]) == mesh["geometry"],
+                             f"conflicting geometry descriptors for {ref}")
     return plan
 
 
@@ -294,6 +396,7 @@ def stage_models(pack, keys, selection, staged_pack_root):
         source = pack.path(ref)
         doc, data = _glb(source)
         _mesh(doc, ref)
+        _native_opacity(doc, pack.json(plan.geometry[ref]) if ref in plan.geometry else None)
         prefix = _alias(ref)
         for table in ("materials", "images"):
             for i, item in enumerate(doc.get(table, [])):
@@ -312,6 +415,8 @@ def stage_models(pack, keys, selection, staged_pack_root):
                 motion, buf = _glb(pack.path(mref))
                 _attach(doc, binary, sig, motion, buf, alias)
                 existing.add(alias)
+        if clips or ref in plan.assemblies:
+            _promote_helpers(doc, binary, sig)
         dest = Path(staged_pack_root) / ref
         _require(dest.resolve() != source.resolve(), "cook views must not modify the manifest pack")
         dest.parent.mkdir(parents=True, exist_ok=True)

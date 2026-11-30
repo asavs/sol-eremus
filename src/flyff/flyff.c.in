@@ -45,6 +45,7 @@ typedef struct {
   FlyffWorldState field;
   FfMedia media;
   FfModelInstance player;
+  u32 inspector;
   b32 player_live, music_reported, world_reported;
   Camera camera;
   v3 focus;
@@ -102,6 +103,7 @@ HZ_APP_API void app_init(AppMemory *memory) {
   ecs_transform_init(s->ecs, NULL);
   ecs_renderer_init(s->ecs, &(RendererInitDesc){.sample_count = 1, .pool_growth_mode = 1,
       .vertex_buffer_reserve = MB(128), .index_buffer_reserve = MB(64),
+      .max_models = 1024, .max_textures = 1024, .max_batches = 2048,
       .max_model_instances = 16384, .max_submeshes = 16384, .max_submesh_instances = 65536,
       .max_bones = 131072});
   s->assets = ecs_resource_get_mut(s->ecs, AssetSystem);
@@ -113,8 +115,9 @@ HZ_APP_API void app_init(AppMemory *memory) {
   ui_system_attach_to_renderer(s->ui, s->renderer);
   flyff_world_init(s->ecs, &s->allocator, &s->field);
   s->focus = flyff_world_spawn();
-  s->distance = 9;
-  s->pitch = 0.25f;
+  s->distance = 12;
+  s->pitch = 0.48f;
+  s->yaw = -0.9f;
   s->camera = camera_create(&(CameraInitDesc){.pos = v3_add(s->focus, (v3){0,4,9}),
                                              .target = s->focus, .fov_degrees = 55});
   s->camera.far_plane = 1400;
@@ -147,11 +150,39 @@ static void scene_step(FlyffRuntime *s, AppMemory *memory) {
   }
   flyff_world_update(s->ecs, s->assets, &s->field, s->focus);
   report_first_window(s);
-  if (FF_HAS_PLAYER && !s->player_live)
-    s->player_live = ff_model_spawn_player(s->ecs, s->assets, actor_transform(s), &s->player);
+  if (in->buttons[KEY_M].pressed_this_frame) {
+    u32 next = 0;
+    for (u32 i = s->inspector; i+1 < ARRAY_SIZE(ff_binding_defs); ++i) {
+      const FfBindingDef *b = ff_binding_defs+i;
+      if (b->draw_count && ff_draw_defs[b->first_draw].motion_count &&
+          !(ff_has_player && b->type_id == ff_player_type && b->index == ff_player_index)) {
+        next = i+1;
+        break;
+      }
+    }
+    if (next != s->inspector) {
+      ff_model_release(s->ecs, s->assets, &s->player);
+      s->inspector = next;
+      s->player_live = false;
+      if (next) {
+        const FfBindingDef *b = ff_binding_defs+next-1;
+        log_info("FlyFF diagnostic: inspecting selected model %:% at focus; not a world spawn",
+                 fmt_u32(b->type_id), fmt_u32(b->index));
+      }
+    }
+  }
+  const FfBindingDef *inspect = s->inspector ? ff_binding_defs+s->inspector-1 : NULL;
+  if (!s->player_live) {
+    if (inspect)
+      s->player_live = ff_model_spawn_binding(s->ecs, s->assets, inspect->type_id, inspect->index,
+                                              -1, actor_transform(s), &s->player);
+    else if (FF_HAS_PLAYER)
+      s->player_live = ff_model_spawn_player(s->ecs, s->assets, actor_transform(s), &s->player);
+  }
   if (s->player_live) {
     ff_model_set_transform(s->ecs, &s->player, actor_transform(s));
     CString motion = moving ? FF_WALK_MOTION : FF_IDLE_MOTION;
+    if (inspect) motion = ff_motion_defs[ff_draw_defs[inspect->first_draw].first_motion].token;
     if (motion) {
       ff_model_motion(s->ecs, s->assets, &s->player, motion);
       ff_model_report_pose(s->ecs, s->assets, &s->player);
@@ -167,8 +198,15 @@ static void scene_step(FlyffRuntime *s, AppMemory *memory) {
   camera_update(&s->camera, memory->canvas_width, memory->canvas_height);
   ff_media_tick(&s->media, memory->dt);
   if (!s->music_reported && handle_is_valid(s->media.music)) {
-    log_info("FlyFF local: selected music voice is playing");
-    s->music_reported = true;
+    u32 frames = 0;
+    const f32 *mix = audio_bus_tap(&s->media.audio, AUDIO_BUS_MUSIC, &frames);
+    f32 peak = 0;
+    for (u32 i = 0; mix && i < 2*frames; ++i) peak = m_maxf(peak, m_absf(mix[i]));
+    if (peak > 0) {
+      log_info("FlyFF local: selected music voice mixed % stereo frames; peak %", fmt_u32(frames), fmt_f32(peak));
+      audio_bus_set_tap(&s->media.audio, AUDIO_BUS_MUSIC, false);
+      s->music_reported = true;
+    }
   }
   if (FF_HAS_SFX && in->buttons[KEY_F].pressed_this_frame)
     log_info("FlyFF local: preview SFX %: %", fmt_u32(FF_PREVIEW_SFX),

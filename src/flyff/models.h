@@ -202,7 +202,7 @@ static void ff_model_report_pose(EcsWorld *w, AssetSystem *assets, FfModelInstan
     }
   }
   if (instance->sampled) {
-    log_info("FlyFF player MTI % advanced on % parts at % s; % skin palettes changed",
+    log_info("FlyFF preview MTI % advanced on % parts at % s; % skin palettes changed",
              fmt_cstr(instance->playing), fmt_u32(instance->count), fmt_f32(seconds), fmt_u32(changed));
     instance->draws[0].clips[slot].reported = true;
   }
