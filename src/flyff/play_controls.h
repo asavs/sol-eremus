@@ -20,7 +20,8 @@ static void ff_game_cue(void *context, u32 actor, i32 cue, CString motion, u32 a
 static void ff_play_start_session(FlyffRuntime *s, b32 assist) {
   s->play = (FfPlay){0};
   s->hud = (FfPlayHud){0};
-  s->engage = s->navigating = false;
+  s->navigating = false;
+  s->interact = (FfInteraction){0};
   s->player_seq = 0;
   ff_play_init(&s->play, s->assets);
   ff_play_preset(&s->play, assist);
@@ -29,6 +30,10 @@ static void ff_play_start_session(FlyffRuntime *s, b32 assist) {
   s->focus = ff_play_start;
   flyff_world_height(s->focus.x, s->focus.z, &s->focus.y);
   s->play.position = s->focus;
+  ff_applets_attach(&s->applets, &s->hud);
+  ff_applets_start(&s->applets);
+  ff_guide_npcs_init(&s->npcs);
+  ff_tutorial_start(&s->tutorial, 1, 0, assist ? 2 : 0, 0);
   log_info("Flaris: % session; % native respawn groups", fmt_cstr(assist ? "Assist training" : "Vagrant"),
            fmt_u32(FF_SPAWN_SPEC_COUNT));
 }
@@ -81,7 +86,7 @@ static i32 ff_play_next_target(FlyffRuntime *s) {
   return next >= 0 ? next : first;
 }
 
-static void ff_play_controls(FlyffRuntime *s, AppMemory *memory) {
+static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_over) {
   InputSystem *in = &s->input;
   FfPlay *p = &s->play;
   f32 dt = m_minf(memory->dt, .1f);
@@ -90,7 +95,8 @@ static void ff_play_controls(FlyffRuntime *s, AppMemory *memory) {
   }
   if (in->buttons[KEY_F10].pressed_this_frame) s->hud.confirm_reset = !s->hud.confirm_reset;
   if (in->buttons[KEY_ESCAPE].pressed_this_frame) {
-    s->hud.confirm_reset = s->engage = s->navigating = false;
+    ff_interact_cancel(&s->interact);
+    s->hud.confirm_reset = s->navigating = false;
     p->target = -1;
   }
   if (in->buttons[KEY_ENTER].pressed_this_frame) {
@@ -103,54 +109,112 @@ static void ff_play_controls(FlyffRuntime *s, AppMemory *memory) {
       ff_play_revive(p);
       s->focus = ff_play_revival;
       flyff_world_height(s->focus.x,s->focus.z,&s->focus.y);
-      s->engage = s->navigating = false;
+      s->navigating = false;
     }
   }
   if (in->buttons[KEY_TAB].pressed_this_frame && p->hp > 0) {
     p->target = ff_play_next_target(s);
-    s->engage = s->navigating = false;
+    ff_interact_cancel(&s->interact);
+    s->navigating = false;
     if (p->target >= 0)
       log_info("Flaris: targeting % (level %)", fmt_cstr(p->mobs[p->target].name),fmt_i32(p->mobs[p->target].level));
   }
-  if (in->buttons[MOUSE_LEFT].pressed_this_frame && !s->hud.confirm_reset && p->hp > 0 &&
+  if ((in->buttons[MOUSE_RIGHT].is_pressed && (in->mouse_delta.x || in->mouse_delta.y)) ||
+      in->buttons[KEY_LEFT].is_pressed || in->buttons[KEY_RIGHT].is_pressed)
+    ff_tutorial_event(&s->tutorial, 1, 0, NULL);
+  if (in->scroll_delta.y) ff_tutorial_event(&s->tutorial, 2, 0, NULL);
+  if (in->buttons[KEY_SPACE].pressed_this_frame) ff_tutorial_event(&s->tutorial, 3, 32, NULL);
+  if (in->buttons[KEY_W].is_pressed || in->buttons[KEY_S].is_pressed)
+    ff_tutorial_event(&s->tutorial, 6, 0, NULL);
+  if (in->buttons[MOUSE_LEFT].pressed_this_frame && !tutorial_over && !s->hud.confirm_reset && p->hp > 0 &&
       !ff_play_hud_over(in,memory->canvas_width,memory->canvas_height)) {
+    ff_play_hud_interrupt(&s->hud);
     v3 origin, dir, hit;
     camera_mouse_to_ray(&s->camera,in->mouse_pos.x,in->mouse_pos.y,memory->canvas_width,memory->canvas_height,
                         &origin,&dir);
     dir = v3_normalize(dir);
     b32 ground = flyff_world_pick(origin,dir,s->camera.far_plane,&hit);
     f32 limit = ground ? v3_length(v3_sub(hit,origin)) : s->camera.far_plane;
-    p->target = ff_play_pick_mob(s,origin,dir,limit);
-    s->engage = p->target >= 0;
-    s->navigating = !s->engage && ground;
+    FfPick pick = ff_interact_pick(p,s->ecs,s->renderer,origin,dir,limit);
+    v3 npc_at, npc_dest;
+    const FfModelInstance *npc = ff_guide_instance(&s->field,&ff_guide_bank,&npc_at);
+    if (pick.mob < 0 && !pick.coin && npc &&
+        ff_interact_model(s->ecs,s->renderer,npc,origin,dir,limit) < limit) {
+      ff_interact_cancel(&s->interact);
+      u32 window = ff_guide_bank_click(&s->npcs,&s->field,s->focus,&npc_dest);
+      log_info("Flaris: npc click -> %", fmt_cstr(ff_guide_bank.name));
+      if (window) ff_applets_open(&s->applets,(i32)window);
+      else { s->navigating = true; s->destination = npc_dest; }
+      goto clicked;
+    }
+    ff_interact_click(&s->interact,p,pick);
+    s->navigating = s->interact.mode == FF_INTERACT_IDLE && ground;
     if (s->navigating) s->destination = hit;
-    if (s->engage) s->engage_serial = p->mobs[p->target].serial;
+    if (s->interact.mode == FF_INTERACT_LOOT) {
+      log_info("Flaris: coin click -> collect");
+    } else if (s->interact.mode == FF_INTERACT_AUTO) {
+      log_info("Flaris: monster click -> auto attack %", fmt_cstr(p->mobs[s->interact.mob].name));
+    } else if (s->interact.mode == FF_INTERACT_PRESSED) {
+      log_info("Flaris: monster click -> % (level %) at % m", fmt_cstr(p->mobs[s->interact.mob].name),
+               fmt_i32(p->mobs[s->interact.mob].level),
+               fmt_i32((i32)v3_length(v3_sub(p->mobs[s->interact.mob].pos,s->focus))));
+    } else if (s->navigating) {
+      ff_tutorial_event(&s->tutorial, 5, 0, NULL);
+      log_info("Flaris: land click -> walk");
+    } else {
+      log_info("Flaris: click missed terrain");
+    }
   }
-  if (in->buttons[KEY_SPACE].pressed_this_frame && p->target >= 0 && p->hp > 0) {
-    s->engage = true;
-    s->engage_serial = p->mobs[p->target].serial;
+clicked:
+  if (in->buttons[KEY_SPACE].pressed_this_frame && !s->airborne && !s->hud.confirm_reset &&
+      p->hp > 0 && !ff_play_movement_locked(p)) {
+    s->airborne = true;
+    s->jump_vel = 6.2f;
+    s->jump_y = 0.02f;
     s->navigating = false;
+    log_info("Flaris: jump");
   }
-  if (s->engage && (p->target < 0 || !ff_play_targetable(p->mobs+p->target) ||
-                    s->engage_serial != p->mobs[p->target].serial)) s->engage = false;
+
+  if (in->buttons[KEY_W].pressed_this_frame || in->buttons[KEY_S].pressed_this_frame ||
+      in->buttons[KEY_A].pressed_this_frame || in->buttons[KEY_D].pressed_this_frame) {
+    ff_interact_cancel(&s->interact);
+    ff_play_hud_interrupt(&s->hud);
+  }
+  v3 walk_to;
+  if (ff_interact_step(&s->interact,p,in->buttons[MOUSE_LEFT].is_pressed,&walk_to)) {
+    s->navigating = true;
+    s->destination = walk_to;
+  }
   f32 ahead = in->buttons[KEY_W].is_pressed - in->buttons[KEY_S].is_pressed;
-  f32 across = in->buttons[KEY_D].is_pressed - in->buttons[KEY_A].is_pressed;
-  b32 walk = in->buttons[KEY_LEFT_SHIFT].is_pressed || in->buttons[KEY_RIGHT_SHIFT].is_pressed;
+  f32 turn = in->buttons[KEY_D].is_pressed - in->buttons[KEY_A].is_pressed;
+  if (in->buttons[KEY_X].pressed_this_frame && !s->hud.confirm_reset) {
+    s->walk_mode = !s->walk_mode;
+    log_info("Flaris: %", fmt_cstr(s->walk_mode ? "walk" : "run"));
+  }
+  if (turn && !s->hud.confirm_reset && !ff_play_movement_locked(p)) s->yaw += turn * 2.6f * dt;
+  b32 walk = s->walk_mode || in->buttons[KEY_LEFT_SHIFT].is_pressed || in->buttons[KEY_RIGHT_SHIFT].is_pressed;
   b32 moving = false;
   if (!ff_play_movement_locked(p) && !s->hud.confirm_reset) {
     v3 target = s->focus;
-    f32 step = ff_player_spec.speed * (walk ? .25f : 1) * dt;
-    if (ahead || across) {
-      v3 direction = v3_normalize((v3){m_sinf(s->yaw)*ahead-m_cosf(s->yaw)*across,0,
-                                        m_cosf(s->yaw)*ahead+m_sinf(s->yaw)*across});
+    f32 step = ff_player_spec.speed * (walk ? .25f : 1) * dt * (s->airborne ? .8f : 1);
+    if (ahead) {
+      v3 direction = {m_sinf(s->yaw)*(ahead > 0 ? 1 : -1), 0, m_cosf(s->yaw)*(ahead > 0 ? 1 : -1)};
       target = v3_add(s->focus,v3_scale(direction,step));
-      s->engage = s->navigating = false;
-    } else if (s->engage && !ff_play_in_range(p,0,s->focus)) target = p->mobs[p->target].pos;
-    else if (s->navigating) target = s->destination;
+      s->navigating = false;
+    } else if (s->navigating) target = s->destination;
     v3 old = s->focus;
     moving = flyff_ground_step(&s->focus,target,step);
     if (moving) s->heading = m_atan2f(s->focus.x-old.x,s->focus.z-old.z);
     else s->navigating = false;
+  }
+  if (s->airborne) {
+    s->jump_vel -= 20.f * dt;
+    s->jump_y += s->jump_vel * dt;
+    if (s->jump_y <= 0) {
+      s->jump_y = 0;
+      s->jump_vel = 0;
+      s->airborne = false;
+    }
   }
   flyff_world_update(s->ecs,s->assets,&s->field,s->focus);
   report_first_window(s);
@@ -163,25 +227,33 @@ static void ff_play_controls(FlyffRuntime *s, AppMemory *memory) {
     ff_play_hud_input(&s->hud,p,in,memory->canvas_width,memory->canvas_height);
     if (in->buttons[KEY_E].pressed_this_frame && ff_play_pickup(p))
       log_info("Flaris: collected Penya; balance %",fmt_i32(p->penya));
-    if (s->engage && ff_play_in_range(p,0,s->focus)) ff_play_action(p,0);
     for (i32 i=0; i<4; i++) {
       if (walk && in->buttons[KEY_1+i].pressed_this_frame) ff_play_allocate(p,i);
     }
   }
-  if (p->target >= 0 && p->hp > 0 && p->player_motion && ff_play_movement_locked(p)) {
+  if (p->target >= 0 && p->hp > 0 && p->player_motion && ff_play_movement_locked(p) &&
+      (u32)p->target < p->count) {
     v3 delta = v3_sub(p->mobs[p->target].pos,s->focus);
     s->heading = m_atan2f(delta.x,delta.z);
   }
   if (!s->player_live)
     s->player_live = ff_model_spawn_player(s->ecs,s->assets,actor_transform(s),&s->player);
   if (s->player_live) {
-    CString token = p->player_motion ? p->player_motion : (moving ? (walk ? "MTI_WALK" : "MTI_RUN") : "MTI_STAND");
+    CString token = p->player_motion ? p->player_motion
+        : s->airborne ? (s->jump_vel > 0 ? "MTI_JUMP2" : "MTI_JUMP3")
+        : (moving ? (walk ? "MTI_WALK" : "MTI_RUN") : "MTI_STAND");
     ff_model_set_transform(s->ecs,&s->player,actor_transform(s));
     i32 playing = ff_model_play(s->ecs,s->assets,&s->player,token,!p->player_motion,
                                 s->player_seq != p->motion_seq);
     s->player_seq = p->motion_seq;
     if (playing == 1) ff_model_speed(s->ecs,&s->player,p->player_motion ? p->motion_speed : 1);
+    ff_model_report_pose(s->ecs,s->assets,&s->player);
     ff_equipment_update(s->ecs,s->assets,&s->equipped,&s->player,p->weapon_id);
+  }
+  u32 bank = ff_guide_bank_arrive(&s->npcs,&s->field,s->focus);
+  if (bank) {
+    s->navigating = false;
+    ff_applets_open(&s->applets,(i32)bank);
   }
   ff_media_location(&s->media,s->focus);
 }

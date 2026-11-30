@@ -1,0 +1,114 @@
+#ifndef FLYFF_PLAY_INTERACT_H
+#define FLYFF_PLAY_INTERACT_H
+
+typedef struct {
+  i32 mob;
+  u64 coin;
+} FfPick;
+
+enum { FF_INTERACT_IDLE, FF_INTERACT_PRESSED, FF_INTERACT_AUTO, FF_INTERACT_LOOT };
+typedef struct {
+  u32 mode, mob_serial;
+  i32 mob;
+  u64 coin;
+  f32 hold_at;
+} FfInteraction;
+
+static f32 ff_interact_model(EcsWorld *ecs, RendererState *renderer, const FfModelInstance *model,
+                             v3 origin, v3 dir, f32 limit) {
+  f32 best = limit;
+  for (u32 j=0; j<model->count; j++) {
+    const EcsModelInstance *draw = ecs_component_get(ecs,model->draws[j].entity,EcsModelInstance);
+    const RendererModelInstance *instance = draw ? renderer_model_instance(renderer,draw->instance) : NULL;
+    if (!instance || !instance->visible || renderer_model_instance_culled(instance)) continue;
+    aabb box = instance->world_bounds;
+    f32 near = 0, far = best;
+    for (u32 axis=0; axis<3; axis++) {
+      f32 p = V3_IDX(origin,axis), d = V3_IDX(dir,axis);
+      f32 lo = V3_IDX(box.min,axis), hi = V3_IDX(box.max,axis);
+      if (d == 0) {
+        if (p < lo || p > hi) { far = -1; break; }
+      } else {
+        f32 a = (lo-p)/d, b = (hi-p)/d;
+        near = m_maxf(near,m_minf(a,b));
+        far = m_minf(far,m_maxf(a,b));
+        if (far < near) break;
+      }
+    }
+    if (far >= near && near < best) best = near;
+  }
+  return best;
+}
+
+static FfPick ff_interact_pick(FfPlay *p, EcsWorld *ecs, RendererState *renderer,
+                               v3 origin, v3 dir, f32 limit) {
+  FfPick result = {.mob=-1};
+  for (u32 i=0; i<p->count; i++) {
+    FfPlayMob *m = p->mobs+i;
+    if (!ff_play_targetable(m)) continue;
+    f32 t = ff_interact_model(ecs,renderer,&m->model,origin,dir,limit);
+    if (t < limit) { result.mob = (i32)i; limit = t; }
+  }
+  for (FfPlayCoin *c=p->coins; c; c=c->next) {
+    if (!ff_play_coin_live(p,c)) continue;
+    f32 t = ff_interact_model(ecs,renderer,&c->model,origin,dir,limit);
+    if (t < limit) { result = (FfPick){.mob=-1,.coin=c->serial}; limit = t; }
+  }
+  return result;
+}
+
+static void ff_interact_cancel(FfInteraction *i) {
+  *i = (FfInteraction){0};
+}
+
+static void ff_interact_click(FfInteraction *i, FfPlay *p, FfPick hit) {
+  ff_interact_cancel(i);
+  if (p->hp <= 0) return;
+  if (hit.coin) {
+    i->mode = FF_INTERACT_LOOT;
+    i->coin = hit.coin;
+    p->target = -1;
+    return;
+  }
+  if (hit.mob < 0 || (u32)hit.mob >= p->count || !ff_play_targetable(&p->mobs[hit.mob])) return;
+  i->mode = p->target == hit.mob ? FF_INTERACT_AUTO : FF_INTERACT_PRESSED;
+  i->mob = p->target = hit.mob;
+  i->mob_serial = p->mobs[hit.mob].serial;
+  i->hold_at = p->time + .5f;
+}
+
+static b32 ff_interact_step(FfInteraction *i, FfPlay *p, b32 held, v3 *destination) {
+  if (p->hp <= 0) ff_interact_cancel(i);
+  if (i->mode == FF_INTERACT_IDLE) return false;
+  if (i->mode == FF_INTERACT_LOOT) {
+    for (FfPlayCoin *c=p->coins; c; c=c->next) {
+      if (c->serial != i->coin || !ff_play_coin_live(p,c)) continue;
+      if (ff_play_movement_locked(p)) return false;
+      if (ff_play_coin_in_range(p,c)) {
+        ff_play_take_coin(p,c);
+        break;
+      }
+      *destination = c->pos;
+      return true;
+    }
+    ff_interact_cancel(i);
+    return false;
+  }
+  if (i->mob != p->target || (u32)i->mob >= p->count || !ff_play_targetable(&p->mobs[i->mob]) ||
+      p->mobs[i->mob].serial != i->mob_serial) {
+    ff_interact_cancel(i);
+    return false;
+  }
+  if (i->mode == FF_INTERACT_PRESSED) {
+    if (!held) { ff_interact_cancel(i); return false; }
+    if (p->time < i->hold_at) return false;
+  }
+  if (ff_play_movement_locked(p)) return false;
+  if (!ff_play_in_range(p,0,p->position)) {
+    *destination = p->mobs[i->mob].pos;
+    return true;
+  }
+  if (ff_play_action(p,0)) i->mode = FF_INTERACT_AUTO;
+  return false;
+}
+#endif

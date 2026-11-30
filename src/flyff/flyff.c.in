@@ -31,11 +31,18 @@ HZ_APP_API size_t app_state_size(void) { return 1; }
 #include "models.h"
 #include "world.h"
 #include "media.h"
+#include "browser_ready.h"
 #if FF_PLAYABLE
 #include "navigation.h"
 #include "play_equipment.h"
 #include "play_sim.h"
+#include "play_interact.h"
 #include "play_hud.h"
+#include "guide.h"
+#include <string.h>
+#include "guide_applets.h"
+#include "guide_npcs.h"
+#include "tutorial.h"
 #endif
 
 const HzAppConfig hz_app_config = {.window_title = "FlyFF local preview", .window_width = 1024, .window_height = 768};
@@ -52,22 +59,30 @@ typedef struct {
   FfMedia media;
   FfModelInstance player;
   u32 inspector;
-  b32 player_live, music_reported, world_reported;
+  b32 player_live, music_reported, world_reported, browser_ready_sent;
+  u32 tut_report;
   Camera camera;
   v3 focus;
   f32 heading, yaw, pitch, distance;
 #if FF_PLAYABLE
   FfPlay play;
+  FfInteraction interact;
+  FfTutorial tutorial;
+  FfGuide guide;
+  FfApplets applets;
+  FfGuideNpcs npcs;
   FfPlayHud hud;
   FfEquipment equipped;
   v3 destination;
-  b32 navigating, engage;
-  u32 player_seq, engage_serial;
+  b32 navigating, airborne, walk_mode;
+  f32 jump_vel, jump_y;
+  u32 player_seq;
 #endif
 } FlyffRuntime;
 
 static Transform actor_transform(const FlyffRuntime *s) {
-  return (Transform){.position = s->focus, .rotation = quat_rotate_y(s->heading), .scale = V3_ONE};
+  return (Transform){.position = v3_add(s->focus, (v3){0, s->jump_y, 0}),
+                     .rotation = quat_rotate_y(s->heading), .scale = V3_ONE};
 }
 
 static void report_first_window(FlyffRuntime *s) {
@@ -107,6 +122,18 @@ static void report_first_window(FlyffRuntime *s) {
 }
 
 #if FF_PLAYABLE
+static FfAppletView ff_applet_view(FlyffRuntime *s) {
+  FfPlay *p = &s->play;
+  return (FfAppletView){.name = p->assist ? "Assist" : "Vagrant",
+                        .job = p->assist ? "Assist" : "Vagrant", .area = "Flaris",
+                        .level = p->level, .hp = p->hp, .mp = p->mp, .fp = p->fp,
+                        .max_hp = p->max_hp, .max_mp = p->max_mp, .max_fp = p->max_fp,
+                        .strength = p->strength, .stamina = p->stamina, .dexterity = p->dexterity,
+                        .intelligence = p->intelligence, .stat_points = p->stat_points,
+                        .skill_points = p->skill_points, .attack_min = p->attack_min,
+                        .attack_max = p->attack_max, .defense = p->defense, .penya = p->penya,
+                        .xp = p->xp, .next_xp = p->next_xp};
+}
 #include "play_controls.h"
 #endif
 
@@ -155,7 +182,56 @@ static void scene_step(FlyffRuntime *s, AppMemory *memory) {
   }
   s->distance = m_clampf(s->distance - in->scroll_delta.y, 2, 45);
 #if FF_PLAYABLE
-  ff_play_controls(s, memory);
+  f32 cw = (f32)memory->canvas_width, ch = (f32)memory->canvas_height;
+  b32 play_blocked = s->hud.confirm_reset || s->play.hp <= 0;
+  b32 tutorial_over = ff_tutorial_input(&s->tutorial, s->ui, in, cw, ch, memory->dt, play_blocked);
+  b32 over_hud = tutorial_over || ff_applets_over(&s->applets, in, cw, ch);
+  ++s->tut_report;
+  __typeof__(in->buttons) typed_keys;
+  b32 typing = s->applets.typing;
+  if (typing) {
+    memcpy(typed_keys, in->buttons, sizeof typed_keys);
+    memset(in->buttons, 0, sizeof in->buttons);
+    in->buttons[MOUSE_LEFT] = typed_keys[MOUSE_LEFT];
+    in->buttons[MOUSE_RIGHT] = typed_keys[MOUSE_RIGHT];
+  }
+  ff_play_controls(s, memory, over_hud);
+  if (typing) memcpy(in->buttons, typed_keys, sizeof typed_keys);
+  FfAppletView view = ff_applet_view(s);
+  if (play_blocked || !tutorial_over)
+    ff_applets_input(&s->applets, &view, in, cw, ch, play_blocked);
+  else if (!ff_applet_chat_keys(&s->applets, in) && !ff_applet_keys(&s->applets, in) &&
+           in->buttons[KEY_ENTER].pressed_this_frame) {
+    ff_applets_open(&s->applets, 1014);
+    s->applets.typing = true;
+    s->applets.chat[0] = 0;
+    s->applets.history_at = s->applets.history_count;
+  }
+  const FfGuideStep *gstep = ff_tut_step(&s->tutorial);
+  v3 juria_at;
+  if (gstep && gstep->condition == 7 && gstep->input == (i32)ff_guide_bank.window && s->tut_report % 5 == 0 &&
+      ff_guide_instance(&s->field, &ff_guide_bank, &juria_at)) {
+    v3 rel = v3_sub(juria_at, s->camera.pos);
+    if (v3_dot(rel, camera_forward(&s->camera)) > 0) {
+      f32 sp[2];
+      vec3 world = {juria_at.x, juria_at.y + 1.0f, juria_at.z};
+      camera_project_to_screen(s->camera.view_proj, world, cw, ch, sp);
+      log_info("Flaris: % on screen at %,% distance %", fmt_cstr(ff_guide_bank.name), fmt_i32((i32)sp[0]),
+               fmt_i32((i32)sp[1]), fmt_i32((i32)v3_length(v3_sub(juria_at, s->focus))));
+    }
+  }
+  if (s->applets.submitted_now) {
+    ff_tutorial_event(&s->tutorial, 4, 0, s->applets.submitted);
+    s->applets.submitted_now = false;
+  }
+  if (s->hud.applet_created) {
+    log_info("Flaris: applet opened %", fmt_i32(s->hud.applet_created));
+    ff_tutorial_event(&s->tutorial, 7, s->hud.applet_created, NULL);
+    s->hud.applet_created = 0;
+  }
+
+  ff_tutorial_finish_frame(&s->tutorial);
+  if (ff_tutorial_take_cue(&s->tutorial)) ff_media_play(&s->media, 12, false, false);
 #else
   f32 advance = in->buttons[KEY_W].is_pressed - in->buttons[KEY_S].is_pressed;
   f32 across = in->buttons[KEY_D].is_pressed - in->buttons[KEY_A].is_pressed;
@@ -221,6 +297,15 @@ static void scene_step(FlyffRuntime *s, AppMemory *memory) {
     s->camera.pos.y = m_maxf(ground_y + 0.4f,s->camera.pos.y);
   camera_look_at(&s->camera, at);
   camera_update(&s->camera, memory->canvas_width, memory->canvas_height);
+#if FF_PLAYABLE
+  if (!s->guide.ready) ff_guide_begin(s->ecs, s->assets, &s->guide);
+  ff_guide_update(s->ecs, s->assets, &s->guide, memory->dt,
+                  s->tutorial.hidden || !s->tutorial.active || s->tutorial.index < 0);
+  if (s->guide.phase != FF_GUIDE_HIDDEN)
+    ff_guide_draw(s->ecs, s->renderer, &s->camera, &s->guide, (f32)memory->canvas_width,
+                  (f32)memory->canvas_height, (f32)memory->canvas_width - 96,
+                  (f32)memory->canvas_height - 112 - 48, 96, 112);
+#endif
   ff_media_tick(&s->media, memory->dt);
   if (!s->music_reported && handle_is_valid(s->media.music)) {
     u32 frames = 0;
@@ -255,12 +340,21 @@ HZ_APP_API void app_update_and_render(AppMemory *memory) {
     ff_media_draw(&s->media, &s->input);
 #if FF_PLAYABLE
     ff_play_hud_draw(&s->hud, &s->media, &s->play, s->focus, s->yaw);
+    FfAppletView view = ff_applet_view(s);
+    ff_applets_draw(&s->applets, &s->media, &view, (f32)memory->canvas_width,
+                    (f32)memory->canvas_height);
+    ff_tutorial_draw(&s->tutorial, &s->media, s->ui, (f32)memory->canvas_width,
+                     (f32)memory->canvas_height);
 #endif
     ui_finish_layout(s->ui);
   }
   lane_sync();
   renderer_update(s->renderer, &(RendererBeginFrameDesc){.camera = &s->camera,
       .clear_color = {0,0,0,1}, .time = memory->total_time});
+#if FF_PLAYABLE
+  ff_browser_ready_tick(s->ecs, s->assets, s->renderer, &s->field, &s->player, s->focus,
+                        s->player_live, true, &s->browser_ready_sent);
+#endif
 }
 
 void app_shutdown(AppMemory *memory) {

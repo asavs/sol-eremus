@@ -15,7 +15,10 @@ typedef struct { i32 x,z; u32 tex; } FfPlayHudTile;
 typedef struct {
   i32 page, zoom, drag, queue[5], count, next, target;
   u32 serial;
-  b32 running, hide_mobs, confirm_reset;
+  b32 running, hide_mobs, confirm_reset, start_menu;
+  i32 applet_created;
+  u32 applet_serial;
+  const char *player_name;
   i32 button, down;
   CString notice;
   f32 notice_end;
@@ -54,6 +57,16 @@ static void ff_hud_message(FfPlayHud *hud, const FfPlay *p, CString text) {
   hud->notice_end = p->time + 3;
 }
 
+// native: a world click clears the reserved skill and ends skill-bar execution
+// (WndWorld.cpp:6976 m_dwNextSkill / SendEndSkillQueue) and A/S/D/W clears auto-attack
+// (WndWorld.cpp:7739). The loaded shortcut slots stay; only execution stops.
+static void ff_play_hud_interrupt(FfPlayHud *hud) {
+  hud->running = false;
+  hud->next = 0;
+  hud->target = -1;
+  hud->drag = hud->down = 0;
+}
+
 static void ff_hud_use(FfPlayHud *hud, FfPlay *play, i32 slot) {
   hud->running = false;
   if (!ff_play_action(play,slot))
@@ -89,7 +102,7 @@ static b32 ff_play_hud_input(FfPlayHud *hud, FfPlay *p, const InputSystem *in, f
     } else if (hud->drag && hot == hud->drag-1) ff_hud_use(hud,p,hot);
     else if (hud->button && hud->down == hud->button) {
       switch (hud->button) {
-      case 1: ff_hud_message(hud,p,"Start menu applets are not included in this Flaris slice."); break;
+      case 1: hud->start_menu = true; break;
       case 2: hud->page = (hud->page+7)%8; break;
       case 3: hud->page = (hud->page+1)%8; break;
       case 4: hud->hide_mobs = !hud->hide_mobs; break;

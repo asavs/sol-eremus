@@ -99,6 +99,20 @@ class WebTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             make_server(self.bundle)
 
+    def test_requires_generated_host_module(self):
+        self.assertIn("/host_messages.gen.js", {row[0] for row in sqlite3.connect(self.bundle).execute("select route from files")})
+        (self.stage / "out/wasm/release/host_messages.gen.js").unlink()
+        with self.assertRaises(ValueError):
+            package(self.stage, self.bundle)
+
+    def test_page_gates_on_the_native_signal(self):
+        page = (Path(__file__).parent / "preview.js").read_text()
+        self.assertIn('.on.browser_ready((message) => {', page)
+        self.assertIn('"browser_ready" in HOST_SCHEMA.messages', page)
+        self.assertIn('reveal("unverified"', page)
+        self.assertIn('if (message.terrain) reveal(', page)
+        self.assertIn('<body data-state="booting">', (Path(__file__).parent / "index.html").read_text())
+
     def test_never_pack_unexpected_token_or_changed_stamp(self):
         (self.stage / "cooked/leak.hza").write_bytes(self.token)
         with self.assertRaises(ValueError):

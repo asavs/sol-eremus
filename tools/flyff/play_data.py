@@ -15,6 +15,7 @@ from .models import typed_key
 from .world import CELLS, MAX_RADIUS, _coord, _cstring, _float, _integer, _vector
 
 MOTIONS = ("MTI_STAND", "MTI_WALK", "MTI_RUN", "MTI_ATK1", "MTI_DMG1", "MTI_DIE1")
+PLAYER_MOTIONS = MOTIONS + ("MTI_JUMP2", "MTI_JUMP3")
 SCHEMA = {
     "Mob": {
         "unsigned": "id item_id",
@@ -475,7 +476,8 @@ def prepare_play(pack, selection):
         )
         add_clips(key, MOTIONS)
 
-    add_clips(player_key, MOTIONS)
+    available = bindings[player_key]["motions"]
+    add_clips(player_key, [t for t in PLAYER_MOTIONS if t in available])
     for job, slot, kind, offset, skill, region in (
         ("JOB_VAGRANT", "sword", "IK3_SWD", 200, "SI_VAG_ONE_CLEANHIT", "SRO_DIRECT"),
         ("JOB_ASSIST", "knuckle", "IK3_KNUCKLEHAMMER", 700, "SI_ASS_KNU_BURSTCRACK", "SRO_REGION"),

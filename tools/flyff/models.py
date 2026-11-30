@@ -245,11 +245,21 @@ def _motion_times(doc, binary):
     return duration, min(hits, default=-1.0)
 
 
-def _attach(doc, binary, rig, motion, data, alias):
+def _attach(doc, binary, rig, motion, data, alias, by_name=False):
     signature, nodes = rig
     other, targets = _rig(motion, data)
-    _require(signature == other, "motion CHR differs in joint order, names, parents or binds")
-    target_map = dict(zip(targets, nodes, strict=True))
+    if by_name:
+        # independent exports of one CHR may order its nodes differently; the names are the binding
+        def keyed(sig):
+            return {row[0]: (sig[row[3]][0] if row[3] >= 0 else None, tuple(c[0] for c in row[4]),
+                             row[5], row[6]) for row in sig}
+        _require(keyed(signature) == keyed(other),
+                 "motion CHR differs in joint names, parents, chain or binds")
+        mine = {doc["nodes"][n]["name"]: n for n in nodes}
+        target_map = {t: mine[motion["nodes"][t]["name"]] for t in targets}
+    else:
+        _require(signature == other, "motion CHR differs in joint order, names, parents or binds")
+        target_map = dict(zip(targets, nodes, strict=True))
     anim = _clip(motion)
     accmap, viewmap = {}, {}
 

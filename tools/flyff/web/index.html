@@ -5,10 +5,31 @@
 <title>Sol Eremus · Private playtest</title>
 <link rel="icon" href="data:,">
 <style>
-*{box-sizing:border-box}html,body{margin:0;background:#14191d;color:#edf1f2;font:14px system-ui}body{height:100dvh;display:flex;flex-direction:column}main{position:relative;flex:1;min-height:0}canvas{display:block;width:100%;height:100%;outline:none}output{position:absolute;inset:auto 0 12%;text-align:center;pointer-events:none;text-shadow:0 1px 4px #000}details{padding:5px 14px;border-top:1px solid #414a50}summary{cursor:pointer;width:fit-content;font-weight:600}dl{margin:6px 0;display:grid;grid-template-columns:max-content 1fr;gap:3px 12px;max-height:36vh;overflow:auto}dd{margin:0}dt{color:#b9c3c8}
+*{box-sizing:border-box}html,body{margin:0;background:#14191d;color:#edf1f2;font:14px system-ui}body{height:100dvh;display:flex;flex-direction:column}
+main{position:relative;flex:1;min-height:0}
+canvas{display:block;width:100%;height:100%;outline:none}
+body:not([data-state="ready"]):not([data-state="unverified"]) canvas{visibility:hidden;pointer-events:none}
+#loading{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:24px;text-align:center;background:#14191d}
+body[data-state="ready"] #loading,body[data-state="unverified"] #loading{display:none}
+#loading h1{margin:0;font-size:18px;font-weight:600}
+#loading p{margin:0;max-width:38rem;color:#b9c3c8}
+#loading .failure{color:#ff9b8a}
+#loading button{font:inherit;padding:8px 14px;border-radius:6px;border:1px solid #5c686f;background:#1d2429;color:#edf1f2;cursor:pointer}
+#loading button:focus-visible,#controls summary:focus-visible{outline:2px solid #8fc7e8;outline-offset:2px}
+details{padding:5px 14px;border-top:1px solid #414a50}summary{cursor:pointer;width:fit-content;font-weight:600}
+dl{margin:6px 0;display:grid;grid-template-columns:max-content 1fr;gap:3px 12px;max-height:36vh;overflow:auto}dd{margin:0}dt{color:#b9c3c8}
 </style>
-</head><body><main><canvas tabindex="0" aria-label="Flaris game world; click to focus"></canvas><output role="status">Loading Flaris…</output></main>
-<details><summary>Controls</summary><dl>
+</head><body data-state="booting">
+<main>
+  <canvas id="game" tabindex="-1" aria-label="Flaris game world; click to focus, then press Escape to leave the game"></canvas>
+  <section id="loading" role="status" aria-live="polite" aria-atomic="true">
+    <h1 id="loading-title">Loading Flaris…</h1>
+    <p id="loading-detail">Preparing the landscape, your character and the interface.</p>
+    <p id="loading-note" hidden>Still preparing. This page stays covered until the game itself reports that the area is ready.</p>
+    <button id="loading-continue" type="button" hidden>Show the world without the readiness signal</button>
+  </section>
+</main>
+<details id="controls"><summary>Controls</summary><dl>
 <dt>W A S D</dt><dd>Run. Hold Shift to walk.</dd>
 <dt>Left click</dt><dd>Move to terrain or select a monster.</dd>
 <dt>Tab / Space</dt><dd>Cycle targets / approach and use the basic attack.</dd>

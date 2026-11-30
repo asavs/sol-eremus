@@ -62,6 +62,37 @@ Then open the HTTPS URL as a top-level page and confirm
 `window.isSecureContext && window.crossOriginIsolated && !!navigator.gpu`
 and a rendered game. A 200 on the page or WASM alone is not sufficient.
 
+## Playable readiness
+
+The page never uncovers the game on `game.ready`, which only means "first frame drawn". `src/flyff/browser_ready.h`
+declares a `browser_ready` TO_HOST message, sent once, when all of these hold after `renderer_update`:
+
+- the avatar's draw parts are asset-READY, uploaded to the renderer and linked into the ECS render graph, with a pose sampled;
+- the ground tile under the player is resident the same way;
+- every pipeline made so far is compiled and the renderer's texture-upload queue is empty;
+- two frames have been drawn.
+
+Distant tiles, streaming rings and the HUD never gate it. The page keeps an `aria-live` cover over a hidden,
+non-clickable canvas until the message arrives, then reveals the world and focuses it. Cover text is static: it
+never shows a percentage or progress the page cannot measure. A build without the message (old bundle) keeps the
+cover and offers one explicit "show the world without the readiness signal" button; it never guesses.
+
+Integrating the signal into the game (four edits, done by the app owner):
+
+1. Add `"browser_ready.h"` to the headers `tools/flyff/prepare.py` copies.
+2. After `#include "media.h"` in `src/flyff/flyff.c.in`: `#include "browser_ready.h"`. Codegen already includes it
+   from `host_messages.gen.h`; this second include is where the helpers compile, once `HZ_HOST_TAG_BROWSER_READY` exists.
+3. Add `b32 browser_ready_sent;` to `FlyffRuntime`.
+4. At the end of `app_update_and_render`, after `renderer_update(...)`:
+   `if (is_main_thread()) ff_browser_ready_tick(s->ecs, s->assets, s->renderer, &s->field, &s->player, s->focus, s->player_live, true, &s->browser_ready_sent);`
+   Pass a real predicate instead of `true` only if guide art must be resident first.
+
+Measured on this VM (Chromium 158, SwiftShader, 4 cores under load): the cover held past the first frame and
+released on frame 104 with 6 avatar parts and terrain resident; the first revealed canvas frame was 0.1% near-black;
+`smoke.py` fails if the cover drops at the first frame, if the signal is missing terrain, or if the revealed frame
+is mostly black. Keyboard and pointer handlers only reach the engine while the revealed canvas has focus, so the
+loading page, the Controls list and any in-page tutorial keep their normal behaviour.
+
 ## Verify
 
 ```sh

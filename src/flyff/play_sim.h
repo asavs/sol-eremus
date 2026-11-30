@@ -19,6 +19,7 @@ typedef struct {
 
 typedef struct FfPlayCoin {
   struct FfPlayCoin *next;
+  u64 serial;
   FfModelInstance model;
   v3 pos;
   i32 amount;
@@ -28,11 +29,13 @@ typedef struct FfPlayCoin {
 typedef struct {
   FfPlayMob *mobs;
   FfPlayCoin *coins;
+  u64 coin_serial;
   Allocator *allocator;
   u32 count, seed, scatter_seed;
   i32 penya;
   i32 target, level, hp, mp, fp, max_hp, max_mp, max_fp, stat_points, skill_points;
   i32 strength, stamina, dexterity, intelligence;
+  i32 attack_min, attack_max, defense;
   i64 xp, next_xp, earned_xp;
   b32 assist, clean_hit;
   u32 weapon_id, motion_seq, kills, impacts;
@@ -101,6 +104,11 @@ static void ff_play_preset(FfPlay *s, b32 assist) {
   s->weapon_id = ff_job_specs[assist != 0].item_id;
   s->next_xp = s->level < ff_play_cap(s) ? ff_level_specs[s->level+1].xp : 0;
   s->pending_slot = s->target = -1;
+  const FfJobSpec *job = ff_job_specs + (s->assist != 0);
+  i32 stat = (i32)((s->strength-(s->assist ? 10 : 12))*job->weapon + s->level*(s->assist ? 1.2f : 1.1f));
+  s->attack_min = 2*job->atk_min+stat;
+  s->attack_max = 2*job->atk_max+stat;
+  s->defense = (i32)((2*s->level+s->stamina/2)/2.8f-4+(s->stamina-14)*job->defense);
   s->player_motion = NULL;
   s->motion_speed = 1;
   s->clean_hit = false;
@@ -265,8 +273,24 @@ static void ff_play_drop_gold(FfPlay *s, FfPlayMob *m, i32 delta) {
   pos.z-=ff_play_drop_offset(s);
   if (!flyff_world_height(pos.x,pos.z,&pos.y)) return;
   FfPlayCoin *coin=ALLOC_ARRAY(s->allocator,FfPlayCoin,1);
-  *coin=(FfPlayCoin){.next=s->coins,.amount=amount,.expires=s->time+180,.pos=pos};
+  *coin=(FfPlayCoin){.next=s->coins,.serial=++s->coin_serial,.amount=amount,.expires=s->time+180,.pos=pos};
   s->coins=coin;
+}
+
+static b32 ff_play_coin_live(const FfPlay *s, const FfPlayCoin *c) {
+  return c->model.count && c->amount > 0 && s->time <= c->expires;
+}
+
+static b32 ff_play_coin_in_range(const FfPlay *s, const FfPlayCoin *c) {
+  return ff_play_reach(s->position,c->pos,0,ff_player_spec.radius,ff_equipment_gold_radius(c->amount));
+}
+
+static b32 ff_play_take_coin(FfPlay *s, FfPlayCoin *c) {
+  if (!c || ff_play_movement_locked(s) || !ff_play_coin_live(s,c) ||
+      !ff_play_coin_in_range(s,c) || c->amount > 2147483647-s->penya) return false;
+  s->penya += c->amount;
+  c->amount = 0;
+  return true;
 }
 
 static b32 ff_play_pickup(FfPlay *s) {
@@ -274,15 +298,11 @@ static b32 ff_play_pickup(FfPlay *s) {
   FfPlayCoin *best=NULL;
   f32 dist=0;
   for (FfPlayCoin *c=s->coins;c;c=c->next) {
-    if (!c->model.count || !c->amount || s->time>c->expires ||
-        !ff_play_reach(s->position,c->pos,0,ff_player_spec.radius,ff_equipment_gold_radius(c->amount))) continue;
+    if (!ff_play_coin_live(s,c) || !ff_play_coin_in_range(s,c)) continue;
     f32 d=v3_distancesq(s->position,c->pos);
     if (!best || d<dist) { best=c; dist=d; }
   }
-  if (!best || best->amount>2147483647-s->penya) return false;
-  s->penya+=best->amount;
-  best->amount=0;
-  return true;
+  return ff_play_take_coin(s,best);
 }
 
 static void ff_play_coins(FfPlay *s,EcsWorld *w,AssetSystem *assets) {
@@ -373,6 +393,11 @@ static void ff_play_receive(FfPlay *s, FfPlayMob *m) {
 static void ff_play_revive(FfPlay *s) {
   if (s->hp>0) return;
   s->pending_slot = s->target = -1;
+  const FfJobSpec *job = ff_job_specs + (s->assist != 0);
+  i32 stat = (i32)((s->strength-(s->assist ? 10 : 12))*job->weapon + s->level*(s->assist ? 1.2f : 1.1f));
+  s->attack_min = 2*job->atk_min+stat;
+  s->attack_max = 2*job->atk_max+stat;
+  s->defense = (i32)((2*s->level+s->stamina/2)/2.8f-4+(s->stamina-14)*job->defense);
   s->player_motion = NULL;
   s->attack_ready = s->time;
   s->position = ff_play_revival;

@@ -66,7 +66,8 @@ def dependencies(pack, ref):
 def write_project(pack, selection, project):
     if not isinstance(selection, dict) or selection.keys() - {
         "world_id", "world_key", "tile", "tile_radius", "focus_gltf", "player", "parts",
-        "motions", "model_motions", "idle_motion", "walk_motion", "media", "gameplay"
+        "motions", "model_motions", "idle_motion", "walk_motion", "media", "gameplay",
+        "guide", "applets"
     }:
         raise ValueError("unexpected selection structure or unknown field")
     pack.derived_root = project / "assets" / "flyff-derived"
@@ -77,7 +78,7 @@ def write_project(pack, selection, project):
     src = ROOT / "src" / "flyff"
     shutil.copyfile(HERE / "hzproject.hzt", project / "hzproject.hzt")
     shutil.copyfile(src / "flyff.c.in", private.parent / "flyff.c")
-    headers = ["world.h", "models.h", "media.h"]
+    headers = ["world.h", "models.h", "media.h", "browser_ready.h"]
     playable = "gameplay" in selection
     tables = {}
     hud_refs, equipment_keys, textures = set(), set(), []
@@ -85,10 +86,20 @@ def write_project(pack, selection, project):
         from .play_data import prepare_play
         from .play_equipment import prepare_equipment
         from .play_hud import prepare_play_hud
-        headers.extend(["navigation.h", "play_sim.h", "play_hud.h", "play_equipment.h", "play_controls.h"])
+        from .guide_applets import prepare_guide_applets
+        from .guide_npcs import prepare_guide_npcs
+        from .tutorial_data import prepare_tutorial
+        headers.extend(["navigation.h", "play_interact.h", "play_sim.h", "play_hud.h", "play_equipment.h",
+                        "play_controls.h", "tutorial.h", "guide.h", "guide_applets.h",
+                        "guide_npcs.h"])
         selection, tables["play.inc"] = prepare_play(pack, selection)
         tables["equipment.inc"], equipment_keys = prepare_equipment(pack, selection)
         tables["play_hud.inc"], hud_refs, textures = prepare_play_hud(pack, selection)
+        tables["applets.inc"], applet_refs, applet_textures = prepare_guide_applets(pack, selection, textures)
+        textures.extend(applet_textures)
+        tables["tutorial.inc"], tutorial_refs = prepare_tutorial(pack, textures)
+        tables["guide_npcs.inc"], npc_refs, _gates = prepare_guide_npcs(pack, selection)
+        hud_refs |= tutorial_refs | applet_refs | npc_refs
     for name in headers:
         shutil.copyfile(src / name, private.parent / name)
     world, terrain, keys = prepare_world(pack, selection)
@@ -98,10 +109,16 @@ def write_project(pack, selection, project):
     selected = terrain | draws | pixels_sounds | hud_refs
     children = {child for ref in selected for child in dependencies(pack, ref)}
     for ref in sorted(selected | children):
+        ref = ref.removeprefix("flyff-local/")
         target = original / ref
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(pack.path(ref), target)
     stage_models(pack, keys, selection, original)
+    if selection.get("guide"):
+        from .guide_art import prepare_guide, stage_guide
+        tables["guide.inc"], guide_refs = prepare_guide(pack, selection)
+        selected |= guide_refs
+        stage_guide(pack, selection, original)
     tables.update({"world.inc": world, "models.inc": models, "media.inc": media})
     for name, contents in tables.items():
         (private / name).write_text(contents, encoding="utf-8")

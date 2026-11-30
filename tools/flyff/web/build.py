@@ -11,7 +11,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 PRIVATE = HERE.parents[2] / ".flyff-build"
 SDK = "0.7.1.002"
-BUNDLES = "main.js main_worker.js worker.js io_worker.js audio_worklet.js mic_worklet.js game.wasm".split()
+BUNDLES = "main.js main_worker.js host_messages.gen.js worker.js io_worker.js audio_worklet.js mic_worklet.js game.wasm".split()
 BUNDLE_ID = 0x46465731
 
 

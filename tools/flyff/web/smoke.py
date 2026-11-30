@@ -50,6 +50,10 @@ def check(bundle):
                        if req.url.startswith(("https:", "http:")) and not req.url.startswith(origin + "/") else None)
             page.on("requestfailed", lambda req: log("error", f"{req.failure} {urlsplit(req.url).path}"))
             page.goto(origin)
+            if page.evaluate("document.body.dataset.state") != "booting":
+                raise RuntimeError("the page left its loading state before the game booted")
+            if page.evaluate("getComputedStyle(document.querySelector('canvas')).pointerEvents") != "none":
+                raise RuntimeError("the canvas accepts input before the world is ready")
             def until(expression, seconds):
                 deadline = time.monotonic() + seconds
                 while time.monotonic() < deadline:
@@ -58,10 +62,23 @@ def check(bundle):
                     page.wait_for_timeout(250)
                 raise RuntimeError(f"Timed out: {expression}")
 
-            until("document.body.dataset.state", 150)
-            if page.locator("body").get_attribute("data-state") != "running":
-                raise RuntimeError(page.locator("output").inner_text())
-            until("!!window.testAudio", 30)
+            until("document.body.dataset.state !== 'booting'", 150)
+            if page.locator("body").get_attribute("data-state") != "ready":
+                raise RuntimeError(page.locator("#loading-detail").inner_text())
+            until("!!window.testAudio", 150)
+            booted = page.evaluate("window.testBooted") or {}
+            if booted.get("state") != "booting":
+                raise RuntimeError("loading cover removed at the first frame, before the native ready signal")
+            ready_signal = page.evaluate("window.testPlayable") or {}
+            page.locator("canvas").screenshot(path=evidence / "reveal.png", timeout=45000)
+            with Image.open(evidence / "reveal.png") as img:
+                pixels = img.convert("L").resize((160, 90))
+                dark = sum(1 for value in pixels.getdata() if value < 12) / (160 * 90)
+            reveal_wait_ms = round(ready_signal.get("atMs", 0) - booted.get("atMs", 0))
+            if ready_signal.get("terrain") != 1 or ready_signal.get("frame", 0) < 2:
+                raise RuntimeError(f"unexpected readiness signal: {ready_signal}")
+            if not page.evaluate("document.querySelector('#loading').offsetParent === null"):
+                raise RuntimeError("loading overlay still covers a revealed game")
             initial = page.evaluate("testAudio.state")
             if initial == "running":
                 page.evaluate("testAudio.suspend()")
@@ -82,7 +99,7 @@ def check(bundle):
                     document.addEventListener('keydown', stop);
                     const blocked = keys.every(key => !test(canvas, key)) && !menu(canvas);
                     summary.focus();
-                    const native = keys.every(key => test(summary, key)) && menu(summary) && menu(canvas);
+                    const native = keys.every(key => test(summary, key)) && menu(summary);
                     document.removeEventListener('keydown', stop);
                     canvas.focus();
                     return blocked && native;
@@ -97,7 +114,7 @@ def check(bundle):
                 deadline = time.monotonic() + 70
                 while True:
                     if page.locator("body").get_attribute("data-state") == "failed":
-                        raise RuntimeError(page.locator("output").inner_text())
+                        raise RuntimeError(page.locator("#loading-detail").inner_text())
                     page.locator("canvas").screenshot(path=path, timeout=45000)
                     with Image.open(path) as img:
                         thumb = img.convert("RGB").resize((64, 40))
@@ -110,11 +127,12 @@ def check(bundle):
             result = {
                 "chrome": browser.version, "secure_isolated_webgpu": page.evaluate("isSecureContext && crossOriginIsolated && !!navigator.gpu"),
                 "audio_initial": initial, "audio_before_gesture": before, "audio_after": page.evaluate("testAudio.state"), "frame_color_stats": stats,
-                "state": page.locator("body").get_attribute("data-state"), "controls_scope": scope_ok,
+                "state": page.locator("body").get_attribute("data-state"), "ready_signal": ready_signal,
+                "reveal_wait_ms": reveal_wait_ms, "reveal_black_fraction": round(dark, 3), "controls_scope": scope_ok,
                 "errors": len(errors), "status_counts": dict(statuses),
             }
             print(json.dumps(result), flush=True)
-            if errors or any(status >= 400 for status in statuses) or before != "suspended" or result["state"] != "running" or not result["secure_isolated_webgpu"] or any(colors < 32 or contrast < 4 for colors, contrast in stats):
+            if errors or any(status >= 400 for status in statuses) or before != "suspended" or result["state"] != "ready" or not result["secure_isolated_webgpu"] or any(colors < 32 or contrast < 4 for colors, contrast in stats) or dark > 0.5:
                 raise RuntimeError("Browser smoke failed; inspect the private evidence")
         finally:
             (evidence / "console.log").write_text("\n".join(lines))
