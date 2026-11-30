@@ -1,7 +1,9 @@
 import copy
 import hashlib
 import json
+import shutil
 import struct
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -39,6 +41,28 @@ class ModelCookTests(unittest.TestCase):
         self.dest = self.root.parent / "staged"
         self.selection = rig.generate(self.root)
         self.pack = Pack(self.root).verify()
+
+    @unittest.skipUnless(shutil.which("cc"), "a host C compiler is required for the playback probe")
+    def test_playback_mode_restart_pending_and_synchronized_parts(self):
+        header = Path(__file__).resolve().parents[3] / "src/flyff/models.h"
+        work = self.root.parent/"playback"
+        work.mkdir()
+        shutil.copyfile(header, work/"models.h")
+        include = work/"ecs/renderer/ecs_renderer.h"
+        include.parent.mkdir(parents=True)
+        include.touch()
+        (work/"private").mkdir()
+        (work/"private/models.inc").write_text("""
+            static const FfMotionDef ff_motion_defs[] = {
+                {"strike",0,1,NULL,NULL,"clip-a",1,1.0f,0.25f},
+                {"strike",0,1,NULL,NULL,"clip-b",1,1.0f,0.25f}};
+            static const FfDrawDef ff_draw_defs[] = {{-1,"a","mesh",0,1},{-1,"b","mesh",1,1}};
+            static const FfBindingDef ff_binding_defs[] = {{5,44,"ready",0,2},{0}};
+            static const int ff_has_player=0, ff_player_type=0, ff_player_index=0;
+        """)
+        probe = Path(__file__).with_name("model_playback_probe.c")
+        subprocess.run(["cc", "-std=c11", "-Werror", "-I", work, probe, "-o", work/"probe"], check=True)
+        subprocess.run([work/"probe"], check=True)
 
     def replace(self, ref, data):
         (self.root/ref).write_bytes(data)
@@ -182,8 +206,26 @@ class ModelCookTests(unittest.TestCase):
             motions["ALIAS"] = {**motions[rig.TOKEN], "asset": other_ref}
             self.replace("catalogs/models.json", smoke.json_bytes(doc))
             plan = models._plan(self.pack, (), self.selection)
-            self.assertEqual([(t, i, unique) for t, i, _, _, _, unique in plan.motions],
+            self.assertEqual([(t, i, unique) for t, i, _, _, _, unique, _ in plan.motions],
                              [(rig.TOKEN, 11, want)]*2)
+
+    def test_selected_clip_duration_and_earliest_actual_hit_marker(self):
+        doc, data = rig.scene("motion")
+        self.assertEqual(models._motion_times(doc, data), (1.0, -1.0))
+        row = {"name": doc["animations"][0]["name"], "durationSeconds": 1.0, "attributes": [
+            {"flags": 2, "seconds": 0.1}, {"flags": 3, "seconds": 0.625}, {"flags": 1, "seconds": 0.45}]}
+        doc["extras"] = {"flyffRig": {"schema": "flyff-rig-events-v1", "clips": [row]}}
+        self.replace(rig.MOTION, smoke.glb(doc, data))
+        c, _ = models.prepare_models(self.pack, (), self.selection)
+        self.assertEqual(c.count("1.000000000e+00f,4.500000000e-01f"), 2)
+        row["attributes"] = [{"flags": 2, "seconds": 0.25}]
+        self.assertEqual(models._motion_times(doc, data), (1.0, -1.0))
+        row["attributes"] = [{"flags": 1, "seconds": 1.1}]
+        with self.assertRaisesRegex(ValueError, "marker outside"):
+            models._motion_times(doc, data)
+        row["durationSeconds"] = 50
+        with self.assertRaisesRegex(ValueError, "does not match"):
+            models._motion_times(doc, data)
 
     def test_unplaced_explicit_mover_cooks_without_a_spawn(self):
         cat = self.pack.catalogs["models"]

@@ -41,6 +41,8 @@ For ordinary O3D draw blocks the private cook uses the recorded effect flags and
 
 ## Reproduce without retail data
 
+See the [playable Flaris instructions](#playable-flaris) for the full local game instead of inspection mode.
+
 Run from the repository root. This explicit test generator writes into a **new** directory; the runtime never invokes it. Its plane has external PNG and vertex-buffer dependencies, and its two static marker placements share one GLB. The selected tile has a nonzero origin so adding that origin twice fails the placement check.
 
 ```sh
@@ -56,3 +58,21 @@ python3 -m tools.flyff.prepare prepare "$d/pack" --verifier "$VERIFIER" \
 The synthetic selection is world `91001`, tile `[1,2]`, radius 0. Expect a spawn focus at `[192,2,-320]`, model `0:92001` from both LND and DYO, a keyed image and a horizontally flipped atlas frame, distinct music and SFX files for cue `93001`, and parsed table `(server, FixtureSheet.txt)`. The fixture is intentionally partial because it supplies only one tile. The smoke suite checks the joins, image pixels and both glTFs; follow the isolated cook steps above for an actual engine run. None of these assets or IDs represent retail Flaris.
 
 The optional test helper `tools.flyff.tests.rig_fixture.generate(new_pack_path)` adds two authored skinned parts and a separate motion GLB to a fresh smoke pack and returns its selection dictionary. The two-part pack should probe as five validated glTF/GLB files; this checks its structure, not any retail character's animation fidelity.
+
+## Playable Flaris
+
+Give `prepare` an additional private JSON profile with `--gameplay /private/gameplay.json`. It must contain exactly `movers` (an array of distinct server mover symbols), `sword` (the server item symbol of a level-one one-handed Vagrant sword) and `knuckle` (the server item symbol of a compatible Assist knuckle). The existing selection must identify the real Flaris world, a bounded window containing its native start and revival point, the modular player, and the status, navigator and taskbar windows. The loader checks the pack's references; unsupported AI, weapons or required animations fail preparation instead of falling back. Neither selection file is modified.
+
+```sh
+python3 -m tools.flyff.prepare prepare "$PACK" --selection "$SELECTION" \
+  --gameplay "$GAMEPLAY" --verifier "$VERIFIER" --allow-partial
+(cd .flyff-build/project && kaigen restore)
+python3 tools/flyff/web/build.py .flyff-build/project
+python3 tools/flyff/web/serve.py .flyff-build/project/web-preview.sqlite --port 3765
+```
+
+Use a current desktop Chromium browser with WebGPU in a secure top-level tab. A click or keypress unlocks browser sound. Only the sealed Web build, not the raw project or pack, should ever be served. The optional preview has no login: anyone who receives its URL can fetch the game files. Do not publish to the Kaigen gallery.
+
+**Playing:** WASD runs, Shift walks, right-drag orbits, and the wheel zooms. Click the ground to travel; click an original monster to approach and attack. Tab selects the next available target by distance; Space approaches and attacks it. Escape cancels. F1–F9 activate occupied shortcut slots (empty slots do nothing). Drag a skill onto consecutive Action Slot boxes; C runs the queue and right-click removes an entry. E collects nearby dropped Penya. Shift+1 through Shift+4 spend earned stat points on STR, STA, DEX and INT. Enter revives a defeated character at the named Flaris lodestar.
+
+The normal session starts as a level-one Vagrant. F10 then Enter deliberately starts a **new** level-28 Assist practice session to test gathering monsters and Burst Crack without claiming the level was earned. Repeat to start a fresh Vagrant; Escape cancels before the reset. Refreshing the page starts over. Only the chosen native RGN groups are populated: this is local, solo PvE with a bounded set of abilities, not a server, multiplayer world, persistent character or full skill tree.

@@ -1,0 +1,253 @@
+#ifndef FF_PLAY_HUD_H
+#define FF_PLAY_HUD_H
+
+typedef struct {
+  f32 x,y,w,h;
+  HzUIFloatingAttachPointType anchor;
+} FfPlayHudRect;
+typedef struct { FfPlayHudRect rect; i32 cap,height; u32 tex[3]; } FfPlayHudBar;
+typedef struct { FfPlayHudRect rect; u32 tex[3]; } FfPlayHudButton;
+typedef struct { u32 tex; i32 w,h; } FfPlayHudSprite;
+typedef struct { i32 x,z; u32 tex; } FfPlayHudTile;
+
+#include "private/play_hud.inc"
+
+typedef struct {
+  i32 page, zoom, drag, queue[5], count, next, target;
+  u32 serial;
+  b32 running, hide_mobs, confirm_reset;
+  i32 button, down;
+  CString notice;
+  f32 notice_end;
+} FfPlayHud;
+
+static FfPlayHudRect ff_hud_box(FfPlayHudRect parent, f32 x, f32 y, f32 w, f32 h) {
+  return (FfPlayHudRect){parent.x+x,parent.y+y,w,h,parent.anchor};
+}
+
+static b32 ff_hud_hit(FfPlayHudRect p, const InputSystem *in, f32 w, f32 h) {
+  if (p.anchor == UI_ATTACH_POINT_RIGHT_TOP) p.x += w;
+  if (p.anchor == UI_ATTACH_POINT_LEFT_BOTTOM) p.y += h;
+  f32 x = in->mouse_pos.x-p.x, y = in->mouse_pos.y-p.y;
+  return x >= 0 && x < p.w && y >= 0 && y < p.h;
+}
+
+static b32 ff_play_hud_over(const InputSystem *in, f32 w, f32 h) {
+  for (u32 i=0; i<ARRAY_SIZE(ff_hud_windows); ++i)
+    if (ff_hud_hit(ff_hud_windows[i],in,w,h)) return true;
+  return false;
+}
+
+static i32 ff_hud_slot_hit(const InputSystem *in, f32 w, f32 h, i32 row) {
+  i32 step = row ? 28 : 32, count = row ? 5 : 9;
+  for (i32 i=0; i<count; ++i)
+    if (ff_hud_hit(ff_hud_box(ff_hud_slots[row],i*step,0,step,32),in,w,h)) return i;
+  return -1;
+}
+
+static b32 ff_hud_bound(const FfPlayHud *hud, const FfPlay *play, i32 slot) {
+  return hud->page == 0 && (slot == 0 || (slot == 1 && !play->assist) || (slot == 2 && play->assist));
+}
+
+static void ff_hud_message(FfPlayHud *hud, const FfPlay *p, CString text) {
+  hud->notice = text;
+  hud->notice_end = p->time + 3;
+}
+
+static void ff_hud_use(FfPlayHud *hud, FfPlay *play, i32 slot) {
+  hud->running = false;
+  if (!ff_play_action(play,slot))
+    ff_hud_message(hud,play,"Action unavailable: check target, range, skill and resources.");
+}
+
+static b32 ff_play_hud_input(FfPlayHud *hud, FfPlay *p, const InputSystem *in, f32 w, f32 h) {
+  b32 over = ff_play_hud_over(in,w,h);
+  if (hud->confirm_reset) { hud->running = false; hud->drag = 0; return true; }
+  for (i32 i=0; i<9; ++i)
+    if (in->buttons[KEY_F1+i].pressed_this_frame && ff_hud_bound(hud,p,i))
+      ff_hud_use(hud,p,i);
+  i32 hot = ff_hud_slot_hit(in,w,h,0), queued = ff_hud_slot_hit(in,w,h,1);
+  hud->button = 0;
+  for (u32 i=0; i<ARRAY_SIZE(ff_hud_buttons); ++i)
+    if (ff_hud_hit(ff_hud_buttons[i].rect,in,w,h)) hud->button = (i32)i+1;
+  b32 launcher = ff_hud_hit(ff_hud_box(ff_hud_slots[1],-37,0,32,32),in,w,h);
+  if (in->buttons[MOUSE_LEFT].pressed_this_frame) {
+    hud->drag = ff_hud_bound(hud,p,hot) ? hot+1 : 0;
+    hud->down = launcher ? -1 : hud->button;
+  }
+  b32 launch = in->buttons[KEY_C].pressed_this_frame;
+  if (in->buttons[MOUSE_LEFT].released_this_frame) {
+    if (hud->drag && queued >= 0) {
+      i32 action = hud->drag-1;
+      if (action == 0)
+        ff_hud_message(hud,p,"The action slot accepts skills, not basic attacks.");
+      else if (queued <= hud->count) {
+        hud->running = false;
+        hud->queue[queued] = action;
+        if (queued == hud->count) ++hud->count;
+      } else ff_hud_message(hud,p,"Place skills in consecutive action slots.");
+    } else if (hud->drag && hot == hud->drag-1) ff_hud_use(hud,p,hot);
+    else if (hud->button && hud->down == hud->button) {
+      switch (hud->button) {
+      case 1: ff_hud_message(hud,p,"Start menu applets are not included in this Flaris slice."); break;
+      case 2: hud->page = (hud->page+7)%8; break;
+      case 3: hud->page = (hud->page+1)%8; break;
+      case 4: hud->hide_mobs = !hud->hide_mobs; break;
+      case 5: hud->zoom = MIN(3,hud->zoom+1); break;
+      case 6: hud->zoom = MAX(-4,hud->zoom-1); break;
+      }
+    } else if (launcher && hud->down == -1) launch = true;
+    hud->drag = hud->down = 0;
+  }
+  if (in->buttons[MOUSE_RIGHT].pressed_this_frame && queued >= 0 && queued < hud->count) {
+    hud->running = false;
+    for (i32 i=queued+1; i<hud->count; ++i) hud->queue[i-1] = hud->queue[i];
+    --hud->count;
+  }
+  if (launch) {
+    hud->running = false;
+    if (!hud->count) ff_hud_message(hud,p,"Drag a skill from the shortcut bar into the action slot.");
+    else if (p->target < 0 || (u32)p->target >= p->count) ff_hud_message(hud,p,"Select a target for the action slot.");
+    else {
+      hud->next = 0;
+      hud->target = p->target;
+      hud->serial = p->mobs[p->target].serial;
+      hud->running = true;
+    }
+  }
+  if (hud->running) {
+    if (p->hp <= 0 || p->target != hud->target || (u32)p->target >= p->count ||
+        p->mobs[p->target].serial != hud->serial || !ff_play_targetable(&p->mobs[p->target])) {
+      hud->running = false;
+      ff_hud_message(hud,p,"Action slot stopped: target unavailable.");
+    } else if (!ff_play_movement_locked(p)) {
+      if (!ff_play_action(p,hud->queue[hud->next])) {
+        hud->running = false;
+        ff_hud_message(hud,p,"Action slot stopped: skill unavailable.");
+      } else if (++hud->next >= hud->count) hud->running = false;
+    }
+  }
+  return over;
+}
+
+static HzUIElementDesc ff_hud_element(FfPlayHudRect p, i16 z) {
+  return (HzUIElementDesc){
+    .floating = {.attach_to=UI_ATTACH_TO_ROOT, .attach_points={.parent=p.anchor,.element=UI_ATTACH_POINT_LEFT_TOP},
+                 .offset={p.x,p.y}, .z_index=z, .pointer_capture_mode=UI_POINTER_CAPTURE_MODE_PASSTHROUGH},
+    .layout = {.sizing={.width=ui_sizing_fixed(p.w),.height=ui_sizing_fixed(p.h)}},
+    .pointer_capture_mode=UI_POINTER_CAPTURE_MODE_PASSTHROUGH};
+}
+
+static void ff_hud_sprite(const FfMedia *m, FfPlayHudRect p, u32 tex, i16 z, f32 rotation) {
+  if (!handle_is_valid(m->textures[tex]) || p.w<=0 || p.h<=0) return;
+  HzUIElementDesc box = ff_hud_element(p,z);
+  box.image.texture = m->textures[tex];
+  if (rotation != 0) box.transform = opt_some(HzUITransform,((HzUITransform){.rotation=rotation}));
+  ui_element_of(&box) {}
+}
+
+static void ff_hud_label(FfPlayHudRect p, String text, u16 size, i16 z) {
+  HzUIElementDesc box = ff_hud_element(p,z);
+  box.layout.child_alignment = (HzUIChildAlignment){.x=UI_ALIGN_X_CENTER,.y=UI_ALIGN_Y_CENTER};
+  ui_element_of(&box) {
+    ui_text(((HzUIString){.chars=text.value,.length=(i32)text.len}),
+      ui_text_config({.fontSize=size,.textColor={255,255,255,255},.wrapMode=UI_TEXT_WRAP_NONE,
+                      .outlineWidth=1,.outlineColor={0,0,0,220}}));
+  }
+}
+
+static void ff_hud_gauge(const FfMedia *m, u32 which, f64 fraction, i16 z) {
+  const FfPlayHudBar *g = ff_hud_bars+which;
+  i32 width = (i32)(g->rect.w * m_clampf((f32)fraction,0,1));
+  i32 cells = width/g->cap;
+  if (cells < 2) return;
+  for (i32 i=0,x=0; i<3; ++i) {
+    i32 w = (i==1 ? cells-2 : 1)*g->cap;
+    ff_hud_sprite(m,ff_hud_box(g->rect,(f32)x,0,(f32)w,(f32)g->height),g->tex[i],z,0);
+    x += w;
+  }
+}
+
+static void ff_hud_map(const FfPlayHud *hud, const FfMedia *m, const FfPlay *p, v3 pos, f32 yaw, i16 z) {
+  FfPlayHudRect map = ff_hud_nav;
+  f32 block = 256+32*hud->zoom, scale = block/FF_HUD_LAND_SPAN;
+  f32 cx = map.w*.5f, cy = map.h*.5f;
+  for (u32 i=0; i<ARRAY_SIZE(ff_hud_tiles); ++i) {
+    const FfPlayHudTile *tile = ff_hud_tiles+i;
+    f32 x = cx + tile->x*block - (i32)(pos.x*scale);
+    f32 y = cy - (tile->z+1)*block - (i32)(pos.z*scale);
+    f32 l = MAX(0,x), t = MAX(0,y), r = MIN(map.w,x+block), b = MIN(map.h,y+block);
+    if (r<=l || b<=t || !handle_is_valid(m->textures[tile->tex])) continue;
+    HzUIElementDesc clip = ff_hud_element(ff_hud_box(map,l,t,r-l,b-t),z);
+    clip.clip = (HzUIClip){.horizontal=true,.vertical=true,.child_offset={x-l,y-t}};
+    clip.opacity = opt_some(f32,200.0f/255.0f);
+    ui_element_of(&clip) {
+      ui_element({.layout={.sizing={.width=ui_sizing_fixed(block),.height=ui_sizing_fixed(block)}},
+                  .image={.texture=m->textures[tile->tex]},.pointer_capture_mode=UI_POINTER_CAPTURE_MODE_PASSTHROUGH}) {}
+    }
+  }
+  for (u32 i=0; !hud->hide_mobs && i<p->count; ++i) {
+    const FfPlayMob *mob = &p->mobs[i];
+    if (mob->hp<=0 || !mob->model.count) continue;
+    f32 x = cx + (mob->pos.x-pos.x)*scale-2, y = cy + (mob->pos.z-pos.z)*scale-2;
+    if (x<0 || y<0 || x+ff_hud_dot.w>map.w || y+ff_hud_dot.h>map.h) continue;
+    ff_hud_sprite(m,ff_hud_box(map,x,y,ff_hud_dot.w,ff_hud_dot.h),ff_hud_dot.tex,z+1,0);
+  }
+  const FfPlayHudSprite *arrow = &ff_hud_icons[4];
+  ff_hud_sprite(m,ff_hud_box(map,cx-arrow->w*.5f,cy-arrow->h*.5f,arrow->w,arrow->h),
+                arrow->tex,z+2,180.0f-yaw*57.29578f);
+}
+
+static void ff_play_hud_draw(const FfPlayHud *hud, const FfMedia *m, const FfPlay *p, v3 pos, f32 yaw) {
+  Allocator a = tctx_temp_allocator(NULL);
+  i16 z = (i16)(FF_PLACEMENTS_COUNT+2);
+  f64 frac[4] = {p->max_hp ? (f64)p->hp/p->max_hp : 0, p->max_mp ? (f64)p->mp/p->max_mp : 0,
+                 p->max_fp ? (f64)p->fp/p->max_fp : 0, p->next_xp ? (f64)p->xp/p->next_xp : 0};
+  i32 val[3]={p->hp,p->mp,p->fp}, maximum[3]={p->max_hp,p->max_mp,p->max_fp};
+  ff_hud_label(ff_hud_box(ff_hud_windows[0],4,1,184,21),
+    str_format(&a,"% · Lv. %",fmt_cstr(ff_hud_status_title),fmt_i32(p->level)),13,z+1);
+  for (i32 i=0; i<4; ++i) {
+    ff_hud_gauge(m,i,frac[i],z);
+    FfPlayHudRect r = ff_hud_bars[i].rect;
+    r.y -= 2; r.h = 14;
+    String label = i<3 ? str_format(&a,"% / %",fmt_i32(val[i]),fmt_i32(maximum[i]))
+                       : str_format(&a,"%%",fmt_f64_p(frac[i]*100,2),fmt_cstr("%"));
+    ff_hud_label(r,label,11,z+1);
+  }
+  if (p->target>=0 && (u32)p->target<p->count && ff_play_targetable(p->mobs+p->target)) {
+    const FfPlayMob *target = &p->mobs[p->target];
+    FfPlayHudRect r = ff_hud_bars[4].rect;
+    ff_hud_gauge(m,4,1,z);
+    ff_hud_gauge(m,5,target->max_hp ? (f64)target->hp/target->max_hp : 0,z+1);
+    ff_hud_label(ff_hud_box(r,0,-20,r.w,18),
+      str_format(&a,"% <Lvl %>",fmt_cstr(target->name),fmt_i32(target->level)),14,z+2);
+    ff_hud_label(r,str_format(&a,"% / %",fmt_i32(target->hp),fmt_i32(target->max_hp)),11,z+2);
+  }
+  ff_hud_map(hud,m,p,pos,yaw,z);
+  ff_hud_label(ff_hud_box(ff_hud_windows[2],0,0,ff_hud_windows[2].w,20),
+               cstr_to_str(ff_hud_nav_title),13,z+3);
+  for (i32 i=0; i<9; ++i) {
+    if (ff_hud_bound(hud,p,i))
+      ff_hud_sprite(m,ff_hud_box(ff_hud_slots[0],32*i,0,32,32),ff_hud_icons[i].tex,z,0);
+  }
+  ff_hud_sprite(m,ff_hud_box(ff_hud_slots[1],-37,0,32,32),ff_hud_icons[3].tex,z,0);
+  for (i32 i=0; i<hud->count; ++i)
+    ff_hud_sprite(m,ff_hud_box(ff_hud_slots[1],28*i,0,32,32),ff_hud_icons[hud->queue[i]].tex,z,0);
+  for (u32 i=0; i<ARRAY_SIZE(ff_hud_buttons); ++i) {
+    const FfPlayHudButton *btn = &ff_hud_buttons[i];
+    i32 state = hud->button==(i32)i+1 ? (hud->down==hud->button ? 2 : 1) : 0;
+    ff_hud_sprite(m,btn->rect,btn->tex[state],z+4,0);
+  }
+  FfPlayHudRect up = ff_hud_buttons[1].rect;
+  ff_hud_label(ff_hud_box(up,0,up.h-2,up.w,15),str_format(&a,"%",fmt_i32(hud->page+1)),11,z+5);
+  FfPlayHudRect status = ff_hud_windows[0], caption = ff_hud_box(status,0,status.h+2,status.w,16);
+  if (p->assist) ff_hud_label(caption,STR_FROM_CSTR("Assist training · test loadout"),13,z+1);
+  if (hud->confirm_reset || (hud->notice && hud->notice_end > p->time)) {
+    FfPlayHudRect line = {-250,-75,500,22,UI_ATTACH_POINT_CENTER_BOTTOM};
+    CString text = hud->confirm_reset ? (p->assist ? "Enter: restart as level-one Vagrant · Esc: cancel" :
+                      "Enter: restart as level-28 Assist training · Esc: cancel") : hud->notice;
+    ff_hud_label(line,cstr_to_str(text),15,z+6);
+  }
+}
+
+#endif

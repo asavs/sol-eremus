@@ -1,0 +1,381 @@
+import copy
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from tools.flyff.play_data import MOTIONS, prepare_play
+
+
+def ref(domain, symbol, ident):
+    return {"domain": domain, "symbol": symbol, "id": ident}
+
+
+def sheet(rows):
+    columns = sorted({k for _, values, _ in rows for k in values})
+    return {
+        "columns": columns,
+        "records": [
+            {"key": key, "values": [values.get(k) for k in columns], "references": copy.deepcopy(refs)}
+            for key, values, refs in rows
+        ],
+    }
+
+
+class Authored:
+    def __init__(self):
+        self.tables, self.docs = {}, {}
+
+        def table(path, cat, data):
+            self.tables["server", path] = {"category": cat, "status": "parsed", "data": data}
+
+        t, player, mob = 47, 908, 931
+        self.selection = {
+            "world_id": 821,
+            "tile": [0, 0],
+            "tile_radius": 0,
+            "focus_gltf": [2, 3, -4],
+            "player": f"{t}:{player}",
+            "parts": ["P"],
+            "motions": ["MTI_AUTHORED"],
+            "gameplay": {"movers": ["MI_AUTHORED"], "sword": "TEST_SWORD", "knuckle": "TEST_FIST"},
+        }
+        table("define.h", "definitions", {"symbols": {"OT_MOVER": t, "OT_REGION": 37}})
+        table("defineObj.h", "definitions", {"symbols": {"RI_BEGIN": 87, "RI_REVIVAL": 44}})
+        world = {
+            "key": "test",
+            "tiles": [{"tile": [0, 0], "asset": "ground"}],
+            "descriptor": {"mpu": 2},
+            "sidecars": {".rgn": {"asset": "rgn", "count": 4}},
+        }
+        self.worlds = {
+            "registry": {"821": {"id": 821, "symbol": "WI_WORLD_MADRIGAL", "worldKey": "test"}},
+            "worlds": [world],
+        }
+
+        def pos(x, z):
+            return {"position": [x, 7, z], "position_gltf": [x, 7, -z]}
+
+        self.docs["rgn"] = [
+            dict(
+                kind="region",
+                type_id=37,
+                index=44,
+                region_key="flaris",
+                requirements={"chao_key": 1},
+                target_key=0,
+                **pos(4, 4),
+            ),
+            dict(kind="region", type_id=37, index=87, **pos(31, 41)),
+            dict(
+                kind="region",
+                type_id=37,
+                index=44,
+                region_key="flaris",
+                requirements={"chao_key": 0},
+                target_key=0,
+                **pos(42, 49),
+            ),
+            dict(
+                kind="respawn",
+                type_id=t,
+                index=mob,
+                modelKey=f"{t}:{mob}",
+                rect=[60, 71, 87, 91],
+                ai_state=2,
+                patrol_index=-1,
+                patrol_cycle=0,
+                day_min=1,
+                day_max=30,
+                hour_min=1,
+                hour_max=24,
+                count=7,
+                time=43,
+                attack_count=2,
+                angle=163,
+                **pos(81, 83),
+            ),
+        ]
+        self.models = {"bindings": {}, "meshes": {}}
+
+        def binding(symbol, ident):
+            key = f"{t}:{ident}"
+            b = {
+                "index": ident,
+                "type": t,
+                "symbol": symbol,
+                "source": symbol + ".mesh",
+                "chrSource": "bones",
+                "asset": symbol,
+                "scale": 1.25,
+                "status": "ready",
+                "textureEx": 0,
+                "textureVariants": {"0": symbol},
+                "motions": {
+                    k: {"id": i + 502, "source": "clip/" + k, "asset": "out/" + k} for i, k in enumerate(MOTIONS)
+                },
+            }
+            self.models["bindings"][key] = b
+            self.models["meshes"]["client:" + b["source"]] = {
+                "source": b["source"],
+                "sourceRoot": "client",
+                "geometry": symbol,
+                "variants": [{"asset": symbol}],
+            }
+            self.docs[symbol] = {"source": b["source"], "bounds": [1, 2, 3, 4, 6, 8]}
+            return b
+
+        b = binding("MI_MALE", player)
+        b.update(
+            modular=True,
+            parts={
+                "P": {
+                    "source": b["source"].lower(),
+                    "asset": b["asset"],
+                    "motionBinding": f"{t}:{player}",
+                    "chrSource": b["chrSource"],
+                }
+            },
+        )
+        binding("MI_AUTHORED", mob)
+        pm = b["motions"]
+        for token, ident in [
+            ("MTI_AUTHORED", 9021),
+            ("MTI_TEST_SW", pm["MTI_ATK1"]["id"] + 200),
+            ("MTI_TEST_KN", pm["MTI_ATK1"]["id"] + 700),
+        ]:
+            pm[token] = {"id": ident, "source": "clip/" + token, "asset": "out/" + token}
+        item = ref("item", "TEST_VIRTUAL", 729)
+        monster = ref("mover", "MI_AUTHORED", mob)
+        table(
+            "propMover.txt",
+            "movers",
+            sheet(
+                [
+                    (ref("mover", "MI_MALE", player), {"fSpeed": 0.123}, {}),
+                    (
+                        monster,
+                        {
+                            "dwAI": "AII_MONSTER",
+                            "dwBelligerence": "BELLI_MELEE2X",
+                            "dwClass": "RANK_LOW",
+                            "bKillable": 1,
+                            "bFlying": 0,
+                            "dwAtk1": item["symbol"],
+                            "wElementAtk": 1,
+                            "eElementType": 5,
+                            "dwAtkMin": 23,
+                            "dwAtkMax": 35,
+                            "dwLevel": 6,
+                            "dwAddHp": 190,
+                            "dwReAttackDelay": 3701,
+                            "dwStr": 27,
+                            "dwSta": 31,
+                            "dwDex": 37,
+                            "dwHR": 41,
+                            "dwER": 53,
+                            "dwNaturealArmor": 47,
+                            "dwExpValue": 79,
+                            "fSpeed": 0.23,
+                            "szName": "TEST_NAME",
+                        },
+                        {"dwAtk1": item},
+                    ),
+                ]
+            ),
+        )
+        table("propMover.txt.txt", "locale", {"strings": {"TEST_NAME": 'Spoke "runner"'}})
+        table(
+            "propMoverEx.inc",
+            "moverRules",
+            {
+                "blocks": [{"owner": monster, "token": 1}],
+                "malformedBlocks": [],
+                "tokens": ["MI_AUTHORED", "{", "m_nAttackFirstRange", "=", "7", ";", "}"],
+                "records": [{"op": "DropGold", "blockPath": ["MI_AUTHORED"], "fields": {"min": 21, "max": 31}}],
+            },
+        )
+        table(
+            "ItemUpgrade.lua",
+            "inertLua",
+            {
+                "interpreted": False,
+                "declarations": [{"kind": "call-site", "name": "AddAttribute", "token": 0}],
+                "tokens": ["AddAttribute", "(", "1", ",", "7000", ",", "171", ",", "217", ",", "344", ")"],
+            },
+        )
+        items = [(item, {"dwAttackRange": "AR_SHORT", "dwAbilityMin": 5, "dwAbilityMax": 9}, {})]
+        skills, ranks, jobs = [], [], []
+        for i, (job, weapon, kind, skill, region) in enumerate(
+            [
+                ("JOB_VAGRANT", "TEST_SWORD", "IK3_SWD", "SI_VAG_ONE_CLEANHIT", "SRO_DIRECT"),
+                ("JOB_ASSIST", "TEST_FIST", "IK3_KNUCKLEHAMMER", "SI_ASS_KNU_BURSTCRACK", "SRO_REGION"),
+            ]
+        ):
+            j = ref("job", job, 113 + i)
+            jobs.append([j] + [1.25 + i] * 11)
+            items.append(
+                (
+                    ref("item", weapon, 320 + i),
+                    {
+                        "dwItemJob": job,
+                        "dwItemKind3": kind,
+                        "dwAttackRange": "AR_SHORT",
+                        "eItemType": "_NONE",
+                        "dwHanded": "HD_ONE",
+                        "dwAbilityMin": 13,
+                        "dwAbilityMax": 17,
+                        "dwAttackSpeed": 0.13,
+                        "dwLimitLevel1": 1 + i,
+                        "dwAddSkillMin": None,
+                        "dwAddSkillMax": None,
+                    },
+                    {"dwItemJob": j},
+                )
+            )
+            k = ref("skill", skill, 739 + i)
+            motion = f"MTI_TEST_SKILL{i}"
+            pm[motion] = {"id": 3210 + i, "source": motion, "asset": motion}
+            skills.append(
+                (
+                    k,
+                    {
+                        "dwItemJob": job,
+                        "dwExeTarget": "EXT_MELEEATK",
+                        "dwUseChance": "WUI_TARGETINGOBJ",
+                        "dwSpellRegion": region,
+                        "dwReferStat1": "DST_STR",
+                        "dwReferTarget1": "RT_ATTACK",
+                        "dwReferStat2": None,
+                        "dwAttackRange": "AR_SHORT",
+                        "dwUseMotion": motion,
+                        "dwSubDefine": 93 + i,
+                        "dwReqDisLV": 7 + i,
+                        "dwLinkKind": kind,
+                        "dwReferValue1": 19,
+                    },
+                    {"dwItemJob": j, "dwUseMotion": ref("motionSlot", motion, 3210 + i)},
+                )
+            )
+            ranks.append(
+                (
+                    ref("skillRank", "RANK_" + str(i), 93 + i),
+                    {
+                        "dwSkillLvl": 1,
+                        "dwName": skill,
+                        "dwAbilityMin": 17,
+                        "dwAtkAbilityMax": 29,
+                        "dwRepFp": 11,
+                        "dwReqMp": None,
+                        "dwCooldown": None,
+                        "dwCastingTime": 770,
+                        "dwSkillRange": 7 if i else None,
+                    },
+                    {"dwName": k},
+                )
+            )
+        table(
+            "propJob.inc",
+            "jobs",
+            {
+                "columns": [
+                    "job",
+                    "hp",
+                    "mp",
+                    "fp",
+                    "defense",
+                    "block",
+                    "critical",
+                    "sword",
+                    "knuckle",
+                    "attackSpeed",
+                    "recoverHP",
+                    "recoverMP",
+                    "recoverFP",
+                ],
+                "records": [r + [1.75] for r in jobs],
+            },
+        )
+        table("propItem.txt", "items", sheet(items))
+        table("propSkill.txt", "skills", sheet(skills))
+        table("propSkillAdd.csv", "skillRanks", sheet(ranks))
+        table(
+            "expTable.inc",
+            "experience",
+            {
+                "levelColumns": ["entryExp", "pxp", "statPoints", "limitExp"],
+                "levels": [[0, 0, 0, 0], [0, 1, 0, 7], [179, 31, 6, 201], [83, 13, 2, 56]],
+            },
+        )
+
+    def catalog(self, name):
+        return {"worlds": self.worlds, "models": self.models}[name]
+
+    def json(self, key):
+        return self.docs[key]
+
+
+class PlayDataTests(unittest.TestCase):
+    def setUp(self):
+        self.pack = Authored()
+        self.select = self.pack.selection
+
+    def test_native_z_bounds_stats_identity_and_destination_xp(self):
+        before = copy.deepcopy(self.select)
+        updated, text = prepare_play(self.pack, self.select)
+        self.assertEqual(before, self.select)
+        self.assertEqual(updated["focus_gltf"], [31, 7, -41])
+        self.assertTrue(set(MOTIONS) <= set(updated["model_motions"]["47:931"]))
+        self.assertEqual(updated["motions"], updated["model_motions"][self.select["player"]])
+        self.assertTrue(
+            {"MTI_AUTHORED", "MTI_TEST_SW", "MTI_TEST_KN", "MTI_TEST_SKILL0", "MTI_TEST_SKILL1"}
+            <= set(updated["motions"])
+        )
+        if shutil.which("cc"):
+            src = (
+                "typedef struct { float x,y,z; } v3;\n"
+                + text
+                + """
+int main(void) {
+  return !(ff_play_revival.x==42 && ff_mob_specs[0].id==931 && ff_player_spec.id==908 &&
+           ff_player_spec.radius==2.5f && ff_mob_specs[0].atk_min==28 && ff_mob_specs[0].atk_max==44 &&
+           ff_mob_specs[0].npc_atk_bp==10171 && ff_mob_specs[0].pc_atk_bp==10000 &&
+           ff_spawn_specs[0].zmin==-91 && ff_spawn_specs[0].zmax==-71 && ff_spawn_specs[0].z==-83 &&
+           ff_spawn_specs[0].rgn_time==43 && ff_spawn_specs[0].seconds==15 &&
+           FF_SPAWN_POPULATION==7 && ff_mob_specs[0].gold_max==31 &&
+           ff_mob_specs[0].scan==7 && ff_level_specs[2].xp==179 && ff_level_specs[3].xp==83 &&
+           ff_job_specs[1].id==114 && ff_skill_specs[1].range==7);
+}
+"""
+            )
+            with tempfile.TemporaryDirectory() as d:
+                exe = Path(d) / "check"
+                subprocess.run(
+                    ["cc", "-std=c11", "-pedantic-errors", "-x", "c", "-", "-o", exe],
+                    input=src,
+                    text=True,
+                    check=True,
+                )
+                subprocess.run([exe], check=True)
+
+    def test_partial_region_not_clipped_or_fabricated(self):
+        self.pack.docs["rgn"][-1]["rect"][2] = 270
+        with self.assertRaisesRegex(ValueError, "no complete"):
+            prepare_play(self.pack, self.select)
+
+    def test_rejects_wrong_id_unbound_motion_and_unresolved_rank(self):
+        cases = [
+            lambda p: p.docs["rgn"][-1].update(index=991),
+            lambda p: p.models["bindings"]["47:931"]["motions"]["MTI_ATK1"].update(asset=None),
+            lambda p: p.tables["server", "propSkillAdd.csv"]["data"]["records"][0]["references"]["dwName"].update(
+                id=9999
+            ),
+            lambda p: p.tables["server", "ItemUpgrade.lua"]["data"]["tokens"].__setitem__(6, "1+1"),
+        ]
+        for change in cases:
+            with self.subTest(change=change):
+                p = Authored()
+                change(p)
+                with self.assertRaises(ValueError):
+                    prepare_play(p, p.selection)

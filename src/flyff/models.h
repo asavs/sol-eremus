@@ -9,6 +9,7 @@ typedef struct FfMotionDef {
   b32 has_id;
   CString alias, source, clip;
   b32 unique_id;
+  f32 duration, hit_time;
 } FfMotionDef;
 
 typedef struct FfDrawDef {
@@ -43,8 +44,9 @@ typedef struct FfModelInstance {
   FfDraw *draws;
   u32 count;
   CString playing;
-  u32 playing_slot;
-  b32 sampled;
+  u32 playing_slot, restart_slot_plus_one;
+  f32 playing_speed;
+  b32 playing_loop, sampled;
 } FfModelInstance;
 
 static const FfBindingDef *ff_model_lookup(u32 type_id, u32 index) {
@@ -127,8 +129,23 @@ static void ff_model_set_transform(EcsWorld *w, FfModelInstance *instance, Trans
     ecs_renderer_set_transform(w, instance->draws[i].entity, tr);
 }
 
-static i32 ff_model_start_slot(EcsWorld *w, AssetSystem *assets, FfModelInstance *instance, u32 slot) {
-  if (instance->playing && instance->playing_slot == slot) return 1;
+static const FfMotionDef *ff_model_motion_def(u32 type_id, u32 index, CString token) {
+  const FfBindingDef *binding = ff_model_lookup(type_id, index);
+  if (!binding || !binding->draw_count || !token) return NULL;
+  const FfDrawDef *draw = &ff_draw_defs[binding->first_draw];
+  for (u32 m = 0; m < draw->motion_count; ++m) {
+    const FfMotionDef *motion = &ff_motion_defs[draw->first_motion + m];
+    if (cstr_equal(token, motion->token)) return motion;
+  }
+  return NULL;
+}
+
+static i32 ff_model_start_slot(EcsWorld *w, AssetSystem *assets, FfModelInstance *instance, u32 slot,
+                               b32 loop, b32 restart) {
+  if (restart) instance->restart_slot_plus_one = slot + 1;
+  else if (instance->restart_slot_plus_one != slot + 1) instance->restart_slot_plus_one = 0;
+  if (!instance->restart_slot_plus_one && instance->playing && instance->playing_slot == slot &&
+      instance->playing_loop == loop) return 1;
   b32 ready = true;
   for (u32 i = 0; i < instance->count; ++i) {
     FfDraw *draw = &instance->draws[i];
@@ -145,26 +162,55 @@ static i32 ff_model_start_slot(EcsWorld *w, AssetSystem *assets, FfModelInstance
   if (!ready) return 0;
   for (u32 i = 0; i < instance->count; ++i) {
     FfDraw *draw = &instance->draws[i];
+    if (!ecs_component_get(w, draw->entity, EcsAnimationLayer)) {
+      HzHandleT(AnimationBlobAsset) clip = draw->clips[slot].handle;
+      const EcsAnimationRef *ref = ecs_component_get(w, draw->entity, EcsAnimationRef);
+      if (!ref || !handle_equals(ref->animation.handle, clip))
+        ecs_component_set(w, draw->entity, EcsAnimationRef, {.animation = blob_asset_ref_from_handle(AnimationBlobAsset, clip)});
+      ready = false;
+    }
+  }
+  if (!ready) return 0;
+  for (u32 i = 0; i < instance->count; ++i) {
+    FfDraw *draw = &instance->draws[i];
     HzHandleT(AnimationBlobAsset) clip = draw->clips[slot].handle;
     EcsAnimationLayer *al = ecs_component_get_mut(w, draw->entity, EcsAnimationLayer);
-    if (al)
-      animation_layer_play_ex(&al->layer, asset_get(assets, clip, AnimationBlobAsset),
-                              ANIM_TRANSITION_SNAP, 0.0f, 1.0f, true, 0.0f);
+    animation_layer_play_ex(&al->layer, asset_get(assets, clip, AnimationBlobAsset),
+                            ANIM_TRANSITION_SNAP, 0.0f, 1.0f, loop, 0.0f);
     ecs_component_set(w, draw->entity, EcsAnimationRef, {.animation = blob_asset_ref_from_handle(AnimationBlobAsset, clip)});
   }
   instance->playing = ff_motion_defs[instance->draws[0].def->first_motion + slot].token;
   instance->playing_slot = slot;
+  instance->restart_slot_plus_one = 0;
+  instance->playing_loop = loop;
+  instance->playing_speed = 1.0f;
   instance->sampled = false;
   return 1;
 }
 
-static b32 ff_model_motion(EcsWorld *w, AssetSystem *assets, FfModelInstance *instance, CString token) {
-  if (!instance->count || !instance->draws[0].def || !token) return false;
+static i32 ff_model_play(EcsWorld *w, AssetSystem *assets, FfModelInstance *instance, CString token,
+                         b32 loop, b32 restart) {
+  if (!instance->count || !instance->draws[0].def || !token) return -1;
   const FfDrawDef *def = instance->draws[0].def;
   for (u32 m = 0; m < def->motion_count; m++)
     if (cstr_equal(token, ff_motion_defs[def->first_motion + m].token))
-      return ff_model_start_slot(w, assets, instance, m) == 1;
-  return false;
+      return ff_model_start_slot(w, assets, instance, m, loop, restart);
+  return -1;
+}
+
+static void ff_model_speed(EcsWorld *w, FfModelInstance *instance, f32 speed) {
+  if (!instance->playing || !m_isfinitef(speed) || speed < 0 || instance->playing_speed == speed) return;
+  for (u32 i = 0; i < instance->count; ++i) {
+    EcsAnimationLayer *al = ecs_component_get_mut(w, instance->draws[i].entity, EcsAnimationLayer);
+    if (al) animation_layer_set_speed(&al->layer, speed);
+  }
+  instance->playing_speed = speed;
+}
+
+static b32 ff_model_motion(EcsWorld *w, AssetSystem *assets, FfModelInstance *instance, CString token) {
+  if (ff_model_play(w, assets, instance, token, true, false) != 1) return false;
+  ff_model_speed(w, instance, 1.0f);
+  return true;
 }
 
 static i32 ff_model_motion_id(EcsWorld *w, AssetSystem *assets, FfModelInstance *instance, u32 id) {
@@ -172,8 +218,11 @@ static i32 ff_model_motion_id(EcsWorld *w, AssetSystem *assets, FfModelInstance 
   const FfDrawDef *def = instance->draws[0].def;
   for (u32 m = 0; m < def->motion_count; m++) {
     const FfMotionDef *entry = &ff_motion_defs[def->first_motion + m];
-    if (entry->has_id && entry->unique_id && entry->id == id)
-      return ff_model_start_slot(w, assets, instance, m);
+    if (entry->has_id && entry->unique_id && entry->id == id) {
+      i32 result = ff_model_start_slot(w, assets, instance, m, true, false);
+      if (result == 1) ff_model_speed(w, instance, 1.0f);
+      return result;
+    }
   }
   return -1;
 }

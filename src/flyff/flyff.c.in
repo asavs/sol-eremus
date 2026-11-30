@@ -31,6 +31,12 @@ HZ_APP_API size_t app_state_size(void) { return 1; }
 #include "models.h"
 #include "world.h"
 #include "media.h"
+#if FF_PLAYABLE
+#include "navigation.h"
+#include "play_equipment.h"
+#include "play_sim.h"
+#include "play_hud.h"
+#endif
 
 const HzAppConfig hz_app_config = {.window_title = "FlyFF local preview", .window_width = 1024, .window_height = 768};
 
@@ -50,6 +56,14 @@ typedef struct {
   Camera camera;
   v3 focus;
   f32 heading, yaw, pitch, distance;
+#if FF_PLAYABLE
+  FfPlay play;
+  FfPlayHud hud;
+  FfEquipment equipped;
+  v3 destination;
+  b32 navigating, engage;
+  u32 player_seq, engage_serial;
+#endif
 } FlyffRuntime;
 
 static Transform actor_transform(const FlyffRuntime *s) {
@@ -92,6 +106,10 @@ static void report_first_window(FlyffRuntime *s) {
   s->world_reported = true;
 }
 
+#if FF_PLAYABLE
+#include "play_controls.h"
+#endif
+
 HZ_APP_API void app_init(AppMemory *memory) {
   if (!is_main_thread()) return;
   FlyffRuntime *s = memory->state;
@@ -122,6 +140,9 @@ HZ_APP_API void app_init(AppMemory *memory) {
                                              .target = s->focus, .fov_degrees = 55});
   s->camera.far_plane = 1400;
   ff_media_init(&s->media, &s->allocator, s->assets);
+#if FF_PLAYABLE
+  ff_play_start_session(s, false);
+#endif
   log_info("FlyFF local: prepared scene loaded; requesting selected world assets");
 }
 
@@ -133,6 +154,9 @@ static void scene_step(FlyffRuntime *s, AppMemory *memory) {
     s->pitch = m_clampf(s->pitch + in->mouse_delta.y * 0.004f, -0.2f, 1.25f);
   }
   s->distance = m_clampf(s->distance - in->scroll_delta.y, 2, 45);
+#if FF_PLAYABLE
+  ff_play_controls(s, memory);
+#else
   f32 advance = in->buttons[KEY_W].is_pressed - in->buttons[KEY_S].is_pressed;
   f32 across = in->buttons[KEY_D].is_pressed - in->buttons[KEY_A].is_pressed;
   f32 dx = m_sinf(s->yaw)*advance - m_cosf(s->yaw)*across;
@@ -188,6 +212,7 @@ static void scene_step(FlyffRuntime *s, AppMemory *memory) {
       ff_model_report_pose(s->ecs, s->assets, &s->player);
     }
   }
+#endif
   v3 at = v3_add(s->focus, (v3){0,1.5f,0});
   v3 back = {-m_sinf(s->yaw)*m_cosf(s->pitch), m_sinf(s->pitch), -m_cosf(s->yaw)*m_cosf(s->pitch)};
   s->camera.pos = v3_add(at, v3_scale(back,s->distance));
@@ -208,7 +233,7 @@ static void scene_step(FlyffRuntime *s, AppMemory *memory) {
       s->music_reported = true;
     }
   }
-  if (FF_HAS_SFX && in->buttons[KEY_F].pressed_this_frame)
+  if (!FF_PLAYABLE && FF_HAS_SFX && in->buttons[KEY_F].pressed_this_frame)
     log_info("FlyFF local: preview SFX %: %", fmt_u32(FF_PREVIEW_SFX),
              fmt_cstr(ff_media_sfx(&s->media, FF_PREVIEW_SFX) ? "accepted" : "not ready"));
 }
@@ -228,6 +253,9 @@ HZ_APP_API void app_update_and_render(AppMemory *memory) {
     ui_set_screen(s->ui, memory->canvas_width, memory->canvas_height, memory->dpr);
     ui_begin_frame(s->ui, &s->input, memory->dt);
     ff_media_draw(&s->media, &s->input);
+#if FF_PLAYABLE
+    ff_play_hud_draw(&s->hud, &s->media, &s->play, s->focus, s->yaw);
+#endif
     ui_finish_layout(s->ui);
   }
   lane_sync();
@@ -238,6 +266,10 @@ HZ_APP_API void app_update_and_render(AppMemory *memory) {
 void app_shutdown(AppMemory *memory) {
   FlyffRuntime *s = memory->state;
   if (!is_main_thread() || !s->ecs) return;
+#if FF_PLAYABLE
+  ff_equipment_release(s->ecs, s->assets, &s->equipped);
+  ff_play_destroy(&s->play, s->ecs, s->assets);
+#endif
   ff_model_release(s->ecs, s->assets, &s->player);
   flyff_world_destroy(s->ecs, s->assets, &s->field);
   ff_media_shutdown(&s->media);
