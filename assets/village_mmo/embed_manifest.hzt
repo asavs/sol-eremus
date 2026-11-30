@@ -1,0 +1,15 @@
+type EmbedManifestBlob
+version 11
+---
+entries 2
+  cooked_path "cooked/village_mmo/water/mv_water_gbuffer.hza"
+  type_name "ShaderVariantBlobAsset"
+  type_header "rendering/material.h"
+  symbol "embed_mv_water_gbuffer_variant"
+  platform_variant true
+
+  cooked_path "cooked/village_mmo/water/mv_water_gbuffer_taau.hza"
+  type_name "ShaderVariantBlobAsset"
+  type_header "rendering/material.h"
+  symbol "embed_mv_water_gbuffer_taau_variant"
+  platform_variant true

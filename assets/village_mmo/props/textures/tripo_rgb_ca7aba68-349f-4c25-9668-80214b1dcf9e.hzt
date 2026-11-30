@@ -1,0 +1,12 @@
+type TextureBlobAsset
+version 23
+---
+image "/village_mmo/props/textures/tripo_rgb_ca7aba68-349f-4c25-9668-80214b1dcf9e" u8
+format TEX_FORMAT_BC1
+width 0
+height 0
+is_srgb true
+has_alpha false
+has_alpha_cutoff false
+max_size 0
+alpha_unused true

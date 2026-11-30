@@ -1,0 +1,9 @@
+type ModelImportSettings
+version 22
+---
+rig_mode ""
+import_scale 1.000000
+shader_override 1
+  material "npc_marshal"
+  shader "/shaders/village_mmo/mv_hero.glsl"
+pass_override 0

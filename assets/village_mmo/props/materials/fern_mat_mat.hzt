@@ -1,0 +1,119 @@
+type MaterialBlobAsset
+version 23
+generated 842e7aae77b3f5ed
+---
+shader_source "/shaders/village_mmo/mv_foliage.glsl" ShaderVariantBlobAsset
+depth_test true
+depth_write true
+depth_compare GPU_COMPARE_GREATER_EQUAL
+cull_mode GPU_CULL_NONE
+is_transparent false
+alpha_cutoff true
+alpha_to_coverage false
+lod_fade false
+blend
+  enabled false
+  src_factor GPU_BLEND_ZERO
+  dst_factor GPU_BLEND_ZERO
+  op GPU_BLEND_OP_ADD
+  src_factor_alpha GPU_BLEND_ZERO
+  dst_factor_alpha GPU_BLEND_ZERO
+  op_alpha GPU_BLEND_OP_ADD
+depth_bias 0.000000
+slope_scaled_depth_bias 0.000000
+properties 12
+  name "color"
+  type MAT_PROP_COLOR4
+  c4
+    r 1.000000
+    g 1.000000
+    b 1.000000
+    a 1.000000
+
+  name "metallic"
+  type MAT_PROP_FLOAT
+  f 0.000000
+
+  name "smoothness"
+  type MAT_PROP_FLOAT
+  f 0.100000024
+
+  name "emission_color"
+  type MAT_PROP_COLOR4
+  c4
+    r 0.000000
+    g 0.000000
+    b 0.000000
+    a 1.000000
+
+  name "emission_intensity"
+  type MAT_PROP_FLOAT
+  f 39321.601563
+
+  name "albedo"
+  type MAT_PROP_TEXTURE
+  texture "/village_mmo/props/textures/tripo_rgb_f9b33e0e-de52-4d54-a9ed-40ae23055002.hzt" TextureBlobAsset
+
+  name "normal_map"
+  type MAT_PROP_TEXTURE
+  texture "" TextureBlobAsset
+
+  name "orm_map"
+  type MAT_PROP_TEXTURE
+  texture "" TextureBlobAsset
+
+  name "occlusion_strength"
+  type MAT_PROP_FLOAT
+  f 0.000000
+
+  name "alpha_cutoff_offset"
+  type MAT_PROP_FLOAT
+  f 0.000000
+
+  name "emission_map"
+  type MAT_PROP_TEXTURE
+  texture "" TextureBlobAsset
+
+  name "hero_on"
+  type MAT_PROP_FLOAT
+  f 0.000000
+keywords 6
+  name "HZ_RENDERER_SHADOWS"
+  value ""
+
+  name "HZ_RENDERER_LIGHTING_CLUSTERS"
+  value ""
+
+  name "HZ_RENDERER_IBL"
+  value ""
+
+  name "HZ_RENDERER_GTAO"
+  value ""
+
+  name "HZ_RENDERER_FOG"
+  value ""
+
+  name "HZ_RENDERER_ALPHA_CUTOUT"
+  value ""
+passes 1
+  source "/shaders/renderer/standard_shadow_cutout.glsl"
+  phase RENDERER_PHASE_SHADOW
+  order 0
+  state_mask 0
+  cull_mode GPU_CULL_NONE
+  depth_compare GPU_COMPARE_GREATER
+  depth_write false
+  depth_bias -800.000000
+  slope_scaled_depth_bias -8.000000
+  blend
+    enabled false
+    src_factor GPU_BLEND_ZERO
+    dst_factor GPU_BLEND_ZERO
+    op GPU_BLEND_OP_ADD
+    src_factor_alpha GPU_BLEND_ZERO
+    dst_factor_alpha GPU_BLEND_ZERO
+    op_alpha GPU_BLEND_OP_ADD
+  keywords 0
+quality_drops 0
+alpha_authoritative true
+sampler MATERIAL_SAMPLER_LINEAR_REPEAT

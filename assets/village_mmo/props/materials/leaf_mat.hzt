@@ -1,0 +1,93 @@
+type MaterialBlobAsset
+version 23
+generated 52203e5ec3cc5526
+---
+shader_source "/shaders/village_mmo/mv_leaf.glsl" ShaderVariantBlobAsset
+depth_test true
+depth_write true
+depth_compare GPU_COMPARE_GREATER_EQUAL
+cull_mode GPU_CULL_NONE
+is_transparent false
+alpha_cutoff true
+alpha_to_coverage false
+lod_fade false
+blend
+  enabled false
+  src_factor GPU_BLEND_ZERO
+  dst_factor GPU_BLEND_ZERO
+  op GPU_BLEND_OP_ADD
+  src_factor_alpha GPU_BLEND_ZERO
+  dst_factor_alpha GPU_BLEND_ZERO
+  op_alpha GPU_BLEND_OP_ADD
+depth_bias 0.000000
+slope_scaled_depth_bias 0.000000
+properties 6
+  name "color"
+  type MAT_PROP_COLOR4
+  c4
+    r 1.000000
+    g 1.000000
+    b 1.000000
+    a 1.000000
+
+  name "metallic"
+  type MAT_PROP_FLOAT
+  f 0.000000
+
+  name "smoothness"
+  type MAT_PROP_FLOAT
+  f 0.500000
+
+  name "albedo"
+  type MAT_PROP_TEXTURE
+  texture "/village_mmo/props/textures/leaf_atlas.hzt" TextureBlobAsset
+
+  name "occlusion_strength"
+  type MAT_PROP_FLOAT
+  f 0.000000
+
+  name "alpha_cutoff_offset"
+  type MAT_PROP_FLOAT
+  f 0.000000
+keywords 6
+  name "HZ_RENDERER_SHADOWS"
+  value ""
+
+  name "HZ_RENDERER_LIGHTING_CLUSTERS"
+  value ""
+
+  name "HZ_RENDERER_IBL"
+  value ""
+
+  name "HZ_RENDERER_GTAO"
+  value ""
+
+  name "HZ_RENDERER_FOG"
+  value ""
+
+  name "HZ_RENDERER_ALPHA_CUTOUT"
+  value ""
+passes 1
+  source "/shaders/village_mmo/mv_leaf_shadow.glsl"
+  phase RENDERER_PHASE_SHADOW
+  order 0
+  state_mask 0
+  cull_mode GPU_CULL_NONE
+  depth_compare GPU_COMPARE_GREATER
+  depth_write false
+  depth_bias -800.000000
+  slope_scaled_depth_bias -8.000000
+  blend
+    enabled false
+    src_factor GPU_BLEND_ZERO
+    dst_factor GPU_BLEND_ZERO
+    op GPU_BLEND_OP_ADD
+    src_factor_alpha GPU_BLEND_ZERO
+    dst_factor_alpha GPU_BLEND_ZERO
+    op_alpha GPU_BLEND_OP_ADD
+  keywords 1
+    name "HZ_RENDERER_ALPHA_CUTOUT"
+    value ""
+quality_drops 0
+alpha_authoritative false
+sampler MATERIAL_SAMPLER_LINEAR_REPEAT

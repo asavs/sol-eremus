@@ -1,0 +1,15 @@
+type HzProjectConfig
+version 1
+---
+name sol-eremus
+id 7b642b7b9d937d206e96b15c842576d2
+template_name village-mmo
+engine hz
+src_roots 1 src
+asset_roots 1 assets
+shader_roots 1 shaders
+test_roots 1 tests
+engine_version 0.7.1.002
+modules 1 gameplay_blocks
+orientation landscape
+multiplayer true
