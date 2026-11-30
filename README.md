@@ -1,15 +1,5 @@
-# sol-eremus
+# Sol Eremus
 
-Made with [Kaigen](https://kaigen3d.com), the 3D engine built for AI agents.
+This public repository contains the [Kaigen](https://kaigen3d.com) prototype and a loader for a **private, local** FlyFF US v15 pack. No retail FlyFF assets are distributed here. The root project is the village scaffold, not the FlyFF runtime.
 
-## Run it
-
-`hz/hzbuild run` (Windows: `hz\hzbuild run`). The engine is not part of this repository: in a fresh clone, `kaigen restore` brings it back.
-
-## Publish
-
-`kaigen games publish .` puts it on a link anyone can play.
-
-## Sol Eremus
-
-This repository is the private v0 scaffold for Sol Eremus, built from Kaigen's `village-mmo` template (engine 0.7.1.002). Temporary FlyFF and ESO placeholder assets stay under `assets/placeholder/` until artists replace them. The engine itself is not in git: a fresh clone needs `kaigen restore` before `hz/hzbuild`.
+Follow [Run the local FlyFF preview](tools/flyff/README.md) to verify a pack, select a world tile and cook an isolated project. The guide includes a small authored fixture for testing without retail data. **Do not cook from the repository root or publish a build containing retail data.**

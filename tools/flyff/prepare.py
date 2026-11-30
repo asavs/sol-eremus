@@ -1,0 +1,162 @@
+"""Verify a private US-v15 pack and prepare one isolated Kaigen project."""
+
+import argparse
+import fcntl
+import json
+import os
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+from urllib.parse import unquote
+
+from .media_runtime import prepare_media
+from .models import prepare_models, stage_models
+from .pack import Pack, relative_ref
+from .world import prepare_world
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+STAGE = ROOT / ".flyff-build"
+
+
+def verify(root, verifier):
+    script = verifier.resolve(strict=True)
+    if script.is_relative_to(root.resolve()) or script.is_relative_to(STAGE):
+        raise ValueError("use whole_contract.py from a trusted converter installation outside the input and staging trees")
+    pack = Pack(root).verify()
+    checked = subprocess.run([sys.executable, str(script), str(pack.root), "--validate-gltf"],
+                             check=True, stdout=subprocess.PIPE, text=True)
+    report = json.loads(checked.stdout)
+    if any(report.get(k) != v for k, v in pack.summary.items()) or report["gltf_validated"] != report["gltf_files"]:
+        raise ValueError("upstream deep validation did not cover the verified pack")
+    return pack, report
+
+
+def dependencies(pack, ref):
+    path = pack.path(ref)
+    if path.suffix.lower() == ".glb":
+        with path.open("rb") as f:
+            magic, version, total, n, kind = struct.unpack("<4sIII4s", f.read(20))
+            if (magic, version, total, kind) != (b"glTF", 2, path.stat().st_size, b"JSON"):
+                raise ValueError(f"invalid GLB: {ref}")
+            doc = json.loads(f.read(n))
+    elif path.suffix.lower() == ".gltf":
+        doc = pack.json(ref)
+    else:
+        return
+    for table in ("images", "buffers"):
+        for row in doc.get(table, []):
+            uri = row.get("uri")
+            if uri is None or uri.startswith("data:"):
+                continue
+            local = unquote(uri, errors="strict")
+            if not local or local.startswith("/") or any(c in local for c in ":\\?#%"):
+                raise ValueError(f"unsafe scene URI: {ref}")
+            target = (path.parent / local).resolve(strict=True)
+            child = relative_ref(target.relative_to(pack.root).as_posix())
+            if target.suffix.lower() not in {".bin", ".png", ".jpg", ".jpeg", ".webp", ".ktx2"}:
+                raise ValueError(f"unexpected scene dependency type: {child}")
+            pack.key(child)
+            yield child
+
+
+def write_project(pack, selection, project):
+    if not isinstance(selection, dict) or selection.keys() - {
+        "world_id", "world_key", "tile", "tile_radius", "focus_gltf", "player", "parts",
+        "motions", "model_motions", "idle_motion", "walk_motion", "media"
+    }:
+        raise ValueError("unexpected selection structure or unknown field")
+    pack.derived_root = project / "assets" / "flyff-derived"
+    original = project / "assets" / "flyff-local"
+    private = project / "src" / "flyff" / "private"
+    private.mkdir(parents=True)
+    original.mkdir(parents=True)
+    src = ROOT / "src" / "flyff"
+    shutil.copyfile(HERE / "hzproject.hzt", project / "hzproject.hzt")
+    shutil.copyfile(src / "flyff.c.in", private.parent / "flyff.c")
+    for name in ("world.h", "models.h", "media.h"):
+        shutil.copyfile(src / name, private.parent / name)
+    world, terrain, keys = prepare_world(pack, selection)
+    models, draws = prepare_models(pack, keys, selection)
+    media, pixels_sounds = prepare_media(pack, selection)
+    selected = terrain | draws | pixels_sounds
+    children = {child for ref in selected for child in dependencies(pack, ref)}
+    for ref in sorted(selected | children):
+        target = original / ref
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(pack.path(ref), target)
+    stage_models(pack, keys, selection, original)
+    for name, contents in [("world.inc", world), ("models.inc", models), ("media.inc", media)]:
+        (private / name).write_text(contents, encoding="utf-8")
+    motions = selection.get("motions", selection.get("model_motions", {}).get(selection.get("player"), []))
+    sfx = selection.get("media", {}).get("sfx", [])
+    def motion(field, default):
+        token = selection.get(field, default if default in motions else None)
+        if token is None:
+            return "NULL"
+        if token not in motions or not token.isascii() or not token.replace("_", "").isalnum():
+            raise ValueError(f"{field} must identify a selected MTI token")
+        return json.dumps(token)
+    (private / "ready.h").write_text(
+        f"#define FF_HAS_PLAYER {int(selection.get('player') is not None)}\n"
+        + "#define FF_WALK_MOTION " + motion("walk_motion", "MTI_WALK") + "\n"
+        + "#define FF_IDLE_MOTION " + motion("idle_motion", "MTI_STAND") + "\n"
+        + f"#define FF_HAS_SFX {int(bool(sfx))}\n#define FF_PREVIEW_SFX {sfx[0] if sfx else 0}u\n")
+    return len(selected | children)
+
+
+def prepare(pack, selection):
+    if STAGE.is_symlink() or STAGE.resolve() != STAGE:
+        raise ValueError("private staging root may not be redirected")
+    STAGE.mkdir(mode=0o700, exist_ok=True)
+    dest = STAGE / "project"
+    with (STAGE / ".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with tempfile.TemporaryDirectory(dir=STAGE) as temp:
+            folder = Path(temp)
+            new = folder / "project"
+            count = write_project(pack, selection, new)
+            if dest.is_symlink():
+                raise ValueError("refusing redirected project")
+            old = folder / "previous"
+            if dest.exists():
+                dest.rename(old)
+            try:
+                new.rename(dest)
+            except OSError:
+                if old.exists():
+                    old.rename(dest)
+                raise
+    return count
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="action", required=True)
+    for action in ["probe", "prepare"]:
+        p = sub.add_parser(action)
+        p.add_argument("pack", type=Path)
+        p.add_argument("--verifier", type=Path, required=True)
+        if action == "prepare":
+            p.add_argument("--selection", type=Path, required=True)
+            p.add_argument("--allow-partial", action="store_true")
+    args = parser.parse_args()
+    try:
+        os.umask(0o077)
+        pack, report = verify(args.pack, args.verifier)
+        if args.action == "prepare":
+            if report["coverage"] == "partial" and not args.allow_partial:
+                raise ValueError("coverage is partial; use --allow-partial for a diagnostic scene")
+            selection = json.loads(args.selection.read_text(encoding="utf8"))
+            report["staged_inputs"] = prepare(pack, selection)
+            report["project"] = str(STAGE / "project")
+        print(json.dumps(report, sort_keys=True))
+    except (ValueError, KeyError, TypeError, OSError, struct.error, subprocess.CalledProcessError) as exc:
+        parser.exit(1, f"{args.action}: {exc}\n")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,58 @@
+# Run the local FlyFF preview
+
+The runtime consumes a selection from a converted `sol-eremus.flyff-local/v1` pack. It does not read original client files or fall back to the village, procedural assets or the test fixture. A successful boot verifies the selected content path, not the completeness of the original game.
+
+## Verify and prepare
+
+Start in the repository root on Linux or macOS with Python 3.11+, a stable private pack, and its matching private selection JSON. The pack directory must contain `manifest.json` and the four catalogs. Keep the verifier **outside** the pack and staging tree: it is executable Python from your trusted US v15 converter distribution. Install that converter's pinned Pillow requirements in the Python environment you will use here, and run `npm ci --ignore-scripts --no-audit` in its converter directory once to install its pinned local Khronos validator. A selected non-PCM16 WAV also needs `ffmpeg` on PATH. Verification and fixture generation do not fetch assets.
+
+```sh
+PACK=/private/path/to/assets/flyff-local
+SELECTION=/private/path/to/flyff-selection.local.json
+VERIFIER=/trusted/converter/whole_contract.py
+
+python3 -m tools.flyff.prepare probe "$PACK" --verifier "$VERIFIER"
+python3 -m tools.flyff.prepare prepare "$PACK" --verifier "$VERIFIER" --selection "$SELECTION"
+```
+
+Inspect the reported coverage before cooking. An `accounted` manifest refers to the observed inputs, not a fidelity certification. For a known `partial` pack only, append `--allow-partial` to **prepare** after reviewing `coverage.reasons` in the local manifest. It permits gaps; it does not skip integrity, catalog or glTF checks or fill in missing assets. On verification failure, stop and obtain a consistent pack rather than removing checks. Both commands perform whole-pack deep verification, which can take time on a retail-sized pack.
+
+The selection identifies the world by numeric `world_id`, the center by `tile: [x,z]`, and the prepared window by `tile_radius` (0–4). Set `focus_gltf` only when you have a world-space position on a prepared tile; do not negate its Z or add a tile origin. HUD selections use exact image IDs or an atlas ID, locale and populated frame index. Music and SFX resolve against separate default cue tables, even when their numbers match. An optional player uses a typed model key, e.g. `"type:index"` with actual decimal IDs. Take IDs from **this pack's** verified catalogs; a source filename, array offset or guessed texture name is not a loader key.
+
+Select native HUD frames with `media.windows: [{"window":"<catalog symbol>","at":[x,y]}]`. The preview draws bound window skins, control images and button states. It doesn't fabricate text, a portrait, minimap contents, inventory items or live HP/MP/FP/EXP values. For a modular player, `parts` selects named slots and `motions` lists MTI tokens from the player binding. Optional `idle_motion` and `walk_motion` must name selected tokens; otherwise the preview uses MTI_STAND and MTI_WALK only if selected. A prepared player at the camera focus is a diagnostic preview, not a character fetched from a game server. RGN respawn rectangles are not placed creatures.
+
+## Cook and run (private)
+
+Preparation replaces the isolated project under `.flyff-build/project`. Stop any running preview before preparing again; old cooked output and captures inside the project are discarded. Its generated C, staged assets, cooked output and captures are private. Run the engine **only there**, not alongside the root village project's assets. Install the Kaigen CLI first; the project pins its SDK in `hzproject.hzt`.
+
+```sh
+cd .flyff-build/project
+kaigen restore
+hz/hzbuild run --commands "8:screenshot;10:quit" -- --offscreen
+```
+
+Inspect the local render at `out/screenshot_commands.png` and the runtime log. Increase the capture delay if your GPU or software renderer needs more time. Do not run a root cook, use the publish command, or share a retail capture/build to show a test pass. Retail originals, converted pack files, derived images/audio, selection JSON, generated tables, caches and screenshots must stay off Git and Drive. Prefer a pack outside the checkout; if placed inside it, the only pack location intended for this is the ignored `assets/flyff-local/`. When finished, the ignored `.flyff-build/` can be deleted without changing the source pack.
+
+In a window, use WASD to move the focus over prepared terrain, hold the right mouse button to orbit, scroll to zoom, and press F to preview the first selected SFX. The log distinguishes a music voice from an accepted SFX request and reports when the player's MTI clock advances on every part. A changing palette count is evidence of evaluated skinning, not a comparison against native-client frames.
+
+Press M to cycle between the player and other bindings with explicitly selected motions. This inspects the model and its first selected clip at the current focus. It does not instantiate a monster from a region rectangle or claim that a creature would spawn there.
+
+For ordinary O3D draw blocks the private cook uses the recorded effect flags and amount, following the native [SetState](https://github.com/NukeZero/Flyff-v15/blob/937ca24f966410e13a1a8f8330261b49d5751c51/Source/Source/_Common/Object3D.cpp#L2764-L2821) branch. Diffuse material alpha alone does not enable transparency. This leaves the sealed GLBs unchanged and doesn't emulate instance fades, nighttime additive passes or effects.
+
+## Reproduce without retail data
+
+Run from the repository root. This explicit test generator writes into a **new** directory; the runtime never invokes it. Its plane has external PNG and vertex-buffer dependencies, and its two static marker placements share one GLB. The selected tile has a nonzero origin so adding that origin twice fails the placement check.
+
+```sh
+d=$(mktemp -d)
+python3 tools/flyff/tests/smoke_pack.py "$d/pack" --selection "$d/selection.json"
+VERIFIER=/trusted/converter/whole_contract.py
+FLYFF_WHOLE_CONTRACT="$VERIFIER" python3 -m unittest -v tools.flyff.tests.test_smoke
+python3 -m tools.flyff.prepare probe "$d/pack" --verifier "$VERIFIER"
+python3 -m tools.flyff.prepare prepare "$d/pack" --verifier "$VERIFIER" \
+  --selection "$d/selection.json" --allow-partial
+```
+
+The synthetic selection is world `91001`, tile `[1,2]`, radius 0. Expect a spawn focus at `[192,2,-320]`, model `0:92001` from both LND and DYO, a keyed image and a horizontally flipped atlas frame, distinct music and SFX files for cue `93001`, and parsed table `(server, FixtureSheet.txt)`. The fixture is intentionally partial because it supplies only one tile. The smoke suite checks the joins, image pixels and both glTFs; follow the isolated cook steps above for an actual engine run. None of these assets or IDs represent retail Flaris.
+
+The optional test helper `tools.flyff.tests.rig_fixture.generate(new_pack_path)` adds two authored skinned parts and a separate motion GLB to a fresh smoke pack and returns its selection dictionary. The two-part pack should probe as five validated glTF/GLB files; this checks its structure, not any retail character's animation fidelity.
