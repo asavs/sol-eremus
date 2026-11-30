@@ -4,6 +4,7 @@ out/
 /src/flyff/private/
 /flyff-selection.local.json
 /assets/flyff-selection.local.json
+/assets/flyff-selection-evidence.local.json
 __pycache__/
 cooked/
 src/generated/
