@@ -74,6 +74,10 @@ hz_internal b32 mv_gm_run(EcsWorld *w, EcsEntity avatar, const MvGmCommand *c, c
   MvBody *b = ecs_component_get_mut(w, avatar, MvBody);
   CharacterNet *m = ecs_component_get_mut(w, avatar, CharacterNet);
   MvPurse *p = ecs_component_get_mut(w, avatar, MvPurse);
+  if (u && u->weapon_id && c->verb != MV_GM_TP && c->verb != MV_GM_HELP) {
+    *reply = STR_FROM_CSTR("Template stat commands are disabled in Flaris.");
+    return false;
+  }
   if (!u || !b || !m || !p) {
     *reply = STR_FROM_CSTR("No avatar.");
     return false;

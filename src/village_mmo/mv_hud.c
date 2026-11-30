@@ -41,266 +41,172 @@ hz_internal void mv_bar(Allocator *ta, u32 id, f32 w, f32 h, f32 frac, HzUIColor
   UNUSED(ta);
 }
 
-hz_internal HzUIColor mv_power_color(u32 class_id) {
-  return class_id == MV_WARRIOR ? (HzUIColor){38, 62, 196, 255} : (HzUIColor){40, 80, 210, 255}; // the targets paint both the warrior's and the mage's bar blue
+hz_internal void mv_short_label(String s, HzUIColor color) {
+  ui_text(mv_text(s), ui_text_config({.fontSize = 10, .textColor = color, .weight = UI_FONT_BOLD, .wrapMode = UI_TEXT_WRAP_NONE}));
 }
 
-hz_internal void mv_unit_frame(MvApp *a, Allocator *ta, u32 id, f32 x, f32 y, String name, u32 level, i32 hp, i32 hp_max, i32 power, i32 power_max,
-                               u32 class_id, b32 show_power, GpuTexture portrait, HzUIColor name_color, f32 cw) {
-  f32 ring = 0.047f * cw, bw = 0.087f * cw;
-  HzUIColor disc = {30, 34, 44, 255};
-  ui_element({.id = ui_idi("MvFrame", id),
-              .floating = {.attach_to = UI_ATTACH_TO_ROOT,
-                           .attach_points = {.element = UI_ATTACH_POINT_LEFT_TOP, .parent = UI_ATTACH_POINT_LEFT_TOP},
-                           .offset = {x, y}},
-              .layout = {.layout_direction = UI_LEFT_TO_RIGHT, .child_gap = 2, .child_alignment = {.y = UI_ALIGN_Y_CENTER}}}) {
-    ui_element({.id = ui_idi("MvPortrait", id),
-                .layout = {.sizing = {.width = ui_sizing_fixed(ring), .height = ui_sizing_fixed(ring)}}}) {
-      ui_element({.id = ui_idi("MvPortraitDisc", id),
-                  .floating = {.attach_to = UI_ATTACH_TO_PARENT,
-                               .attach_points = {.element = UI_ATTACH_POINT_CENTER_CENTER, .parent = UI_ATTACH_POINT_CENTER_CENTER}},
-                  .layout = {.sizing = {.width = ui_sizing_fixed(ring * 0.78f), .height = ui_sizing_fixed(ring * 0.78f)}},
-                  .background_color = disc,
-                  .corner_radius = ui_corner_radius(ring * 0.39f)}) {
-        if (handle_is_valid(HANDLE_CAST(HzHandle, portrait)))
-          ui_element({.id = ui_idi("MvPortraitFace", id),
-                      .layout = {.sizing = {.width = ui_sizing_grow(0), .height = ui_sizing_grow(0)}},
-                      .background_color = {255, 255, 255, 255}, // an image's tint
-                      .image = {.texture = portrait}, // the body's own head, drawn from it (mv_portrait.c)
-                      .corner_radius = ui_corner_radius(ring * 0.39f)}) {}
-      }
-      ui_element({.id = ui_idi("MvPortraitRing", id),
-                  .floating = {.attach_to = UI_ATTACH_TO_PARENT,
-                               .attach_points = {.element = UI_ATTACH_POINT_CENTER_CENTER, .parent = UI_ATTACH_POINT_CENTER_CENTER}},
-                  .layout = {.sizing = {.width = ui_sizing_fixed(ring), .height = ui_sizing_fixed(ring)}},
-                  .image = {.texture = mv_hud_tex(a->hud_art, MVH_RING_PORTRAIT, a->ui_tex.ring)}}) {}
-      ui_element({.id = ui_idi("MvLevel", id),
-                  .floating = {.attach_to = UI_ATTACH_TO_PARENT,
-                               .attach_points = {.element = UI_ATTACH_POINT_CENTER_CENTER, .parent = UI_ATTACH_POINT_LEFT_TOP},
-                               .offset = {ring * 0.135f, ring * 0.835f}}}) { // in the ring's painted badge socket
-        mv_plate_line(str_format(ta, "%", fmt_u32(level)), 14, (HzUIColor){255, 214, 70, 255});
-      }
-    }
-    ui_element({.id = ui_idi("MvFrameCol", id), .layout = {.layout_direction = UI_TOP_TO_BOTTOM, .child_gap = 2}}) {
-      mv_line(str_format(ta, "%", fmt_str(name)), 14, name_color);
-      mv_bar(ta, id * 4u, bw, 14.0f, hp_max > 0 ? (f32)hp / (f32)hp_max : 1.0f, (HzUIColor){30, 190, 50, 255},
-             hp_max > 0 ? str_format(ta, "% / %", fmt_i32(hp), fmt_i32(hp_max)) : (String){0}); // a friendly NPC's bar is full and unnumbered
-      if (show_power)
-        mv_bar(ta, id * 4u + 1u, bw, 12.0f, power_max > 0 ? (f32)power / (f32)power_max : 0.0f, mv_power_color(class_id),
-               str_format(ta, "% / %", fmt_i32(power), fmt_i32(power_max)));
+#define MV_SKY_FRAME .background_color = {20, 41, 58, 240}, .corner_radius = ui_corner_radius(5), .border = {.color = {147, 187, 194, 245}, .width = ui_border_all(1)}
+#define MV_SKY_HEADER .gradient = ui_gradient(.kind = UI_GRADIENT_LINEAR, .angle = 100.0f, ui_stops({0.0f, {58, 108, 132, 255}}, {0.72f, {38, 72, 98, 255}}, {1.0f, {34, 60, 83, 255}}))
+
+hz_internal void mv_minibar(Allocator *ta, u32 id, f32 width, String label, HzUIColor color, i32 val, i32 max, b32 percent) {
+  ui_element({.layout = {.child_gap = 5, .child_alignment = {.y = UI_ALIGN_Y_CENTER}}}) {
+    ui_element({.layout = {.sizing = {.width = ui_sizing_fixed(25)}}}) { mv_short_label(label, (HzUIColor){220, 235, 238, 255}); }
+    f32 frac = max > 0 ? m_saturatef((f32)val / (f32)max) : percent ? 1.0f : 0.0f;
+    mv_bar(ta, id, width, percent ? 6 : 9, frac, color, (String){0});
+    ui_element({.layout = {.sizing = {.width = ui_sizing_fixed(62)}, .child_alignment = {.x = UI_ALIGN_X_RIGHT}}}) {
+      mv_short_label(percent ? str_format(ta, "%%", fmt_f32_p(frac * 100.0f, 2), fmt_char('%')) : str_format(ta, "% / %", fmt_i32(val), fmt_i32(max)), (HzUIColor){237, 244, 241, 255});
     }
   }
 }
 
-// the painted action bar's geometry, measured off bar_frame.png's twelve recesses: its left end through recess 3 (the abilities) joins its right end from
-// recess 12 (the backpack), so every recess shown holds a working button
-#define MV_BAR_W 0.46f              // of the screen width
-#define MV_BAR_ASPECT (466.0f / 4000.0f)
-#define MV_BAR_SLOT_Y0 0.155f       // the recesses' top and bottom, of the frame height
-#define MV_BAR_SLOT_Y1 0.642f
-#define MV_BAR_SLOT_W 0.0527f       // a recess, of the frame width
-#define MV_BAR_GROOVE_Y0 0.775f
-#define MV_BAR_GROOVE_Y1 0.891f
-#define MV_BAR_ABILITY_X0 0.067f // recesses 1 to 3, of the frame width
-#define MV_BAR_ABILITY_DX 0.07462f
-#define MV_BAR_BAG_X 0.878f       // recess 12
-#define MV_BAR_CUT_L 0.279f       // the left piece ends between recesses 3 and 4
-#define MV_BAR_CUT_R 0.8686f      // the right piece starts between recesses 11 and 12
-
-typedef struct MvBarGeom {
-  f32 x, y, w, h; // the bar as drawn
-  f32 fw;         // the whole painted frame's width at this scale
-} MvBarGeom;
-
-hz_internal MvBarGeom mv_bar_geom(f32 cw, f32 ch) {
-  f32 fw = MV_BAR_W * cw, h = fw * MV_BAR_ASPECT, w = fw * (MV_BAR_CUT_L + 1.0f - MV_BAR_CUT_R);
-  return (MvBarGeom){.x = (cw - w) * 0.5f, .y = ch - h - 0.006f * ch, .w = w, .h = h, .fw = fw};
+hz_internal void mv_status_frame(MvApp *a, Allocator *ta, const MvHudView *v, f32 cw) {
+  const MvLook *look = ecs_component_get(a->world, a->own_entity, MvLook);
+  String name = look ? mv_who(a->world, a->own_entity, look) : STR_FROM_CSTR("Adventurer");
+  const MvUnit *u = &v->unit;
+  f32 width = m_clampf(cw * 0.18f, 198, 258);
+  ui_element({.id = ui_id("MvStatus"), .floating = {.attach_to = UI_ATTACH_TO_ROOT, .offset = {12, 12}},
+              .layout = {.layout_direction = UI_TOP_TO_BOTTOM, .sizing = {.width = ui_sizing_fixed(width)}}, MV_SKY_FRAME}) {
+    ui_element({.layout = {.sizing = {.width = ui_sizing_grow(0)}, .child_gap = 7, .padding = {.left=5,.right=8,.top=4,.bottom=4}, .child_alignment = {.y = UI_ALIGN_Y_CENTER}},
+                .corner_radius = {.top_left=5,.top_right=5}, MV_SKY_HEADER}) {
+      ui_element({.layout = {.sizing = {.width = ui_sizing_fixed(32), .height = ui_sizing_fixed(32)}}, .image = {.texture = a->hud_art->icons[0]}, .corner_radius = ui_corner_radius(4),
+                  .border = {.color={189,220,220,255}, .width=ui_border_all(1)}}) {}
+      ui_element({.layout = {.layout_direction = UI_TOP_TO_BOTTOM}}) {
+        mv_line(name, 16, (HzUIColor){255, 249, 219, 255});
+        mv_short_label(cstr_to_str(mv_job_name(u->job)), (HzUIColor){184, 223, 230, 255});
+      }
+      ui_element({.layout = {.sizing = {.width=ui_sizing_grow(0)}}}) {}
+      mv_short_label(str_format(ta, "Lv. %", fmt_u32(u->level)), (HzUIColor){254, 225, 156, 255});
+    }
+    ui_element({.layout = {.layout_direction=UI_TOP_TO_BOTTOM, .padding={.left=8,.right=8,.top=4,.bottom=5}, .child_gap=2}}) {
+      f32 w = width - 114;
+      mv_minibar(ta, 4, w, STR_FROM_CSTR("HP"), (HzUIColor){216, 73, 89, 255}, u->hp, u->hp_max, false);
+      mv_minibar(ta, 5, w, STR_FROM_CSTR("MP"), (HzUIColor){51, 148, 224, 255}, u->mp, u->mp_max, false);
+      mv_minibar(ta, 6, w, STR_FROM_CSTR("FP"), (HzUIColor){62, 182, 120, 255}, u->fp, u->fp_max, false);
+      mv_minibar(ta, 7, w, STR_FROM_CSTR("EXP"), (HzUIColor){223, 165, 69, 255}, (i32)v->purse.xp, (i32)mv_ff_next_xp(u->level), true);
+    }
+    if (ui_hovered() && a->clicked) mv_window_toggle(a, MV_WIN_CHARACTER);
+  }
 }
 
-// a point of the painted frame (0..1 of its width) on screen
-hz_internal f32 mv_bar_x(const MvBarGeom *g, f32 u) { return g->x + (u <= MV_BAR_CUT_L ? u : u - MV_BAR_CUT_R + MV_BAR_CUT_L) * g->fw; }
-
-hz_internal void mv_bar_piece(Clay_ElementId id, f32 x, f32 y, f32 w, f32 h, GpuTexture tex) {
-  ui_element({.id = id,
-              .floating = {.attach_to = UI_ATTACH_TO_ROOT,
-                           .attach_points = {.element = UI_ATTACH_POINT_LEFT_TOP, .parent = UI_ATTACH_POINT_LEFT_TOP},
-                           .offset = {x, y}},
-              .layout = {.sizing = {.width = ui_sizing_fixed(w), .height = ui_sizing_fixed(h)}},
-              .image = {.texture = tex}}) {}
+hz_internal const char *mv_element_name(i32 id) {
+  switch (id) { case 1: return "FIRE"; case 2: return "WATER"; case 3: return "ELECTRIC"; case 4: return "WIND"; case 5: return "EARTH"; default: return "NEUTRAL"; }
 }
 
-// the frame's span [u0, u1] drawn at screen x: the whole frame clipped to the span
-hz_internal void mv_bar_span(Clay_ElementId id, const MvBarGeom *g, f32 x, f32 u0, f32 u1, GpuTexture tex) {
-  ui_element({.id = id,
-              .floating = {.attach_to = UI_ATTACH_TO_ROOT,
-                           .attach_points = {.element = UI_ATTACH_POINT_LEFT_TOP, .parent = UI_ATTACH_POINT_LEFT_TOP},
-                           .offset = {x, g->y}},
-              .layout = {.sizing = {.width = ui_sizing_fixed((u1 - u0) * g->fw), .height = ui_sizing_fixed(g->h)}},
-              .clip = {.horizontal = true, .vertical = true, .child_offset = {-u0 * g->fw, 0.0f}}}) {
-    ui_element({.layout = {.sizing = {.width = ui_sizing_fixed(g->fw), .height = ui_sizing_fixed(g->h)}}, .image = {.texture = tex}}) {}
+hz_internal void mv_target_frame(MvApp *a, Allocator *ta, f32 cw) {
+  if (!mv_target_ok(a)) return;
+  const MvMobUnit *mob = ecs_component_get(a->world, a->target, MvMobUnit);
+  const FFMonster *mon = mob ? ff_monster(mob->monster_id) : NULL;
+  const MvNpcUnit *npc = ecs_component_get(a->world, a->target, MvNpcUnit);
+  const MvUnit *unit = ecs_component_get(a->world, a->target, MvUnit);
+  const MvLook *look = ecs_component_get(a->world, a->target, MvLook);
+  if (!mob && !npc && !unit) return;
+  const MvNpcRow *row = npc ? &mv_npcs[npc->id % MV_NPC_COUNT] : NULL;
+  String name = mob ? cstr_to_str(mon ? mon->name : "Monster") : row ? cstr_to_str(row->name) : look ? mv_who(a->world, a->target, look) : STR_FROM_CSTR("Adventurer");
+  u32 level = mob ? mob->level : row ? row->level : unit->level;
+  f32 width = m_clampf(cw * 0.20f, 188, 288);
+  ui_element({.id = ui_id("MvTargetFrame"), .floating = {.attach_to=UI_ATTACH_TO_ROOT,
+              .attach_points={.element=UI_ATTACH_POINT_CENTER_TOP,.parent=UI_ATTACH_POINT_CENTER_TOP},.offset={0,12}},
+              .layout = {.sizing={.width=ui_sizing_fixed(width)}, .layout_direction=UI_TOP_TO_BOTTOM, .padding={.left=9,.right=9,.top=6,.bottom=7}, .child_gap=3}, MV_SKY_FRAME}) {
+    ui_element({.layout={.sizing={.width=ui_sizing_grow(0)},.child_alignment={.y=UI_ALIGN_Y_CENTER},.child_gap=5}}) {
+      mv_short_label(str_format(ta,"Lv. %",fmt_u32(level)), (HzUIColor){247,207,129,255});
+      mv_line(name, 16, (HzUIColor){245,249,241,255});
+    }
+    if (mob || unit) {
+      i32 hp = mob ? mob->hp : unit->hp, cap = mob ? mob->hp_max : unit->hp_max;
+      mv_bar(ta, 14, width - 18, 9, cap > 0 ? (f32)hp / (f32)cap : 0, (HzUIColor){218, 75, 79, 255}, (String){0});
+    }
+    if (mon) {
+      ui_element({.layout={.sizing={.width=ui_sizing_grow(0)},.child_alignment={.y=UI_ALIGN_Y_CENTER},.child_gap=6}}) {
+        mv_short_label(cstr_to_str(mv_element_name(mon->element_id)), (HzUIColor){158,225,221,255});
+        ui_element({.layout={.sizing={.width=ui_sizing_grow(0)}}}) {}
+        mv_short_label(mob->state >= MV_MOB_DEAD ? STR_FROM_CSTR("DEFEATED") : mob->aggressive ? STR_FROM_CSTR("AGGRESSIVE") : STR_FROM_CSTR("PASSIVE"),
+                       (HzUIColor){246,206,148,255});
+      }
+    }
+  }
+}
+
+hz_internal const char *mv_slot_name(const MvUnit *u, u32 slot) {
+  const FFSkill *skill = mv_shortcut_skill(u->job, slot);
+  if (skill) return skill->name;
+  switch (slot) {
+  case 1: return "Attack"; case 2: return "Clean Hit"; case 3: return "Flurry"; case 4: return "Burst Crack"; case 5: return "Pick up";
+  case 6: return "Sit"; case 7: return "Wave"; case 8: return "Cheer"; default: return u->job == 3 ? "Leave practice" : "AoE practice";
   }
 }
 
 hz_internal void mv_action_bar(MvApp *a, Allocator *ta, const MvHudView *v, f32 cw, f32 ch) {
-  const MvHudArt *h = a->hud_art;
-  MvBarGeom g = mv_bar_geom(cw, ch);
-  f32 cap = g.h * 1.55f;
-  mv_bar_span(ui_idi("MvBarArt", 0), &g, g.x, 0.0f, MV_BAR_CUT_L, h->tex[MVH_BAR_FRAME]);
-  mv_bar_span(ui_idi("MvBarArt", 1), &g, mv_bar_x(&g, MV_BAR_CUT_R), MV_BAR_CUT_R, 1.0f, h->tex[MVH_BAR_FRAME]);
-  // the dragons face outward: the painted right-facing cap guards the right end, its mirror the left
-  mv_bar_piece(ui_idi("MvBarCap", 0), g.x - cap * 0.72f, g.y + g.h - cap * 0.98f, cap, cap, h->tex[MVH_CAP_R]);
-  mv_bar_piece(ui_idi("MvBarCap", 1), g.x + g.w - cap * 0.28f, g.y + g.h - cap * 0.98f, cap, cap, h->tex[MVH_CAP_L]);
-  f32 sw = MV_BAR_SLOT_W * g.fw, sh = (MV_BAR_SLOT_Y1 - MV_BAR_SLOT_Y0) * g.h, sy = g.y + MV_BAR_SLOT_Y0 * g.h;
-  f32 bx = mv_bar_x(&g, MV_BAR_BAG_X);
-  b32 bag_hot = ui_pointer_over(ui_idi("MvBag", 0));
-  ui_element({.id = ui_idi("MvBag", 0),
-              .floating = {.attach_to = UI_ATTACH_TO_ROOT,
-                           .attach_points = {.element = UI_ATTACH_POINT_LEFT_TOP, .parent = UI_ATTACH_POINT_LEFT_TOP},
-                           .offset = {bx + sw * 0.08f, sy + sh * 0.08f}},
-              .layout = {.sizing = {.width = ui_sizing_fixed(sw * 0.84f), .height = ui_sizing_fixed(sh * 0.84f)}},
-              .image = {.texture = h->tex[MVH_ICON_BAG]},
-              .background_color = bag_hot ? (HzUIColor){255, 240, 200, 255} : (HzUIColor){255, 255, 255, 255}}) {
-    if (bag_hot && a->clicked) // the backpack: a click opens it
-      a->bags_open = !a->bags_open;
-  }
-  for (u32 s = 1; s <= 3u; s++) {
-    u32 ab = mv_ability_for_slot(v->unit.class_id, s);
-    const MvAbilityDef *def = &mv_abilities[ab];
-    b32 locked = def->level > v->unit.level;
-    u32 slot_i = mv_ability_slot(ab);
-    i32 cd = net_tick_since(v->caster.cd_end[slot_i], v->tick);
-    i32 gcd = def->gcd ? net_tick_since(v->caster.gcd_end, v->tick) : 0;
-    f32 shade = m_saturatef((f32)m_imax(cd, gcd) / (cd > gcd ? (f32)m_imax(def->cd_ticks, 1) : (f32)MV_GCD_TICKS));
-    b32 poor = v->unit.power < def->cost;
-    u32 icon = v->unit.class_id == MV_MAGE ? (s == 1u ? MVH_ICON_ARCANE : s == 2u ? MVH_ICON_FIRE : MVH_ICON_SHIELD)
-                                           : (s == 1u ? MVH_ICON_SWORD : s == 2u ? MVH_ICON_SHIELD : MVH_ICON_FIRE);
-    ui_element({.id = ui_idi("MvSlot", s),
-                .floating = {.attach_to = UI_ATTACH_TO_ROOT,
-                             .attach_points = {.element = UI_ATTACH_POINT_LEFT_TOP, .parent = UI_ATTACH_POINT_LEFT_TOP},
-                             .offset = {mv_bar_x(&g, MV_BAR_ABILITY_X0 + (f32)(s - 1u) * MV_BAR_ABILITY_DX), sy}},
-                .layout = {.sizing = {.width = ui_sizing_fixed(sw), .height = ui_sizing_fixed(sh)},
-                           .child_alignment = {.x = UI_ALIGN_X_RIGHT, .y = UI_ALIGN_Y_BOTTOM}, .padding = {.right = 4, .bottom = 2}},
-                .image = {.texture = h->tex[icon]},
-                .background_color = locked ? (HzUIColor){90, 90, 96, 255} : poor ? (HzUIColor){150, 110, 120, 255} : (HzUIColor){255, 255, 255, 255}}) {
-      mv_plate_line(locked ? str_format(ta, "L%", fmt_u32(def->level)) : str_format(ta, "%", fmt_u32(s)), 12, (HzUIColor){245, 240, 225, 255});
-      if (ui_hovered() && a->clicked && !locked) // a click on the button casts it, as its key does
-        a->cmd.ability = s;
-      if (shade > 0.0f)
-        ui_element({.id = ui_idi("MvSlotCd", s),
-                    .floating = {.attach_to = UI_ATTACH_TO_PARENT,
-                                 .attach_points = {.element = UI_ATTACH_POINT_LEFT_BOTTOM, .parent = UI_ATTACH_POINT_LEFT_BOTTOM}},
-                    .layout = {.sizing = {.width = ui_sizing_fixed(sw), .height = ui_sizing_fixed(sh * shade)}},
-                    .background_color = {0, 0, 0, 150}}) {}
+  f32 tile = m_clampf(cw * 0.030f, 27, 45);
+  ui_element({.id=ui_id("MvBarDock"),.floating={.attach_to=UI_ATTACH_TO_ROOT,.attach_points={.element=UI_ATTACH_POINT_CENTER_BOTTOM,.parent=UI_ATTACH_POINT_CENTER_BOTTOM},.offset={0,-9}},
+              .layout={.layout_direction=UI_TOP_TO_BOTTOM,.child_gap=3,.padding={.left=5,.right=5,.top=4,.bottom=5}}, MV_SKY_FRAME}) {
+    ui_element({.layout={.sizing={.width=ui_sizing_grow(0)},.child_gap=6,.child_alignment={.y=UI_ALIGN_Y_CENTER}}}) {
+      mv_short_label(STR_FROM_CSTR("SHORTCUTS"), (HzUIColor){181,221,228,255});
+      ui_element({.layout={.sizing={.width=ui_sizing_grow(0),.height=ui_sizing_fixed(1)}},.background_color={83,125,142,255}}) {}
+      mv_short_label(STR_FROM_CSTR("01"), (HzUIColor){249,212,147,255});
+    }
+    ui_element({.layout={.child_gap=3}}) {
+      for (u32 i = 1; i <= 9; i++) {
+        const FFSkill *skill = mv_shortcut_skill(v->unit.job, i);
+        b32 combat = i >= 2 && i <= 4;
+        b32 locked = combat && (!skill || (i32)v->unit.level < skill->requires_level);
+        i32 cd = combat ? m_imax(net_tick_since(v->caster.cd_end[i-2], v->tick), net_tick_since(v->caster.gcd_end, v->tick)) : 0;
+        b32 hot = ui_pointer_over(ui_idi("MvSlot", i));
+        b32 active = i == 1u && (v->unit.flags & MV_UNIT_AUTOATTACK);
+        ui_element({.id=ui_idi("MvSlot",i),.layout={.sizing={.width=ui_sizing_fixed(tile),.height=ui_sizing_fixed(tile)}, .padding={.left=2,.top=1}},
+                    .image={.texture=a->hud_art->icons[i]},.background_color=locked ? (HzUIColor){132,143,157,255} : cd>0 ? (HzUIColor){167,177,188,255} : (HzUIColor){255,255,255,255},
+                    .border={.color=hot || active ? (HzUIColor){251,217,139,255} : (HzUIColor){130,169,184,255},.width=ui_border_all(active ? 2 : 1)},.corner_radius=ui_corner_radius(3)}) {
+          mv_plate_line(str_format(ta,"F%",fmt_u32(i)),10,(HzUIColor){255,254,232,255});
+          if (hot) {
+            String tip = str_format(ta, "F%   %", fmt_u32(i), fmt_cstr(mv_slot_name(&v->unit, i)));
+            if (locked) tip = skill ? str_format(ta, "%   /   Lv. %", fmt_str(tip), fmt_i32(skill->requires_level)) : str_format(ta, "%   /   Other job", fmt_str(tip));
+            else if (cd > 0) tip = str_format(ta, "%   /   %s", fmt_str(tip), fmt_f32_p((f32)cd / MV_TICK_HZ,1));
+            mv_button_tip(ta,ui_idi("MvSlotTip",i),tip,true);
+            if (a->clicked) a->cmd.quickslot=i;
+          }
+        }
+      }
     }
   }
-}
-
-hz_internal void mv_cast_bar(Allocator *ta, const MvHudView *v, f32 cw, f32 ch) {
-  if (!v->unit.cast_ability)
-    return;
-  const MvAbilityDef *def = &mv_abilities[v->unit.cast_ability];
-  f32 total = (f32)(def->cast_ticks ? def->cast_ticks : 1u);
-  f32 done = total - (f32)m_imax(net_tick_since(v->unit.cast_end, v->tick), 0);
-  ui_element({.id = ui_id("MvCast"),
-              .floating = {.attach_to = UI_ATTACH_TO_ROOT,
-                           .attach_points = {.element = UI_ATTACH_POINT_LEFT_TOP, .parent = UI_ATTACH_POINT_LEFT_TOP},
-                           .offset = {(cw - 0.2f * cw) * 0.5f, ch - 0.072f * ch - 0.03f * ch - 0.012f * ch}}}) {
-    mv_bar(ta, 900, 0.2f * cw, 0.02f * ch,  done / total, (HzUIColor){255, 200, 30, 255}, str_format(ta, "%", fmt_cstr(def->name)));
+  u32 step1 = 2, step2 = v->unit.job == 3 ? 4 : 3;
+  ui_element({.id=ui_id("MvActionChain"),.floating={.attach_to=UI_ATTACH_TO_ROOT,.attach_points={.element=UI_ATTACH_POINT_CENTER_BOTTOM,.parent=UI_ATTACH_POINT_CENTER_BOTTOM},.offset={0,-(tile+36)}},
+              .layout={.child_gap=5,.padding={.left=6,.right=6,.top=3,.bottom=3},.child_alignment={.y=UI_ALIGN_Y_CENTER}}, MV_SKY_FRAME}) {
+    mv_short_label(STR_FROM_CSTR("C   /   ACTION SLOT"),(HzUIColor){186,226,229,255});
+    for (u32 j=0;j<2;j++) {
+      u32 slot=j?step2:step1;
+      if (j) mv_short_label(STR_FROM_CSTR(">"),(HzUIColor){161,184,191,255});
+      const FFSkill *skill = mv_shortcut_skill(v->unit.job, slot);
+      b32 ready = skill && (i32)v->unit.level >= skill->requires_level;
+      b32 next = (!j && v->caster.chain_slot == 1u) || (j && v->caster.chain_slot >= 2u);
+      ui_element({.layout={.sizing={.width=ui_sizing_fixed(20),.height=ui_sizing_fixed(20)}},.image={.texture=a->hud_art->icons[slot]},
+                  .background_color=ready ? (HzUIColor){255,255,255,255} : (HzUIColor){135,147,156,255},
+                  .border={.color=next ? (HzUIColor){255,208,111,255} : (HzUIColor){108,150,163,255},.width=ui_border_all(1)},.corner_radius=ui_corner_radius(2)}) {}
+    }
+    if (ui_hovered()) {
+      mv_button_tip(ta,ui_id("MvChainTip"),str_format(ta,"%  >  %",fmt_cstr(mv_slot_name(&v->unit,step1)),fmt_cstr(mv_slot_name(&v->unit,step2))),true);
+      if (a->clicked) a->cmd.action_slot=1;
+    }
   }
+  UNUSED(ch);
 }
 
-hz_internal void mv_xp_bar(Allocator *ta, const MvHudView *v, f32 cw, f32 ch) {
-  u32 need = v->unit.level < 10u ? mv_xp_to_next[v->unit.level - 1u] : 0u;
-  f32 frac = need ? (f32)v->purse.xp / (f32)need : 1.0f;
-  MvBarGeom g = mv_bar_geom(cw, ch);
-  f32 x0 = mv_bar_x(&g, MV_BAR_ABILITY_X0), x1 = mv_bar_x(&g, MV_BAR_BAG_X + MV_BAR_SLOT_W), gh = (MV_BAR_GROOVE_Y1 - MV_BAR_GROOVE_Y0) * g.h;
-  ui_element({.id = ui_id("MvXpTrack"), // the groove's dark track and its twenty segment ticks, empty or not
-              .floating = {.attach_to = UI_ATTACH_TO_ROOT,
-                           .attach_points = {.element = UI_ATTACH_POINT_LEFT_TOP, .parent = UI_ATTACH_POINT_LEFT_TOP},
-                           .offset = {x0, g.y + MV_BAR_GROOVE_Y0 * g.h + gh * 0.15f}},
-              .layout = {.sizing = {.width = ui_sizing_fixed(x1 - x0), .height = ui_sizing_fixed(gh * 0.7f)}},
-              .background_color = {34, 18, 52, 235},
-              .corner_radius = ui_corner_radius(gh * 0.35f)}) {}
-  for (u32 k = 1; k < 20u; k++)
-    ui_element({.id = ui_idi("MvXpTick", k),
-                .floating = {.attach_to = UI_ATTACH_TO_ROOT, .z_index = 2,
-                             .attach_points = {.element = UI_ATTACH_POINT_CENTER_TOP, .parent = UI_ATTACH_POINT_LEFT_TOP},
-                             .offset = {x0 + (x1 - x0) * (f32)k / 20.0f, g.y + MV_BAR_GROOVE_Y0 * g.h + gh * 0.15f}},
-                .layout = {.sizing = {.width = ui_sizing_fixed(1.0f), .height = ui_sizing_fixed(gh * 0.7f)}},
-                .background_color = {120, 96, 60, 200}}) {}
-  ui_element({.id = ui_id("MvXp"), // the purple experience in the frame's groove
-              .floating = {.attach_to = UI_ATTACH_TO_ROOT,
-                           .attach_points = {.element = UI_ATTACH_POINT_LEFT_TOP, .parent = UI_ATTACH_POINT_LEFT_TOP},
-                           .offset = {x0, g.y + MV_BAR_GROOVE_Y0 * g.h + gh * 0.15f}},
-              .layout = {.sizing = {.width = ui_sizing_fixed((x1 - x0) * m_saturatef(frac)), .height = ui_sizing_fixed(gh * 0.7f)}},
-              .gradient = ui_gradient(.kind = UI_GRADIENT_LINEAR, .angle = 180.0f, ui_stops({0.0f, {196, 140, 255, 255}}, {0.5f, {126, 60, 210, 255}}, {1.0f, {70, 30, 130, 255}})),
-              .corner_radius = ui_corner_radius(gh * 0.35f)}) {}
-  UNUSED(ta);
-}
-
-// the chat panel's left column of painted buttons: the bubble opens the chat line, the menu the chat commands and emotes
-typedef struct MvHudButton {
-  u32 icon, window;
-  const char *tip;
-} MvHudButton;
-hz_global const MvHudButton mv_chat_btns[2] = {{MVH_CHAT_BUBBLE, MV_WIN_NONE, "Chat (Enter)"}, {MVH_CHAT_MENU, MV_WIN_HELP, "Chat commands and emotes (H)"}};
-
-hz_internal void mv_chat_buttons(MvApp *a, Allocator *ta, f32 cw, f32 ch) {
-  const MvHudArt *h = a->hud_art;
-  f32 sz = m_maxf(0.0125f * cw, 22.0f);
-  for (u32 i = 0; i < ARRAY_SIZE(mv_chat_btns); i++) {
-    b32 hot = ui_pointer_over(ui_idi("MvChatBtn", i));
-    ui_element({.id = ui_idi("MvChatBtn", i),
-                .floating = {.attach_to = UI_ATTACH_TO_ROOT,
-                             .attach_points = {.element = UI_ATTACH_POINT_LEFT_TOP, .parent = UI_ATTACH_POINT_LEFT_TOP},
-                             .offset = {0.003f * cw, ch - 0.205f * ch - 20.0f + (f32)(i + 2u) * (sz + 5.0f)}},
-                .layout = {.sizing = {.width = ui_sizing_fixed(sz), .height = ui_sizing_fixed(sz)}},
-                .image = {.texture = h->tex[mv_chat_btns[i].icon]},
-                .background_color = hot ? (HzUIColor){255, 240, 200, 255} : (HzUIColor){255, 255, 255, 255}}) {
-      if (hot) {
-        mv_button_tip(ta, ui_idi("MvChatBtnTip", i), cstr_to_str(mv_chat_btns[i].tip), true);
-        if (a->clicked && mv_chat_btns[i].window)
-          mv_window_toggle(a, mv_chat_btns[i].window);
-        else if (a->clicked)
-          mv_chat_open(a);
+hz_global const char *const mv_menu_labels[] = {"H   Status", "I   Items", "K   Skills", "Q   Quests", "?   Help"};
+hz_internal void mv_micro_menu(MvApp *a, f32 cw) {
+  ui_element({.id=ui_id("MvFieldMenu"),.floating={.attach_to=UI_ATTACH_TO_ROOT,.attach_points={.element=UI_ATTACH_POINT_RIGHT_BOTTOM,.parent=UI_ATTACH_POINT_RIGHT_BOTTOM},.offset={-10,-9}},
+              .layout={.layout_direction=UI_TOP_TO_BOTTOM,.child_gap=1,.padding={.left=3,.right=3,.top=3,.bottom=3}}, MV_SKY_FRAME}) {
+    for (u32 i=0;i<ARRAY_SIZE(mv_menu_labels);i++) {
+      b32 hot=ui_pointer_over(ui_idi("MvMicro",i));
+      ui_element({.id=ui_idi("MvMicro",i),.layout={.sizing={.width=ui_sizing_fixed(cw>840?80:61)},.padding={.left=4,.top=1,.bottom=1}},
+                  .background_color=hot?(HzUIColor){66,110,132,255}:(HzUIColor){36,64,83,238},.corner_radius=ui_corner_radius(2)}) {
+        mv_short_label(cstr_to_str(mv_menu_labels[i]),(HzUIColor){222,237,235,255});
+        if (hot && a->clicked) {
+          if (i==1) a->bags_open=!a->bags_open;
+          else mv_window_toggle(a,i==0 ? MV_WIN_CHARACTER : i==2 ? MV_WIN_SPELLBOOK : i==3 ? MV_WIN_QUESTS : MV_WIN_HELP);
+        }
       }
     }
   }
 }
 
-// the micro-menu row at the bottom right: character, help, spellbook and quest log open their windows, the larger backpack the bags
-hz_global const MvHudButton mv_micro_btns[5] = {{MVH_MM_CHARACTER, MV_WIN_CHARACTER, "Character (C)"}, {MVH_MM_HELP, MV_WIN_HELP, "Help (H)"},
-                                                {MVH_MM_SPELLBOOK, MV_WIN_SPELLBOOK, "Spellbook (P)"}, {MVH_MM_QUEST, MV_WIN_QUESTS, "Quest Log (L)"},
-                                                {MVH_MM_BAG, MV_WIN_NONE, "Backpack (B)"}};
-
-hz_internal void mv_micro_menu(MvApp *a, Allocator *ta, f32 cw, f32 ch) {
-  const MvHudArt *h = a->hud_art;
-  const u32 n = ARRAY_SIZE(mv_micro_btns);
-  f32 sz = m_maxf(0.0195f * cw, 30.0f), big = sz * 1.45f, gap = sz * 0.14f;
-  f32 x = cw - 0.006f * cw - big - (f32)(n - 1u) * (sz + gap), y = ch - 0.012f * ch;
-  for (u32 i = 0; i < n; i++) {
-    const MvHudButton *m = &mv_micro_btns[i];
-    b32 bag = m->window == MV_WIN_NONE, lit = bag ? a->bags_open : a->window == m->window;
-    f32 s = bag ? big : sz;
-    b32 hot = ui_pointer_over(ui_idi("MvMicro", i));
-    ui_element({.id = ui_idi("MvMicro", i),
-                .floating = {.attach_to = UI_ATTACH_TO_ROOT,
-                             .attach_points = {.element = UI_ATTACH_POINT_LEFT_BOTTOM, .parent = UI_ATTACH_POINT_LEFT_TOP},
-                             .offset = {x, y - (bag ? 0.0f : (big - sz) * 0.3f)}},
-                .layout = {.sizing = {.width = ui_sizing_fixed(s), .height = ui_sizing_fixed(s)}},
-                .image = {.texture = h->tex[m->icon]},
-                .background_color = hot || lit ? (HzUIColor){255, 236, 180, 255} : (HzUIColor){235, 235, 235, 255}}) {
-      if (hot) {
-        mv_button_tip(ta, ui_idi("MvMicroTip", i), cstr_to_str(m->tip), false);
-        if (a->clicked && bag)
-          a->bags_open = !a->bags_open;
-        else if (a->clicked)
-          mv_window_toggle(a, m->window);
-      }
-    }
-    x += s + gap;
-  }
-}
 
 // combat text rising from where it happened
 hz_internal void mv_floaters(MvApp *a, const Camera *cam, f32 now, f32 cw, f32 ch, Allocator *ta) {
@@ -318,7 +224,7 @@ hz_internal void mv_floaters(MvApp *a, const Camera *cam, f32 now, f32 cw, f32 c
     u16 size = 22;
     switch (f->result) {
     case MV_RES_HIT: t = str_format(ta, "%", fmt_i32(f->amount)); break;
-    case MV_RES_CRIT: t = str_format(ta, "%!", fmt_i32(f->amount)); c = (HzUIColor){255, 220, 60, 255}; size = 30; break;
+    case MV_RES_CRIT: t = str_format(ta, "CRITICAL  %", fmt_i32(f->amount)); c = (HzUIColor){255, 218, 92, 255}; size = 28; break;
     case MV_RES_MISS: t = STR_FROM_CSTR("Miss"); break;
     case MV_RES_DODGE: t = STR_FROM_CSTR("Dodge"); break;
     case MV_RES_PARRY: t = STR_FROM_CSTR("Parry"); break;
@@ -328,7 +234,7 @@ hz_internal void mv_floaters(MvApp *a, const Camera *cam, f32 now, f32 cw, f32 c
     case MV_RES_LOOT:
       if (f->amount <= 0)
         continue;
-      t = str_format(ta, "+% copper", fmt_i32(f->amount)); c = (HzUIColor){120, 230, 120, 255}; break;
+      t = str_format(ta, "+% Penya", fmt_i32(f->amount)); c = (HzUIColor){255, 214, 133, 255}; break;
     default: continue;
     }
     if ((f->flags & 2u) && f->result <= MV_RES_CRIT)
@@ -337,8 +243,8 @@ hz_internal void mv_floaters(MvApp *a, const Camera *cam, f32 now, f32 cw, f32 c
     ui_element({.id = ui_idi("MvFloat", i),
                 .floating = {.attach_to = UI_ATTACH_TO_ROOT,
                              .attach_points = {.element = UI_ATTACH_POINT_CENTER_CENTER, .parent = UI_ATTACH_POINT_LEFT_TOP},
-                             .offset = {s.x, s.y}}}) {
-      mv_line(t, size, c);
+                             .offset = {s.x + ((f32)(i % 3u) - 1.0f) * (6.0f + age * 8.0f), s.y - (f32)(i % 2u) * 7.0f}}}) {
+      mv_plate_line(t, size, c);
     }
   }
 }
@@ -373,23 +279,30 @@ hz_internal void mv_plates(MvApp *a, const Camera *cam, f32 cw, f32 ch, Allocato
   ecs_query_foreach(ecs_query(a->world, EcsIn(MvMobPath), EcsIn(MvMobUnit)), it) {
     const MvMobPath *paths = ecs_iter_get_component(&it, MvMobPath, 0);
     const MvMobUnit *units = ecs_iter_get_component(&it, MvMobUnit, 1);
-    for (i32 k = 0; k < it.count && n < 48u; k++) {
+    for (i32 k = 0; k < it.count; k++) {
       const MvMobUnit *u = &units[k];
       b32 corpse = u->state >= MV_MOB_DEAD;
       if (corpse && it.entities[k] != a->target)
         continue;
       v3 p = mv_path_pos_f(a->terrain, &paths[k], a->draw_tick, a->draw_frac);
-      if (mv_flat_dist(p, me) > 40.0f * MV_YD)
+      f32 dist = mv_flat_dist(p, me);
+      if (!corpse && dist <= 100.0f && a->hud_art->contacts < ARRAY_SIZE(a->hud_art->contact))
+        a->hud_art->contact[a->hud_art->contacts++] = (MvRadarContact){.entity=it.entities[k],.xz={p.x,p.z},.aggro=u->aggressive};
+      if (a->plates_off || n >= 48 || dist > 40.0f * MV_YD)
         continue;
       v2 s;
-      v3 anchor = v3_add(p, (v3){0.0f, 1.25f * mv_families[u->family].size, 0.0f});
+      v3 anchor = v3_add(p, (v3){0.0f, ff_mob_top_y(u) + 0.18f, 0.0f});
       if (!mv_project(cam, anchor, cw, ch, &s) || !mv_world_seen(a, cam, anchor))
         continue;
       b32 sel = it.entities[k] == a->target;
       n++;
-      const char *mname = mv_families[u->family].name;
+      const FFMonster *mon = ff_monster(u->monster_id);
+      const char *mname = mon ? mon->name : "Monster";
       b32 bar = !corpse && (sel || u->hp < u->hp_max);
-      s = mv_plate_place(a, it.entities[k], s, 8.0f * (f32)cstr_len(mname) + 14.0f, 20.0f + (bar ? 9.0f : 0.0f));
+      f32 width = 6.5f * (f32)cstr_len(mname) + 47.0f;
+      if (s.x < width * 0.5f || s.x > cw - width * 0.5f)
+        continue;
+      s = mv_plate_place(a, it.entities[k], s, width, 20.0f + (bar ? 9.0f : 0.0f));
       ui_element({.id = ui_idi("MvPlate", n),
                   .floating = {.attach_to = UI_ATTACH_TO_ROOT,
                                .attach_points = {.element = UI_ATTACH_POINT_CENTER_BOTTOM, .parent = UI_ATTACH_POINT_LEFT_TOP},
@@ -397,11 +310,11 @@ hz_internal void mv_plates(MvApp *a, const Camera *cam, f32 cw, f32 ch, Allocato
                   .layout = {.layout_direction = UI_TOP_TO_BOTTOM, .child_gap = 2, .child_alignment = {.x = UI_ALIGN_X_CENTER}, .padding = {.left = 5, .right = 5, .top = 1, .bottom = 2}},
                   .background_color = MV_PLATE_BG,
                   .corner_radius = ui_corner_radius(3)}) {
-        b32 critter = mv_families[u->family].detect_yd <= 0.0f;
+        b32 critter = !u->aggressive;
         HzUIColor ink = corpse ? (HzUIColor){160, 160, 160, 255}
                       : critter ? (sel ? (HzUIColor){255, 240, 110, 255} : (HzUIColor){235, 210, 80, 255})
                       : sel ? (HzUIColor){255, 120, 105, 255} : (HzUIColor){255, 100, 88, 255};
-        mv_plate_line(str_format(ta, "%", fmt_cstr(mv_families[u->family].name)), sel ? 18 : 16, ink);
+        mv_plate_line(str_format(ta, "Lv. %  %", fmt_u32(u->level), fmt_cstr(mname)), sel ? 15 : 13, ink);
         if (!corpse && (sel || u->hp < u->hp_max))
           mv_bar(ta, 1000u + n, 54.0f, 6.0f, (f32)u->hp / (f32)u->hp_max, (HzUIColor){210, 40, 40, 255}, (String){0});
       }
@@ -425,109 +338,67 @@ hz_internal void mv_loot_window(MvApp *a, Allocator *ta, f32 cw) {
               .background_color = {14, 16, 24, 235},
               .corner_radius = ui_corner_radius(4),
               .border = {.color = {200, 180, 110, 255}, .width = ui_border_all(1)}}) {
-    mv_line(str_format(ta, "% - loot", fmt_cstr(mv_families[u->family].name)), 14, (HzUIColor){240, 220, 150, 255});
+    const FFMonster *mon = ff_monster(u->monster_id);
+    mv_line(str_format(ta, "%  /  Loot", fmt_cstr(mon ? mon->name : "Monster")), 14, (HzUIColor){240, 220, 150, 255});
     for (u32 s = 0; s < MV_LOOT_SLOTS; s++)
       if (u->loot_item[s])
-        mv_line(str_format(ta, "% x%", fmt_cstr(mv_items[u->loot_item[s]].name), fmt_u32(u->loot_count[s])), 13, (HzUIColor){190, 190, 190, 255});
+        mv_line(str_format(ta, "% x%", fmt_cstr(mv_item_row(u->loot_item[s]).name), fmt_u32(u->loot_count[s])), 13, (HzUIColor){190, 190, 190, 255});
     if (u->loot_copper)
-      mv_line(str_format(ta, "% copper", fmt_u32(u->loot_copper)), 13, (HzUIColor){230, 190, 90, 255});
+      mv_line(str_format(ta, "% Penya", fmt_u32(u->loot_copper)), 13, (HzUIColor){230, 190, 90, 255});
     mv_line(STR_FROM_CSTR("press F to take all"), 11, (HzUIColor){150, 160, 180, 255});
   }
 }
 
-// the chart in the top right corner: a bronze ring under a zone plate, the zoom buttons at its lower right
-hz_internal void mv_minimap(MvApp *a, const MvHudView *v, f32 cw, f32 ch) {
-  f32 size = 0.2f * ch, disc = size * 0.87f;
-  f32 x0 = cw - size - 0.012f * cw, y0 = 0.025f * ch, plate_w = 0.09f * cw, plate_h = plate_w * 48.0f / 256.0f;
-  ui_element({.id = ui_id("MvMiniPlate"),
-              .floating = {.attach_to = UI_ATTACH_TO_ROOT,
-                           .attach_points = {.element = UI_ATTACH_POINT_LEFT_TOP, .parent = UI_ATTACH_POINT_LEFT_TOP},
-                           .offset = {x0 + (size - plate_w) * 0.5f, 0.002f * ch}},
-              .layout = {.sizing = {.width = ui_sizing_fixed(plate_w), .height = ui_sizing_fixed(plate_h)},
-                         .child_alignment = {.x = UI_ALIGN_X_CENTER, .y = UI_ALIGN_Y_CENTER}},
-              .image = {.texture = mv_hud_tex(a->hud_art, MVH_PLATE, a->ui_tex.plate)}}) {
-    mv_line(STR_FROM_CSTR("Hearthvale"), 14, (HzUIColor){255, 209, 0, 255});
-  }
-  f32 zoom = (f32)(1u << (a->mini_zoom < 3u ? a->mini_zoom : 2u)), map = disc * zoom; // x1 the whole map, else the hero's surroundings (x4 is the chart's resolution)
-  f32 ux = (v->pos.x + MV_PLAY_HALF) / (2.0f * MV_PLAY_HALF), uz = (v->pos.z + MV_PLAY_HALF) / (2.0f * MV_PLAY_HALF);
-  f32 mx = zoom > 1.0f ? disc * 0.5f - ux * map : 0.0f, mz = zoom > 1.0f ? disc * 0.5f - uz * map : 0.0f; // the map's corner in the disc
-  HzUIClipPath octagon = {.count = 8}; // edges touching the disc, corners under the ring
-  for (u32 k = 0; k < 8u; k++) {
-    f32 ang = M_PI * (0.125f + 0.25f * (f32)k), r = 0.5f / m_cosf(M_PI * 0.125f);
-    octagon.points[k] = (HzUIClipPoint){.fraction = {0.5f + r * m_cosf(ang), 0.5f + r * m_sinf(ang)}};
-  }
-  ui_element({.id = ui_id("MvMini"),
-              .floating = {.attach_to = UI_ATTACH_TO_ROOT,
-                           .attach_points = {.element = UI_ATTACH_POINT_LEFT_TOP, .parent = UI_ATTACH_POINT_LEFT_TOP},
-                           .offset = {x0 + (size - disc) * 0.5f, y0 + (size - disc) * 0.5f}},
-              .layout = {.sizing = {.width = ui_sizing_fixed(disc), .height = ui_sizing_fixed(disc)}},
-              .clip_path = octagon}) {
-    ui_element({.id = ui_id("MvMiniMap"),
-                .floating = {.attach_to = UI_ATTACH_TO_PARENT, .attach_points = {.element = UI_ATTACH_POINT_LEFT_TOP, .parent = UI_ATTACH_POINT_LEFT_TOP}, .offset = {mx, mz}},
-                .layout = {.sizing = {.width = ui_sizing_fixed(map), .height = ui_sizing_fixed(map)}},
-                .image = {.texture = a->art->minimap}}) {}
-    f32 px = mx + ux * map, pz = mz + uz * map;
-    ui_element({.id = ui_id("MvMiniDot"),
-                .floating = {.attach_to = UI_ATTACH_TO_PARENT,
-                             .attach_points = {.element = UI_ATTACH_POINT_CENTER_CENTER, .parent = UI_ATTACH_POINT_LEFT_TOP},
-                             .offset = {px, pz}},
-                .layout = {.sizing = {.width = ui_sizing_fixed(9.0f), .height = ui_sizing_fixed(9.0f)}},
-                .background_color = {255, 255, 255, 255},
-                .corner_radius = ui_corner_radius(4.5f),
-                .border = {.color = {20, 20, 20, 255}, .width = ui_border_all(1)}}) {}
-  }
-  ui_element({.id = ui_id("MvMiniRing"),
-              .floating = {.attach_to = UI_ATTACH_TO_ROOT,
-                           .attach_points = {.element = UI_ATTACH_POINT_LEFT_TOP, .parent = UI_ATTACH_POINT_LEFT_TOP},
-                           .offset = {x0, y0}},
-              .layout = {.sizing = {.width = ui_sizing_fixed(size), .height = ui_sizing_fixed(size)}},
-              .image = {.texture = mv_hud_tex(a->hud_art, MVH_RING_MINIMAP, a->ui_tex.mini)}}) {}
-  ui_element({.id = ui_id("MvMiniNorth"), // the north letter in the ring's top notch
-              .floating = {.attach_to = UI_ATTACH_TO_ROOT,
-                           .attach_points = {.element = UI_ATTACH_POINT_CENTER_CENTER, .parent = UI_ATTACH_POINT_LEFT_TOP},
-                           .offset = {x0 + size * 0.5f, y0 + size * 0.045f}}}) {
-    mv_plate_line(STR_FROM_CSTR("N"), 13, (HzUIColor){255, 214, 90, 255});
-  }
-  const DayNightCycle *dn = ecs_component_get(a->world, a->sun, DayNightCycle);
-  if (dn) { // the world clock every player shares, under the map
-    u32 mins = (u32)(dn->time_of_day * 60.0f) % (24u * 60u);
-    Allocator ta = tctx_temp_allocator(NULL);
-    f32 cw_plate = 0.042f * cw, ch_plate = cw_plate * 0.36f;
-    ui_element({.id = ui_id("MvMiniClock"),
-                .floating = {.attach_to = UI_ATTACH_TO_ROOT,
-                             .attach_points = {.element = UI_ATTACH_POINT_CENTER_TOP, .parent = UI_ATTACH_POINT_LEFT_TOP},
-                             .offset = {x0 + size * 0.5f, y0 + size * 0.97f}},
-                .layout = {.sizing = {.width = ui_sizing_fixed(cw_plate), .height = ui_sizing_fixed(ch_plate)},
-                           .child_alignment = {.x = UI_ALIGN_X_CENTER, .y = UI_ALIGN_Y_CENTER}},
-                .image = {.texture = mv_hud_tex(a->hud_art, MVH_PLATE, a->ui_tex.plate)}}) {
-      mv_line(str_format(&ta, "%:%%", fmt_u32(mins / 60u), fmt_u32((mins % 60u) / 10u), fmt_u32(mins % 10u)), 15, (HzUIColor){240, 232, 210, 255});
+#include "gameplay/hud/hud_map.h"
+
+hz_internal void mv_minimap(MvApp *a, Allocator *ta, const MvHudView *v, f32 ch) {
+  f32 size = m_clampf(ch * 0.18f, 102.0f, 148.0f), half = size * 0.5f;
+  f32 range = 100.0f / (f32)(1u << m_imin((i32)a->mini_zoom, 2));
+  HudMap map = {.center = {v->pos.x, v->pos.z}, .px_per_m = half * 0.83f / range, .half_px = {half*0.83f, half*0.83f}, .clip = HUD_MAP_CLIP_CIRCLE, .edge_margin = 2};
+  ui_element({.id=ui_id("MvNavigator"),.floating={.attach_to=UI_ATTACH_TO_ROOT,.attach_points={.element=UI_ATTACH_POINT_RIGHT_TOP,.parent=UI_ATTACH_POINT_RIGHT_TOP},.offset={-12,12}},
+              .layout={.layout_direction=UI_TOP_TO_BOTTOM,.child_alignment={.x=UI_ALIGN_X_CENTER},.child_gap=2,.padding={.left=6,.right=6,.top=4,.bottom=4}}, MV_SKY_FRAME}) {
+    ui_element({.layout={.sizing={.width=ui_sizing_grow(0)},.child_alignment={.y=UI_ALIGN_Y_CENTER},.padding={.left=1,.right=1}}}) {
+      mv_line(STR_FROM_CSTR("Flaris"),15,(HzUIColor){255,241,201,255});
+      ui_element({.layout={.sizing={.width=ui_sizing_grow(0)}}}) {}
+      mv_short_label(STR_FROM_CSTR("NAV"), (HzUIColor){163,213,218,255});
+    }
+    ui_element({.id=ui_id("MvMini"),.layout={.sizing={.width=ui_sizing_fixed(size),.height=ui_sizing_fixed(size)}},.image={.texture=a->hud_art->compass}}) {
+      ui_element({.id=ui_id("MvMiniNorth"),.floating={.attach_to=UI_ATTACH_TO_PARENT,.attach_points={.element=UI_ATTACH_POINT_CENTER_TOP,.parent=UI_ATTACH_POINT_CENTER_TOP},.offset={0,2}}}) {
+        mv_short_label(STR_FROM_CSTR("N"),(HzUIColor){255,223,142,255});
+      }
+      for (u32 i=0;i<a->hud_art->contacts;i++) {
+        const MvRadarContact *c = &a->hud_art->contact[i];
+        HudMapPoint dot = hud_map_project(&map, c->xz, false);
+        if (!dot.inside) continue;
+        b32 target = c->entity == a->target;
+        f32 d = target ? 8 : 5;
+        ui_element({.id=ui_idi("MvMiniMob",i),.floating={.attach_to=UI_ATTACH_TO_PARENT,.attach_points={.element=UI_ATTACH_POINT_CENTER_CENTER,.parent=UI_ATTACH_POINT_CENTER_CENTER},.offset={dot.px.x,dot.px.y}},
+                    .layout={.sizing={.width=ui_sizing_fixed(d),.height=ui_sizing_fixed(d)}},.background_color=c->aggro?(HzUIColor){251,125,101,255}:(HzUIColor){254,207,108,255},
+                    .border={.color=target?(HzUIColor){255,255,249,255}:(HzUIColor){62,56,41,255},.width=ui_border_all(1)},.corner_radius=ui_corner_radius(d*0.5f)}) {}
+      }
+      ui_element({.id=ui_id("MvMiniDot"),.floating={.attach_to=UI_ATTACH_TO_PARENT,.attach_points={.element=UI_ATTACH_POINT_CENTER_CENTER,.parent=UI_ATTACH_POINT_CENTER_CENTER}},
+                  .layout={.sizing={.width=ui_sizing_fixed(11),.height=ui_sizing_fixed(13)}},.background_color={228,255,255,255},
+                  .clip_path={.count=4,.points={{.fraction={0.5f,0}},{.fraction={1,1}},{.fraction={0.5f,0.74f}},{.fraction={0,1}}}}, .transform={.has=true,.value={.rotation=180.0f-a->cam.char_yaw*180.0f/M_PI}}}) {}
+    }
+    ui_element({.layout={.sizing={.width=ui_sizing_grow(0)},.child_gap=3,.child_alignment={.y=UI_ALIGN_Y_CENTER}}}) {
+      mv_short_label(str_format(ta,"% m",fmt_u32((u32)range)),(HzUIColor){180,211,218,255});
+      ui_element({.layout={.sizing={.width=ui_sizing_grow(0)}}}) {}
+      for (u32 i=0;i<2;i++) {
+        b32 hot = ui_pointer_over(ui_idi("MvMiniZoom",i));
+        ui_element({.id=ui_idi("MvMiniZoom",i),.layout={.sizing={.width=ui_sizing_fixed(19),.height=ui_sizing_fixed(16)},.child_alignment={.x=UI_ALIGN_X_CENTER,.y=UI_ALIGN_Y_CENTER}},
+                    .background_color=hot?(HzUIColor){65,116,133,255}:(HzUIColor){46,78,96,255},.corner_radius=ui_corner_radius(3)}) {
+          mv_short_label(i ? STR_FROM_CSTR("+") : STR_FROM_CSTR("-"),(HzUIColor){242,246,235,255});
+          if (hot && a->clicked) a->mini_zoom = (u32)m_imax(0,m_imin(2,(i32)a->mini_zoom+(i?1:-1)));
+        }
+      }
     }
   }
-  for (u32 i = 0; i < 2u; i++)
-    ui_element({.id = ui_idi("MvMiniZoom", i),
-                .floating = {.attach_to = UI_ATTACH_TO_ROOT,
-                             .attach_points = {.element = UI_ATTACH_POINT_CENTER_CENTER, .parent = UI_ATTACH_POINT_LEFT_TOP},
-                             .offset = {x0 + size * (i ? 0.78f : 0.90f), y0 + size * (i ? 0.90f : 0.78f)}},
-                .layout = {.sizing = {.width = ui_sizing_fixed(20.0f), .height = ui_sizing_fixed(20.0f)},
-                           .child_alignment = {.x = UI_ALIGN_X_CENTER, .y = UI_ALIGN_Y_CENTER}},
-                .background_color = {30, 24, 16, 240},
-                .corner_radius = ui_corner_radius(10.0f),
-                .border = {.color = {206, 160, 60, 255}, .width = ui_border_all(2)}}) {
-      mv_line(i ? STR_FROM_CSTR("-") : STR_FROM_CSTR("+"), 14, (HzUIColor){255, 209, 0, 255});
-      if (ui_hovered() && a->clicked) // + closer, - farther: x1, x2, x4
-        a->mini_zoom = i ? (a->mini_zoom ? a->mini_zoom - 1u : 0u) : (a->mini_zoom < 2u ? a->mini_zoom + 1u : 2u);
-    }
 }
 
-// copper as "1g 25s 3c"
 hz_internal String mv_money(Allocator *ta, u32 copper) {
-  u32 g = copper / 10000u, s = copper / 100u % 100u, c = copper % 100u;
-  if (g)
-    return str_format(ta, "%g %s %c", fmt_u32(g), fmt_u32(s), fmt_u32(c));
-  if (s)
-    return str_format(ta, "%s %c", fmt_u32(s), fmt_u32(c));
-  return str_format(ta, "%c", fmt_u32(c));
+  return str_format(ta, "% Penya", fmt_u32(copper));
 }
+
 
 #define MV_CHAT_LINE_SECONDS 60.0f // a line fades out this long after it arrived, unless the pointer is over the frame or the player types
 #define MV_CHAT_BOX_SECONDS 12.0f  // the frame's backing shows this long after the last line
@@ -539,25 +410,26 @@ hz_internal void mv_chat_log(MvApp *a, f32 cw, f32 ch, Allocator *ta, f32 now, f
   b32 hover = ui_pointer_over(ui_id("MvChatLog"));
   f32 want = (a->typing || hover) ? 1.0f : now - last < MV_CHAT_BOX_SECONDS ? 0.6f : 0.0f;
   a->chat_fade = m_damp(a->chat_fade, want, 6.0f, dt);
-  f32 cx = 0.023f * cw, cy = ch - 0.205f * ch, tab_h = 22.0f;
+  f32 cx = 12, cy = ch - 0.15f * ch - 9, tab_h = 20.0f;
+  f32 chat_w = m_clampf(0.24f * cw, 174, 360);
   for (u32 t = 0; t < 2u; t++) { // the channel tabs over the panel: the shown one lit, the other lit brighter while it holds unread lines
     b32 on = a->chat_tab == t, unread = !on && (a->chat_unread & (1u << t));
     ui_element({.id = ui_idi("MvChatTab", t),
                 .floating = {.attach_to = UI_ATTACH_TO_ROOT,
                              .attach_points = {.element = UI_ATTACH_POINT_LEFT_TOP, .parent = UI_ATTACH_POINT_LEFT_TOP},
-                             .offset = {cx + 8.0f + (f32)t * 84.0f, cy - tab_h}},
+                             .offset = {cx + (f32)t * 83.0f, cy - tab_h}},
                 .layout = {.sizing = {.width = ui_sizing_fixed(80.0f), .height = ui_sizing_fixed(tab_h)},
                            .child_alignment = {.x = UI_ALIGN_X_CENTER, .y = UI_ALIGN_Y_CENTER}},
-                .background_color = on ? (HzUIColor){40, 30, 18, 220} : (HzUIColor){18, 15, 12, 150},
+                .background_color = on ? (HzUIColor){45, 86, 106, 245} : (HzUIColor){20, 43, 59, 216},
                 .corner_radius = {.top_left = 4, .top_right = 4},
-                .border = {.color = on ? (HzUIColor){196, 150, 64, 255} : unread ? (HzUIColor){150, 120, 60, 230} : (HzUIColor){70, 58, 40, 200}, .width = {.left = 1, .right = 1, .top = 1}}}) {
+                .border = {.color = on ? (HzUIColor){144, 189, 197, 255} : unread ? (HzUIColor){188, 165, 115, 230} : (HzUIColor){91, 128, 144, 220}, .width = {.left = 1, .right = 1, .top = 1}}}) {
       b32 hot = ui_hovered();
       if (hot && a->clicked && !on) {
         a->chat_tab = t;
         a->chat_unread &= ~(1u << t);
         a->chat_scroll = 0;
       }
-      HzUIColor col = on ? (HzUIColor){255, 209, 80, 255} : unread ? (HzUIColor){255, 236, 190, 255} : hot ? (HzUIColor){210, 200, 180, 255} : (HzUIColor){150, 140, 120, 255};
+      HzUIColor col = on || unread ? (HzUIColor){255, 235, 194, 255} : hot ? (HzUIColor){236, 244, 243, 255} : (HzUIColor){188, 210, 219, 255};
       mv_line(t ? STR_FROM_CSTR("Trade") : STR_FROM_CSTR("General"), 13, col);
     }
   }
@@ -583,14 +455,18 @@ hz_internal void mv_chat_log(MvApp *a, f32 cw, f32 ch, Allocator *ta, f32 now, f
                            .attach_points = {.element = UI_ATTACH_POINT_LEFT_TOP, .parent = UI_ATTACH_POINT_LEFT_TOP},
                            .offset = {cx, cy}},
               .layout = {.layout_direction = UI_TOP_TO_BOTTOM,
-                         .sizing = {.width = ui_sizing_fixed(0.2f * cw), .height = ui_sizing_fixed(0.15f * ch)},
+                         .sizing = {.width = ui_sizing_fixed(chat_w), .height = ui_sizing_fixed(0.15f * ch)},
                          .child_alignment = {.y = UI_ALIGN_Y_BOTTOM},
                          .child_gap = 1,
                          .padding = {.left = 8, .right = 6, .top = 4, .bottom = 32}},
-              .background_color = {14, 11, 9, (u8)(150.0f + 60.0f * a->chat_fade)},
+              .background_color = {16, 38, 54, (u8)(177.0f + 50.0f * a->chat_fade)},
               .corner_radius = ui_corner_radius(3),
-              .clip = {.vertical = true},
-              .border = {.color = {96, 78, 50, 220}, .width = ui_border_all(1)}}) {
+              .clip = {.vertical = true, .horizontal = true},
+              .border = {.color = {117, 158, 174, 235}, .width = ui_border_all(1)}}) {
+    if (!n && a->chat_tab == 0 && !a->typing) {
+      mv_short_label(STR_FROM_CSTR("FIELD NOTES"), (HzUIColor){155, 225, 220, 255});
+      mv_win_text(STR_FROM_CSTR("Double-click to attack. F5 collects loot."), 12, (HzUIColor){232, 241, 234, 255});
+    }
     for (u32 k = n; k-- > 0;) {
       const MvChatEntry *e = &a->chat[pick[k]];
       f32 shown = (a->typing || hover || a->chat_scroll) ? 1.0f : m_clampf(1.0f - (now - e->born - MV_CHAT_LINE_SECONDS) / 4.0f, 0.0f, 1.0f);
@@ -619,12 +495,12 @@ hz_internal void mv_chat_log(MvApp *a, f32 cw, f32 ch, Allocator *ta, f32 now, f
               .floating = {.attach_to = UI_ATTACH_TO_ROOT,
                            .attach_points = {.element = UI_ATTACH_POINT_LEFT_TOP, .parent = UI_ATTACH_POINT_LEFT_TOP},
                            .offset = {cx + 6.0f, cy + 0.15f * ch - 28.0f}},
-              .layout = {.sizing = {.width = ui_sizing_fixed(0.2f * cw - 12.0f), .height = ui_sizing_fixed(24.0f)},
+              .layout = {.sizing = {.width = ui_sizing_fixed(chat_w - 12.0f), .height = ui_sizing_fixed(24.0f)},
                          .child_alignment = {.y = UI_ALIGN_Y_CENTER},
                          .padding = {.left = 8, .right = 4}},
-              .background_color = {6, 6, 6, 190},
+              .background_color = {13, 30, 43, 215},
               .corner_radius = ui_corner_radius(3),
-              .border = {.color = a->typing ? (HzUIColor){196, 150, 64, 255} : (HzUIColor){80, 66, 44, 220}, .width = ui_border_all(1)}}) {
+              .border = {.color = a->typing ? (HzUIColor){159, 217, 224, 255} : (HzUIColor){69, 104, 123, 220}, .width = ui_border_all(1)}}) {
     if (!a->typing && ui_hovered() && a->clicked)
       mv_chat_open(a); // a click on the line focuses it, as Enter does
     HzUIString held = ui_text_editor_get_text(&a->chat_edit);
@@ -702,9 +578,9 @@ hz_internal void mv_vendor_feedback(MvApp *a, Allocator *ta, const MvPurse *cur,
     i32 had = mv_purse_count(was, item), has = mv_purse_count(cur, item);
     String many = has - had > 1 || had - has > 1 ? str_format(ta, " x%", fmt_i32(has > had ? has - had : had - has)) : STR_FROM_CSTR("");
     if (has > had)
-      mv_chat_add(a, now, 0, str_format(ta, "You receive item: %%.", fmt_cstr(mv_items[item].name), fmt_str(many)));
+      mv_chat_add(a, now, 0, str_format(ta, "You receive item: %%.", fmt_cstr(mv_item_row(item).name), fmt_str(many)));
     else if (has < had)
-      mv_chat_add(a, now, 0, str_format(ta, "You sold %% for %.", fmt_cstr(mv_items[item].name), fmt_str(many), fmt_str(mv_money(ta, mv_items[item].sell * (u32)(had - has)))));
+      mv_chat_add(a, now, 0, str_format(ta, "You sold %% for %.", fmt_cstr(mv_item_row(item).name), fmt_str(many), fmt_str(mv_money(ta, mv_item_row(item).sell * (u32)(had - has)))));
   }
   a->vendor_seen = *cur;
 }
@@ -716,15 +592,15 @@ hz_internal void mv_vendor_list(MvApp *a, Allocator *ta, const MvVendorRow *vr, 
       u32 from = a->vendor_page * MV_VENDOR_PAGE, to = from + MV_VENDOR_PAGE < vr->count ? from + MV_VENDOR_PAGE : vr->count;
       for (u32 i = from; i < to; i++) {
         u32 item = mv_vendor_items[vr->first + i];
-        b32 can = purse->copper >= mv_items[item].buy;
+        b32 can = purse->copper >= mv_item_row(item).buy;
         ui_element({.id = ui_idi("MvBuy", i), .layout = {.sizing = {.width = ui_sizing_grow(0)}, .padding = {.left = 4, .right = 4, .top = 1, .bottom = 1}, .child_alignment = {.y = UI_ALIGN_Y_CENTER}, .child_gap = 8},
                     .background_color = ui_hovered() ? (HzUIColor){46, 40, 30, 255} : (HzUIColor){0, 0, 0, 0}}) {
           b32 hot = ui_hovered();
-          mv_line(str_format(ta, "%", fmt_cstr(mv_items[item].name)), 13, hot ? (HzUIColor){255, 255, 255, 255} : (HzUIColor){200, 205, 215, 255});
+          mv_line(str_format(ta, "%", fmt_cstr(mv_item_row(item).name)), 13, hot ? (HzUIColor){255, 255, 255, 255} : (HzUIColor){200, 205, 215, 255});
           ui_element({.layout = {.sizing = {.width = ui_sizing_grow(0)}}}) {}
-          mv_line(mv_money(ta, mv_items[item].buy), 13, can ? (HzUIColor){255, 215, 120, 255} : (HzUIColor){255, 90, 80, 255});
+          mv_line(mv_money(ta, mv_item_row(item).buy), 13, can ? (HzUIColor){255, 215, 120, 255} : (HzUIColor){255, 90, 80, 255});
           if (hot) {
-            *hot_item = item, *hot_price = mv_items[item].buy;
+            *hot_item = item, *hot_price = mv_item_row(item).buy;
             if (a->clicked || a->rclicked) { // either button buys one
               a->cmd.trade_op = MV_TRADE_BUY;
               a->cmd.trade_arg = i;
@@ -742,11 +618,11 @@ hz_internal void mv_vendor_list(MvApp *a, Allocator *ta, const MvVendorRow *vr, 
         ui_element({.id = ui_idi("MvBack", k), .layout = {.sizing = {.width = ui_sizing_grow(0)}, .padding = {.left = 4, .right = 4, .top = 1, .bottom = 1}, .child_gap = 8},
                     .background_color = ui_hovered() ? (HzUIColor){46, 40, 30, 255} : (HzUIColor){0, 0, 0, 0}}) {
           b32 hot = ui_hovered();
-          mv_line(str_format(ta, "%", fmt_cstr(mv_items[item].name)), 13, hot ? (HzUIColor){255, 255, 255, 255} : (HzUIColor){190, 190, 190, 255});
+          mv_line(str_format(ta, "%", fmt_cstr(mv_item_row(item).name)), 13, hot ? (HzUIColor){255, 255, 255, 255} : (HzUIColor){190, 190, 190, 255});
           ui_element({.layout = {.sizing = {.width = ui_sizing_grow(0)}}}) {}
-          mv_line(mv_money(ta, mv_items[item].sell), 13, purse->copper >= mv_items[item].sell ? (HzUIColor){255, 215, 120, 255} : (HzUIColor){255, 90, 80, 255});
+          mv_line(mv_money(ta, mv_item_row(item).sell), 13, purse->copper >= mv_item_row(item).sell ? (HzUIColor){255, 215, 120, 255} : (HzUIColor){255, 90, 80, 255});
           if (hot) {
-            *hot_item = item, *hot_price = mv_items[item].sell;
+            *hot_item = item, *hot_price = mv_item_row(item).sell;
             if (a->clicked || a->rclicked) {
               a->cmd.trade_op = MV_TRADE_BUYBACK;
               a->cmd.trade_arg = k;
@@ -768,11 +644,11 @@ hz_internal void mv_vendor_tip(Allocator *ta, u32 hot_item, u32 hot_price) {
               .background_color = {10, 12, 20, 245},
               .corner_radius = ui_corner_radius(4),
               .border = {.color = {120, 120, 140, 255}, .width = ui_border_all(1)}}) {
-    mv_line(str_format(ta, "%", fmt_cstr(mv_items[hot_item].name)), 13, (HzUIColor){255, 255, 255, 255});
-    if (mv_items[hot_item].kind)
+    mv_line(str_format(ta, "%", fmt_cstr(mv_item_row(hot_item).name)), 13, (HzUIColor){255, 255, 255, 255});
+    if (mv_item_row(hot_item).kind)
       ui_text(mv_text(mv_item_use_text(ta, hot_item)), ui_text_config({.fontSize = 12, .textColor = (HzUIColor){30, 255, 0, 255}, .wrapMode = UI_TEXT_WRAP_WORDS}));
     mv_line(str_format(ta, "Price: %", fmt_str(mv_money(ta, hot_price))), 12, (HzUIColor){255, 215, 120, 255});
-    mv_line(str_format(ta, "Sells for: %", fmt_str(mv_money(ta, mv_items[hot_item].sell))), 12, (HzUIColor){200, 200, 200, 255});
+    mv_line(str_format(ta, "Sells for: %", fmt_str(mv_money(ta, mv_item_row(hot_item).sell))), 12, (HzUIColor){200, 200, 200, 255});
   }
 }
 
@@ -858,22 +734,6 @@ hz_internal void mv_vendor_window(MvApp *a, Allocator *ta, f32 cw, f32 ch, f32 n
   }
 }
 
-// the mark over a quest giver: 1 a quest to take (!), 2 one to hand in (?), 0 none
-hz_internal u32 mv_quest_mark(MvApp *a, u32 npc) {
-  const MvPurse *purse = a->own_entity ? ecs_component_get(a->world, a->own_entity, MvPurse) : NULL;
-  const MvUnit *own = a->own_entity ? ecs_component_get(a->world, a->own_entity, MvUnit) : NULL;
-  u32 mark = 0;
-  for (u32 q = 0; q < MV_QUEST_COUNT && purse && own; q++) {
-    if (mv_quests[q].giver != npc)
-      continue;
-    if (purse->quest_state[q] == MV_QUEST_MET)
-      return 2u;
-    if (purse->quest_state[q] == MV_QUEST_NONE && own->level >= mv_quests[q].min_level)
-      mark = 1u;
-  }
-  return mark;
-}
-
 // the quests taken, under the minimap, and a chat line for each step: taken, a kill, its goal met, handed in
 hz_internal void mv_quest_tracker(MvApp *a, Allocator *ta, f32 cw, f32 ch, f32 now) {
   const MvPurse *purse = a->own_entity ? ecs_component_get(a->world, a->own_entity, MvPurse) : NULL;
@@ -903,6 +763,7 @@ hz_internal void mv_quest_tracker(MvApp *a, Allocator *ta, f32 cw, f32 ch, f32 n
     if (first == MV_QUEST_COUNT && st == MV_QUEST_NONE && (!me || me->level >= mv_quests[q].min_level))
       first = q;
   }
+  if (!shown) return;
   f32 w = m_maxf(0.135f * cw, 210.0f), bar_h = 22.0f;
   ui_element({.id = ui_id("MvQuests"),
               .floating = {.attach_to = UI_ATTACH_TO_ROOT,
@@ -982,7 +843,10 @@ hz_internal void mv_npc_plates(MvApp *a, const Camera *cam, f32 cw, f32 ch, Allo
         continue;
       b32 sel = it.entities[k] == a->target;
       n++;
-      s = mv_plate_place(a, it.entities[k], s, 8.0f * (f32)m_imax((i32)cstr_len(row->name), (i32)cstr_len(row->title) + 2) + 14.0f, row->title[0] ? 34.0f : 20.0f);
+      f32 width = 8.0f * (f32)m_imax((i32)cstr_len(row->name), (i32)cstr_len(row->title) + 2) + 14.0f;
+      if (s.x < width * 0.5f || s.x > cw - width * 0.5f)
+        continue;
+      s = mv_plate_place(a, it.entities[k], s, width, row->title[0] ? 34.0f : 20.0f);
       ui_element({.id = ui_idi("MvNpcPlate", n),
                   .floating = {.attach_to = UI_ATTACH_TO_ROOT,
                                .attach_points = {.element = UI_ATTACH_POINT_CENTER_BOTTOM, .parent = UI_ATTACH_POINT_LEFT_TOP},
@@ -990,9 +854,6 @@ hz_internal void mv_npc_plates(MvApp *a, const Camera *cam, f32 cw, f32 ch, Allo
                   .layout = {.layout_direction = UI_TOP_TO_BOTTOM, .child_alignment = {.x = UI_ALIGN_X_CENTER}, .padding = {.left = 5, .right = 5, .top = 1, .bottom = 2}},
                   .background_color = MV_PLATE_BG,
                   .corner_radius = ui_corner_radius(3)}) {
-        u32 mark = mv_quest_mark(a, (u32)(row - mv_npcs));
-        if (mark)
-          mv_plate_line(mark == 1u ? STR_FROM_CSTR("!") : STR_FROM_CSTR("?"), 26, (HzUIColor){255, 209, 0, 255});
         mv_plate_line(str_format(ta, "%", fmt_cstr(row->name)), sel ? 19 : 17, (HzUIColor){74, 232, 58, 255});
         if (row->title[0])
           mv_plate_line(str_format(ta, "<%>", fmt_cstr(row->title)), 13, (HzUIColor){226, 226, 220, 255});
@@ -1038,7 +899,10 @@ hz_internal void mv_player_plates(MvApp *a, const Camera *cam, f32 cw, f32 ch, A
       continue;
     MvLook look = {.v = best_look[i]};
     String name = mv_who(a->world, best_e[i], &look);
-    s = mv_plate_place(a, best_e[i], s, 8.0f * (f32)name.len + 14.0f, 20.0f);
+    f32 width = 8.0f * (f32)name.len + 14.0f;
+    if (s.x < width * 0.5f || s.x > cw - width * 0.5f)
+      continue;
+    s = mv_plate_place(a, best_e[i], s, width, 20.0f);
     ui_element({.id = ui_idi("MvPlayerPlate", i + 1u),
                 .floating = {.attach_to = UI_ATTACH_TO_ROOT,
                              .attach_points = {.element = UI_ATTACH_POINT_CENTER_BOTTOM, .parent = UI_ATTACH_POINT_LEFT_TOP},
@@ -1053,7 +917,8 @@ hz_internal void mv_player_plates(MvApp *a, const Camera *cam, f32 cw, f32 ch, A
 
 hz_internal void mv_hud(MvApp *a, Allocator *ta, const MvHudView *v, const Camera *cam, f32 cw, f32 ch, f32 now, const AppMemory *memory) {
   a->plate_n = 0;
-  if (cam && !a->plates_off)
+  a->hud_art->contacts = 0;
+  if (cam)
     mv_plates(a, cam, cw, ch, ta, v->pos);
   if (cam && !a->plates_off)
     mv_npc_plates(a, cam, cw, ch, ta, v->pos);
@@ -1067,33 +932,12 @@ hz_internal void mv_hud(MvApp *a, Allocator *ta, const MvHudView *v, const Camer
   if (!v->has_own)
     return;
   mv_chat_collect(a, now);
-  const MvLook *look = ecs_component_get(a->world, a->own_entity, MvLook);
-  String name = look ? mv_who(a->world, a->own_entity, look) : STR_FROM_CSTR("You");
-  b32 female = look && ((look->v >> 2) & 1u); // either class wears the hero body of its sex
-  mv_unit_frame(a, ta, 1, 0.017f * cw, 0.0208f * ch, name, v->unit.level, v->unit.hp, v->unit.hp_max, v->unit.power, v->unit.power_max, v->unit.class_id, true,
-                mv_portrait_player(a->portraits, female), (HzUIColor){255, 209, 0, 255}, cw);
-  const MvNpcUnit *tn = mv_target_ok(a) ? ecs_component_get(a->world, a->target, MvNpcUnit) : NULL;
-  if (tn) {
-    const MvNpcRow *row = &mv_npcs[tn->id % MV_NPC_COUNT];
-    mv_unit_frame(a, ta, 2, 0.183f * cw, 0.0208f * ch, str_format(ta, "%", fmt_cstr(row->name)), row->level, 1, 0, 0, 0, 0, false, mv_portrait_npc(a->portraits, tn->id), (HzUIColor){80, 255, 100, 255}, cw);
-  } else if (mv_target_ok(a) && ecs_component_get(a->world, a->target, MvUnit)) {
-    const MvUnit *pu = ecs_component_get(a->world, a->target, MvUnit);
-    const MvLook *pl = ecs_component_get(a->world, a->target, MvLook);
-    MvLook none = {0};
-    pl = pl ? pl : &none;
-    mv_unit_frame(a, ta, 2, 0.183f * cw, 0.0208f * ch, str_format(ta, "%", fmt_str(mv_who(a->world, a->target, pl))), pu->level, pu->hp, pu->hp_max, pu->power, pu->power_max, pu->class_id, true,
-                  mv_portrait_player(a->portraits, (pl->v >> 2) & 1u), (HzUIColor){110, 190, 255, 255}, cw);
-  } else if (mv_target_ok(a)) {
-    const MvMobUnit *u = ecs_component_get(a->world, a->target, MvMobUnit);
-    mv_unit_frame(a, ta, 2, 0.183f * cw, 0.0208f * ch, str_format(ta, "%", fmt_cstr(mv_families[u->family].name)), u->level, u->hp, u->hp_max, 0, 0, 0, false, mv_portrait_mob(a->portraits, u->family),
-                  u->state == MV_MOB_DEAD ? (HzUIColor){150, 150, 150, 255} : (HzUIColor){255, 90, 80, 255}, cw);
-  }
-  mv_minimap(a, v, cw, ch);
+  mv_status_frame(a, ta, v, cw);
+  mv_target_frame(a, ta, cw);
+  mv_minimap(a, ta, v, ch);
   mv_action_bar(a, ta, v, cw, ch);
-  mv_cast_bar(ta, v, cw, ch);
-  mv_xp_bar(ta, v, cw, ch);
-  mv_chat_buttons(a, ta, cw, ch);
-  mv_micro_menu(a, ta, cw, ch);
+  mv_micro_menu(a, cw);
+
   mv_chat_log(a, cw, ch, ta, now, memory->dt);
   mv_gossip_window(a, ta, cw, ch);
   mv_vendor_window(a, ta, cw, ch, now);

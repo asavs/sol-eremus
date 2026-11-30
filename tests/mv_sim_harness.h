@@ -51,6 +51,7 @@ typedef struct MvCrowdDraw MvCrowdDraw;
 
 #define MV_FIGHT_CAP 2048
 #define MT_MAX 8
+#define MT_FLYFF 4u
 #define MT_PACKETS 16384
 #define MT_FIELD_GHOSTS 4096 // mode 3's ghost ids
 #define MT_FIELD_MSGS 8
@@ -74,6 +75,9 @@ typedef struct MtInput {
   b32 emote_set;
   u32 emote_id;
   b32 ability_set, attack_set; // one-shot presses
+  b32 interact_set, practice_set;
+  b32 allocate_set, job_change_set, action_slot_set;
+  u32 stat_index;
   u32 ability_slot;
   b32 move_set; // held until cleared: walk with this input and facing
   v2 move;
@@ -123,14 +127,15 @@ typedef struct MtSim {
 
 // mode 0: everything relevant at once; 3: the game's tiled, fielded replication and view radius
 hz_internal void mt_world_init(MtSim *s, EcsWorld *w, b32 server, u32 mode) {
-  ecs_resource_set(w, MvSide, {.client = !server, .terrain = s->terrain, .awake_all = true, .view_m = mode == 3u ? 0.0f : 2000.0f});
+  ecs_resource_set(w, MvSide, {.client = !server, .flyff = mode == MT_FLYFF, .terrain = s->terrain, .awake_all = true, .view_m = mode == 3u ? 0.0f : 2000.0f});
   if (server) {
     ecs_resource_set(w, MvPlayers, {0});
     ecs_resource_set(w, MultiplayerNet, {0}); // no netcode identities here: multiplayer names everyone "Player n"
     ecs_resource_set(w, MvCrowd, {0});
     ecs_resource_set(w, MvCallers, {0});
     ecs_resource_set_zero(w, MvChat);
-    ecs_resource_set(w, MvFight, {.hits = ALLOC_ARRAY(&s->a, MvHit, MV_FIGHT_CAP), .cap = MV_FIGHT_CAP});
+    ecs_resource_set(w, MvFight, {.hits = ALLOC_ARRAY(&s->a, MvHit, MV_FIGHT_CAP), .cap = MV_FIGHT_CAP,
+                                 .field = mode == MT_FLYFF ? ALLOC(&s->a, MvFfField) : NULL});
   }
   ecs_resource_set(w, MvFurniture, {0}); // the harness builds only the terrain's collider
   ecs_physics_init(w);
@@ -403,6 +408,18 @@ hz_internal void mt_client_frame(MtSim *s, u32 k, f32 dt) {
       }
       if (in->attack_set)
         net_input_event_set(&mi->attack);
+      if (in->interact_set)
+        net_input_event_set(&mi->interact);
+      if (in->practice_set)
+        net_input_event_set(&mi->practice);
+      if (in->allocate_set) {
+        mi->stat_index = in->stat_index;
+        net_input_event_set(&mi->allocate);
+      }
+      if (in->job_change_set)
+        net_input_event_set(&mi->job_change);
+      if (in->action_slot_set)
+        net_input_event_set(&mi->action_slot);
       mi->move = in->move_set ? in->move : (v2){0.0f, 0.0f};
       mi->yaw = in->yaw;
       if (in->emote_set) {
@@ -410,6 +427,8 @@ hz_internal void mt_client_frame(MtSim *s, u32 k, f32 dt) {
         net_input_event_set(&mi->emote);
       }
       in->trade_set = in->emote_set = in->ability_set = in->attack_set = false;
+      in->interact_set = in->practice_set = false;
+      in->allocate_set = in->job_change_set = in->action_slot_set = false;
     }
     u32 n = netcode_client_write_commands(cl, s->buf, 1200);
     mt_send(s, k, true, s->buf, n, 0);

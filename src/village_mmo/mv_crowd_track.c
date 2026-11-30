@@ -327,7 +327,8 @@ ecs_system(mv_wolf_collect, EcsInOut(MvTrack), EcsIn(MvMobPath), EcsIn(MvMobUnit
     b32 moving = path->speed_cms != 0u && net_tick_since(v->draw_tick, mv_path_end(path)) < 0, dead = u->state == MV_MOB_DEAD;
     if (dead && t->seen_dead && t->body)
       pos = t->last; // a corpse is pinned where it first lay, whatever the path says
-    u32 slot = mv_creature_slot(family);
+    FfFigure figure = ff_mob_figure(u->monster_id);
+    u32 slot = figure == FF_FIG_COUNT ? mv_creature_slot(family) : UINT32_MAX;
     b32 usable = slot != UINT32_MAX && v->bodies->ready[slot];
     v3 d = v3_sub(pos, v->eye);
     f32 d2 = d.x * d.x + d.y * d.y + d.z * d.z;
@@ -335,9 +336,9 @@ ecs_system(mv_wolf_collect, EcsInOut(MvTrack), EcsIn(MvMobPath), EcsIn(MvMobUnit
                                  d2 > MV_MOB_BODY_LEAVE_M * MV_MOB_BODY_LEAVE_M);
     f32 speed = (f32)path->speed_cms * 0.01f;
     const MvCreatureSpec *sp = slot != UINT32_MAX ? &mv_creature_specs[slot - MV_BODY_SLOTS] : NULL;
-    if (sp && u->strike_tick && u->strike_tick != t->strike_key) {
+    if ((sp || figure != FF_FIG_COUNT) && u->strike_tick && u->strike_tick != t->strike_key) {
       t->strike_key = u->strike_tick; // the bite resolves at that tick: the clip starts so its contact lands there
-      t->atk_t0 = v->now + ((f32)net_tick_since(u->strike_tick, v->draw_tick) - v->draw_frac) / (f32)MV_TICK_HZ - sp->contact;
+      t->atk_t0 = v->now + ((f32)net_tick_since(u->strike_tick, v->draw_tick) - v->draw_frac) / (f32)MV_TICK_HZ - (sp ? sp->contact : 0.16f);
       u32 h = (u->strike_tick ^ path->home_ref * 0x9e3779b9u) * 0x85ebca6bu;
       if (((h ^ (h >> 15)) * 0xc2b2ae35u >> 28) < 9u) // most bites, not every one, come with a snarl
         mv_sev_push(v->sev, MV_SEV_MOB_VOICE, family, pos);
@@ -388,6 +389,15 @@ ecs_system(mv_wolf_collect, EcsInOut(MvTrack), EcsIn(MvMobPath), EcsIn(MvMobUnit
     b32 shown = t->body && t->dressed && mv_body_ready(it->world, v, t); // the figure draws until the body is posed and dressed
     t->shadow = 1u;
     t->flags = (shown ? MV_TRK_SHOWN : 0u) | (dead ? MV_TRK_DEAD : 0u) | (acts ? MV_TRK_ACTS : 0u);
+    if (figure != FF_FIG_COUNT) {
+      if (c->figures.buf[0] && mv_crowd_seen(v->planes, (v3){pos.x, pos.y + 0.78f, pos.z}, 1.65f)) {
+        f32 phase = v->now * (u->state == MV_MOB_COMBAT ? 14.0f : 9.0f) + (f32)(path->home_ref % 127u) * 1.7f;
+        f32 attack = m_maxf(0, 1.0f - m_absf(ca - 0.16f) / 0.16f);
+        f32 hit = m_clampf(1.0f - ch / 0.20f, 0, 1);
+        ff_figure_pose(&c->figures, figure, u, pos, yaw, phase, moving, attack, hit);
+      }
+      continue;
+    }
     u32 k = atomic_u32_add_eval(&c->wolf_n, 1u) - 1u;
     if (k >= MV_SPAWN_COUNT)
       continue;

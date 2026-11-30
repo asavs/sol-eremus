@@ -8,10 +8,10 @@ hz_internal b32 mv_menu_button(MvApp *a, u32 id, String label, f32 width) {
   b32 hit = false;
   ui_element({.id = ui_idi("MvMenuBtn", id),
               .layout = {.sizing = {.width = ui_sizing_fixed(width), .height = ui_sizing_fixed(28.0f)}, .child_alignment = {.x = UI_ALIGN_X_CENTER, .y = UI_ALIGN_Y_CENTER}},
-              .background_color = ui_hovered() ? (HzUIColor){120, 30, 24, 255} : (HzUIColor){90, 20, 16, 255},
+              .background_color = ui_hovered() ? (HzUIColor){65, 117, 138, 255} : (HzUIColor){43, 81, 104, 255},
               .corner_radius = ui_corner_radius(3),
-              .border = {.color = {200, 170, 90, 255}, .width = ui_border_all(1)}}) {
-    mv_line(label, 14, (HzUIColor){255, 209, 0, 255});
+              .border = {.color = {119, 170, 185, 255}, .width = ui_border_all(1)}}) {
+    mv_line(label, 14, (HzUIColor){249, 233, 193, 255});
     hit = ui_hovered() && a->clicked;
   }
   return hit;
@@ -19,7 +19,7 @@ hz_internal b32 mv_menu_button(MvApp *a, u32 id, String label, f32 width) {
 
 // one item's use, as the tooltip says it
 hz_internal String mv_item_use_text(Allocator *ta, u32 item) {
-  u32 kind = mv_items[item].kind;
+  u32 kind = mv_item_row(item).kind;
   if (kind == 1u)
     return str_format(ta, "Use: restores % health over % sec. Must remain seated.", fmt_i32(MV_FOOD_HP), fmt_u32(MV_EAT_SECONDS));
   if (kind == 2u)
@@ -40,10 +40,10 @@ hz_internal void mv_bags_window(MvApp *a, Allocator *ta, f32 cw, f32 ch) {
                            .attach_points = {.element = UI_ATTACH_POINT_RIGHT_BOTTOM, .parent = UI_ATTACH_POINT_LEFT_TOP},
                            .offset = {cw - 0.02f * cw, ch - 0.11f * ch}},
               .layout = {.layout_direction = UI_TOP_TO_BOTTOM, .padding = {.left = 8, .right = 8, .top = 6, .bottom = 8}, .child_gap = 4},
-              .background_color = {14, 16, 24, 240},
+              .background_color = {23, 43, 60, 245},
               .corner_radius = ui_corner_radius(4),
-              .border = {.color = {200, 180, 110, 255}, .width = ui_border_all(1)}}) {
-    mv_line(STR_FROM_CSTR("Backpack"), 15, (HzUIColor){240, 220, 150, 255});
+              .border = {.color = {146, 187, 193, 255}, .width = ui_border_all(1)}}) {
+    mv_line(STR_FROM_CSTR("Inventory"), 15, (HzUIColor){240, 220, 150, 255});
     for (u32 r = 0; r < MV_BAG_SLOTS / MV_BAG_COLS; r++) {
       ui_element({.layout = {.child_gap = 4}}) {
         for (u32 c = 0; c < MV_BAG_COLS; c++) {
@@ -51,26 +51,26 @@ hz_internal void mv_bags_window(MvApp *a, Allocator *ta, f32 cw, f32 ch) {
           ui_element({.id = ui_idi("MvBagSlot", s),
                       .layout = {.layout_direction = UI_TOP_TO_BOTTOM, .sizing = {.width = ui_sizing_fixed(64.0f), .height = ui_sizing_fixed(44.0f)}, .padding = {.left = 3, .right = 3, .top = 2, .bottom = 2},
                                  .child_alignment = {.x = UI_ALIGN_X_CENTER, .y = UI_ALIGN_Y_CENTER}},
-                      .background_color = ui_hovered() && item ? (HzUIColor){52, 46, 34, 255} : (HzUIColor){26, 22, 18, 235},
-                      .border = {.color = {120, 100, 62, 255}, .width = ui_border_all(1)}}) {
+                      .background_color = ui_hovered() && item ? (HzUIColor){55, 93, 108, 255} : (HzUIColor){28, 51, 68, 235},
+                      .border = {.color = {87, 125, 143, 255}, .width = ui_border_all(1)}}) {
             if (!item)
               continue;
             if (ui_hovered())
               hot_slot = s;
-            String name = str_format(ta, "%", fmt_cstr(mv_items[item].name));
+            String name = str_format(ta, "%", fmt_cstr(mv_item_row(item).name));
             String first = name;
             for (u32 k = 0; k < name.len; k++)
               if (name.value[k] == ' ') {
                 first.len = k;
                 break;
               }
-            mv_line(first, 11, mv_items[item].kind ? (HzUIColor){255, 255, 255, 255} : (HzUIColor){170, 170, 170, 255});
+            mv_line(first, 11, mv_item_row(item).kind ? (HzUIColor){255, 255, 255, 255} : (HzUIColor){170, 170, 170, 255});
             mv_line(str_format(ta, "x%", fmt_u32(purse->count[s])), 11, (HzUIColor){255, 215, 120, 255});
           }
         }
       }
     }
-    mv_line(str_format(ta, "Money: %", fmt_str(mv_money(ta, purse->copper))), 13, (HzUIColor){255, 215, 120, 255});
+    mv_line(str_format(ta, "Wallet: %", fmt_str(mv_money(ta, purse->copper))), 13, (HzUIColor){255, 215, 120, 255});
     if (hot_slot < MV_BAG_SLOTS) {
       u32 item = purse->item[hot_slot];
       ui_element({.id = ui_id("MvBagTip"), // floating over the bag's top edge: the slots never move under the pointer
@@ -79,19 +79,19 @@ hz_internal void mv_bags_window(MvApp *a, Allocator *ta, f32 cw, f32 ch) {
                   .background_color = {10, 12, 20, 245},
                   .corner_radius = ui_corner_radius(4),
                   .border = {.color = {120, 120, 140, 255}, .width = ui_border_all(1)}}) {
-        mv_line(str_format(ta, "% (x%)", fmt_cstr(mv_items[item].name), fmt_u32(purse->count[hot_slot])), 13, (HzUIColor){255, 255, 255, 255});
+        mv_line(str_format(ta, "% (x%)", fmt_cstr(mv_item_row(item).name), fmt_u32(purse->count[hot_slot])), 13, (HzUIColor){255, 255, 255, 255});
         if (a->vendor_open)
-          mv_line(str_format(ta, "Right-click to sell for %", fmt_str(mv_money(ta, mv_items[item].sell))), 12, (HzUIColor){150, 220, 150, 255});
-        else if (mv_items[item].kind)
+          mv_line(str_format(ta, "Right-click to sell for %", fmt_str(mv_money(ta, mv_item_row(item).sell))), 12, (HzUIColor){150, 220, 150, 255});
+        else if (mv_item_row(item).kind)
           ui_text(mv_text(mv_item_use_text(ta, item)), ui_text_config({.fontSize = 12, .textColor = (HzUIColor){30, 255, 0, 255}, .wrapMode = UI_TEXT_WRAP_WORDS}));
         else
-          mv_line(str_format(ta, "Sell price: %", fmt_str(mv_money(ta, mv_items[item].sell))), 12, (HzUIColor){200, 200, 200, 255});
+          mv_line(str_format(ta, "Sell price: %", fmt_str(mv_money(ta, mv_item_row(item).sell))), 12, (HzUIColor){200, 200, 200, 255});
       }
       if (a->rclicked) {
         if (a->vendor_open) {
           a->cmd.trade_op = MV_TRADE_SELL;
           a->cmd.trade_arg = hot_slot;
-        } else if (mv_items[item].kind) {
+        } else if (mv_item_row(item).kind) {
           a->cmd.use_slot = hot_slot + 1u;
         }
       }
@@ -108,11 +108,11 @@ hz_internal void mv_game_menu(MvApp *a, Allocator *ta, f32 cw, f32 ch) {
                            .attach_points = {.element = UI_ATTACH_POINT_CENTER_CENTER, .parent = UI_ATTACH_POINT_LEFT_TOP},
                            .offset = {cw * 0.5f, ch * 0.42f}},
               .layout = {.layout_direction = UI_TOP_TO_BOTTOM, .padding = {.left = 16, .right = 16, .top = 12, .bottom = 14}, .child_gap = 8, .child_alignment = {.x = UI_ALIGN_X_CENTER}},
-              .background_color = {14, 16, 24, 245},
+              .background_color = {23, 43, 60, 248},
               .corner_radius = ui_corner_radius(5),
-              .border = {.color = {200, 180, 110, 255}, .width = ui_border_all(2)}}) {
+              .border = {.color = {146, 187, 193, 255}, .width = ui_border_all(2)}}) {
     if (a->menu == 1u) {
-      mv_line(STR_FROM_CSTR("Game Menu"), 18, (HzUIColor){255, 209, 0, 255});
+      mv_line(STR_FROM_CSTR("Game Menu"), 18, (HzUIColor){249, 233, 193, 255});
       if (mv_menu_button(a, 0, STR_FROM_CSTR("Settings"), 200.0f))
         a->menu = 2u;
       if (multiplayer_online(a->ng) && online_game_state(multiplayer_online(a->ng)) == ONLINE_GAME_ENDING)
@@ -122,7 +122,7 @@ hz_internal void mv_game_menu(MvApp *a, Allocator *ta, f32 cw, f32 ch) {
       if (mv_menu_button(a, 2, STR_FROM_CSTR("Return to Game"), 200.0f))
         a->menu = 0u;
     } else {
-      mv_line(STR_FROM_CSTR("Settings"), 18, (HzUIColor){255, 209, 0, 255});
+      mv_line(STR_FROM_CSTR("Settings"), 18, (HzUIColor){249, 233, 193, 255});
       ui_element({.layout = {.child_gap = 8, .child_alignment = {.y = UI_ALIGN_Y_CENTER}}}) {
         mv_line(str_format(ta, "Master volume: %%", fmt_u32((u32)(a->volume * 100.0f + 0.5f)), fmt_char('%')), 14, (HzUIColor){230, 230, 230, 255});
         if (mv_menu_button(a, 10, STR_FROM_CSTR("-"), 28.0f))
@@ -164,8 +164,9 @@ hz_internal b32 mv_pointer_on_micro(void) {
 }
 
 hz_internal b32 mv_pointer_on_window(void) {
-  return mv_pointer_on_chat() || ui_pointer_over(ui_id("MvGossip")) || ui_pointer_over(ui_id("MvVendor")) || ui_pointer_over(ui_id("MvBags")) || ui_pointer_over(ui_id("MvMenu")) ||
-         ui_pointer_over(ui_idi("MvMiniZoom", 0)) || ui_pointer_over(ui_idi("MvMiniZoom", 1)) || ui_pointer_over(ui_idi("MvSlot", 1)) || ui_pointer_over(ui_idi("MvSlot", 2)) ||
-         ui_pointer_over(ui_idi("MvSlot", 3)) || ui_pointer_over(ui_idi("MvBag", 0)) || ui_pointer_over(ui_id("MvWindow")) || ui_pointer_over(ui_idi("MvQuestBarBtn", 0)) ||
-         ui_pointer_over(ui_idi("MvQuestBarBtn", 1)) || ui_pointer_over(ui_idi("MvChatBtn", 0)) || ui_pointer_over(ui_idi("MvChatBtn", 1)) || mv_pointer_on_micro();
+  return mv_pointer_on_chat() || mv_pointer_on_micro() || ui_pointer_over(ui_id("MvStatus")) || ui_pointer_over(ui_id("MvTargetFrame")) ||
+         ui_pointer_over(ui_id("MvNavigator")) || ui_pointer_over(ui_id("MvBarDock")) || ui_pointer_over(ui_id("MvActionChain")) ||
+         ui_pointer_over(ui_id("MvFieldMenu")) || ui_pointer_over(ui_id("MvWindow")) || ui_pointer_over(ui_id("MvGossip")) ||
+         ui_pointer_over(ui_id("MvVendor")) || ui_pointer_over(ui_id("MvBags")) || ui_pointer_over(ui_id("MvMenu")) ||
+         ui_pointer_over(ui_id("MvOnline")) || ui_pointer_over(ui_id("MvQuests")) || ui_pointer_over(ui_id("MvLoot"));
 }

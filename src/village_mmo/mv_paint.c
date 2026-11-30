@@ -161,6 +161,9 @@ hz_internal b32 mv_art_update(MvArt *art, RendererState *r, Allocator *al) {
   if (!pg_bake_state_ready(&art->bake))
     return false;
   if (art->next == 0) {
+    art->mask_px = mv_mask_pixels(al);
+    art->mask = mv_mask_texture(art->mask_px);
+    art->minimap = mv_minimap_bake(al, art->mask_px);
     GpuPipelineDesc *pd = shader_mv_paint_pipeline_desc();
     pg_bake_finalize_material_pipeline(pd);
     art->pipe = gpu_make_pipeline(pd);
@@ -179,10 +182,6 @@ hz_internal b32 mv_art_update(MvArt *art, RendererState *r, Allocator *al) {
   art->fire = mv_glow_material(r, (ColorF32){1.0f, 0.45f, 0.10f, 1.0f});
   material_set_float(r, art->fire, "emission_intensity", 600.0f);
   art->iron = mv_flat_material(r, (ColorF32){0.10f, 0.10f, 0.11f, 1.0f}, 0.35f, 0.8f);
-  u8 *mask_px = mv_mask_pixels(al);
-  art->mask = mv_mask_texture(mask_px);
-  art->mask_px = mask_px;
-  art->minimap = mv_minimap_bake(al, mask_px);
   art->ready = true;
   return true;
 }

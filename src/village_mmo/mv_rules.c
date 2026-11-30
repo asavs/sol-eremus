@@ -1,4 +1,5 @@
 // Numbers and small helpers every system shares: hashes, names, class stats by level
+#include "ff_math.h"
 
 force_inline u32 mv_hash(u64 x) {
   x ^= x >> 33;
@@ -51,6 +52,54 @@ hz_internal void mv_avatar_stats_init(EcsWorld *w, EcsEntity e, u32 class_id, u3
   ecs_component_set(w, e, MvUnit, {.class_id = class_id, .level = level, .hp = hp, .hp_max = hp, .power = class_id == MV_MAGE ? pm : 0, .power_max = pm});
   ecs_component_set(w, e, MvCaster, {0});
   ecs_component_set(w, e, MvPurse, {0});
+  ecs_component_set(w, e, MvFeed, {0});
+}
+
+hz_internal MvItemRow mv_item_row(u32 id) {
+  if (id < MV_ITEM_COUNT)
+    return mv_items[id];
+  const FFItem *item = ff_item(id);
+  if (item)
+    return (MvItemRow){.name = item->name, .sell = (u32)m_imax(0, item->base_cost / 4)};
+  const FFWeapon *weapon = ff_weapon(id);
+  return (MvItemRow){.name = weapon ? weapon->name : "Unknown item"};
+}
+
+hz_internal u32 mv_ff_next_xp(u32 level) {
+  const FFLevel *row = ff_level((i32)level);
+  return row && row->xp_to_next > 0 ? (u32)row->xp_to_next : 0u;
+}
+
+hz_internal u32 mv_ff_skill_id(u32 job, u32 slot) {
+  if (job == 3u)
+    return slot == 1u ? 104u : slot == 3u ? 105u : 0u;
+  return slot == 1u ? 1u : slot == 2u ? (job == 1u ? 4u : 2u) : 0u;
+}
+
+hz_internal FFPlayerStats mv_ff_stats(const MvUnit *u, const MvPurse *p) {
+  return (FFPlayerStats){.level = (i32)u->level, .job_id = u->job, .weapon_id = u->weapon_id,
+                         .strength = (i32)p->stats[0], .stamina = (i32)p->stats[1],
+                         .dexterity = (i32)p->stats[2], .intelligence = (i32)p->stats[3]};
+}
+
+hz_internal void mv_ff_pools(MvUnit *u, const MvPurse *p, b32 refill) {
+  FFPools pools = ff_pools(mv_ff_stats(u, p));
+  u->hp_max = pools.hp;
+  u->mp_max = pools.mp;
+  u->fp_max = pools.fp;
+  u->hp = refill ? pools.hp : m_imin(u->hp, pools.hp);
+  u->mp = refill ? pools.mp : m_imin(u->mp, pools.mp);
+  u->fp = refill ? pools.fp : m_imin(u->fp, pools.fp);
+}
+
+hz_internal void mv_ff_avatar_init(EcsWorld *w, EcsEntity e) {
+  FFPlayerStart start = ff_catalog()->player_start;
+  MvPurse p = {.stats = {(u32)start.strength, (u32)start.stamina, (u32)start.dexterity, (u32)start.intelligence}};
+  MvUnit u = {.weapon_id = 21u, .level = (u32)start.level};
+  mv_ff_pools(&u, &p, true);
+  ecs_component_set(w, e, MvUnit, u);
+  ecs_component_set(w, e, MvPurse, p);
+  ecs_component_set(w, e, MvCaster, {0});
   ecs_component_set(w, e, MvFeed, {0});
 }
 

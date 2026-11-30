@@ -376,7 +376,6 @@ hz_internal void mt_fight_drive(MtSim *s, u32 k, void *user) {
     return;
   u32 now = netcode_client_input_tick(s->cl[k]);
   MtInput *in = &s->in[k];
-  const MvSpawnRow *row = &mv_spawns[f->mob];
   if (mt_once(f, k, 3, now, 300)) {
     in->target = s->mob_c[k][f->mob];
   } else if (k == 0u && mt_once(f, k, 4, now, 320)) {

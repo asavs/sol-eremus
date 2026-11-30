@@ -1,3 +1,5 @@
+#include "mv_ff_combat.c"
+
 // The tick's systems: the server's world runs all of them, a client's the ones it predicts with
 
 hz_internal void mv_schedule_tick(EcsWorld *w, b32 server) {
@@ -12,9 +14,12 @@ hz_internal void mv_schedule_tick(EcsWorld *w, b32 server) {
     ecs_schedule_unsafe_resource_access(w, mv_walker_move); // reserves spots with compare-and-swap, so no place overfills
     ecs_schedule(w, mv_walk);
     ecs_schedule(w, mv_views);
+    ecs_schedule_single(w, mv_players_clear);
     ecs_schedule_single(w, mv_players_gather); // one list of the avatars for every wolf
     ecs_schedule_single(w, mv_mob_callers);    // one list of the callers for every wolf
     ecs_schedule(w, mv_mob_ai);
+    ecs_schedule_single(w, mv_ff_actions);
+    ecs_schedule_single(w, mv_ff_bites);
     ecs_schedule_single(w, mv_mob_swings);     // the shared fight list has one writer
     ecs_schedule(w, mv_npc_floor);
     ecs_schedule(w, mv_npc_ai);

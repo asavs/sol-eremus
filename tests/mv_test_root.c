@@ -5,6 +5,14 @@
 void test_app_register(void) {
   extern void app_register_types(void);
   app_register_types();
+  REGISTER_TEST(test_ff_math_catalog);
+  REGISTER_TEST(test_ff_math_combat);
+  REGISTER_TEST(test_ff_math_progression);
+  REGISTER_TEST(test_ff_math_field_rewards);
+  REGISTER_TEST_MULTICORE(test_ff_network_kill_pickup);
+  REGISTER_TEST_MULTICORE(test_ff_network_practice_burst);
+  REGISTER_TEST_MULTICORE(test_ff_network_leash);
+  REGISTER_TEST_MULTICORE(test_ff_network_advancement_chain);
 
   REGISTER_TEST_MULTICORE(test_mv_mob_spline);
   REGISTER_TEST_MULTICORE(test_mv_transactions);

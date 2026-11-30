@@ -90,8 +90,18 @@ hz_global const char *const mv_emote_you[MV_EMOTE_COUNT] = {"wave", "bow", "chee
 
 // 0 when the bag took the stack, else false
 hz_internal b32 mv_bag_add_ok(MvPurse *bag, u32 item, u32 n) {
+  u32 limit = MV_STACK_MAX;
+  if (item >= MV_ITEM_COUNT) {
+    const FFItem *row = ff_item(item);
+    const FFWeapon *weapon = ff_weapon(item);
+    if (!row && !weapon)
+      return false;
+    limit = (u32)m_imin(255, row ? row->stack_limit : weapon->stack_limit);
+  }
+  if (!n || n > limit)
+    return false;
   for (u32 s = 0; s < MV_BAG_SLOTS; s++)
-    if (bag->item[s] == item && bag->count[s] + n <= MV_STACK_MAX) {
+    if (bag->item[s] == item && bag->count[s] + n <= limit) {
       bag->count[s] = (u8)(bag->count[s] + n);
       return true;
     }
@@ -191,6 +201,8 @@ hz_internal void mv_avatar_social(EcsWorld *w, const MvSide *side, u32 tick, con
                  (in->emote_id << MV_BODY_EMOTE_ID_SHIFT);
     }
   }
+  if (side->flyff)
+    return;
   if (in->use.count) {
     u32 slot = in->use_slot;
     u32 item = slot < MV_BAG_SLOTS ? purse->item[slot] : 0u;

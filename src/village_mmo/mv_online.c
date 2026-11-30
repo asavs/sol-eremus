@@ -25,15 +25,15 @@ hz_internal void mv_online_panel(MvApp *a, Allocator *ta, f32 cw) {
   b32 pending = st == ONLINE_GAME_WAITING && online_game_invite_pending(og, &session, &from);
   HzUIColor ink = {235, 228, 210, 255}, dim = {170, 165, 150, 255};
   ui_element({.id = ui_id("MvOnline"),
-              .floating = {.attach_to = UI_ATTACH_TO_ROOT, .attach_points = {.element = UI_ATTACH_POINT_CENTER_TOP, .parent = UI_ATTACH_POINT_LEFT_TOP}, .offset = {cw * 0.5f, 6.0f}},
+              .floating = {.attach_to = UI_ATTACH_TO_ROOT, .attach_points = {.element = UI_ATTACH_POINT_CENTER_TOP, .parent = UI_ATTACH_POINT_LEFT_TOP}, .offset = {cw * 0.5f, 94.0f}},
               .layout = {.layout_direction = UI_TOP_TO_BOTTOM, .padding = {.left = 10, .right = 10, .top = 4, .bottom = 5}, .child_gap = 3, .child_alignment = {.x = UI_ALIGN_X_CENTER}},
               .background_color = {14, 16, 24, 200},
               .corner_radius = ui_corner_radius(4),
               .border = {.color = {120, 100, 62, 220}, .width = ui_border_all(1)}}) {
     if (signed_in && st == ONLINE_GAME_HOSTING)
-      mv_line(str_format(ta, "Kaigen Online: % hosts Hearthvale, % connected", fmt_str(me.display_name), fmt_u32(multiplayer_players(a->ng))), 13, ink);
+      mv_line(str_format(ta, "Kaigen Online: % hosts Flaris, % connected", fmt_str(me.display_name), fmt_u32(multiplayer_players(a->ng))), 13, ink);
     else if (signed_in && st == ONLINE_GAME_PLAYING)
-      mv_line(str_format(ta, "Kaigen Online: % in Hearthvale", fmt_str(me.display_name)), 13, ink);
+      mv_line(str_format(ta, "Kaigen Online: % in Flaris", fmt_str(me.display_name)), 13, ink);
     if (status.len)
       mv_line(status, 13, st == ONLINE_GAME_FAILED ? (HzUIColor){255, 120, 100, 255} : dim);
     if (invite.len && st != ONLINE_GAME_ENDING)

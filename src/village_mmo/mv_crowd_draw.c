@@ -1,6 +1,7 @@
 // The crowd by tier on the client: near ghosts are skinned bodies; mid, far and every body not yet resident are the static level-of-detail mesh baked from that body, instanced by cloth colour
 
 #include "mv_sound_events.h"
+#include "ff_visual.c"
 
 // batch kinds: a human body slot by vest colour, then a creature coat (a family's tint, then the stable's two horse coats)
 enum { MC_HUMAN = 0, MC_MOB = MV_BODY_SLOTS * CL_COUNT, MC_KINDS = MC_MOB + MV_TINTS };
@@ -70,6 +71,7 @@ enum { MVW_SWORD, MVW_SHIELD, MVW_STAFF, MVW_COUNT };
 #define MV_WEAPON_CAP 640u // a prop's instances a frame: every near ghost and NPC
 
 struct MvCrowdDraw {
+  FfFigureBatches figures;
   HzHandleT(ModelBlobAsset) wp_model[MVW_COUNT]; // the weapon props, one batch each, written on the main lane from the hands' poses
   HzHandleT(MaterialBlobAsset) wp_mat[MVW_COUNT];
   HzHandleT(RendererInstanceBatch) wp_batch[MVW_COUNT];
@@ -174,4 +176,3 @@ hz_internal b32 mv_crowd_seen(const v4 *planes, v3 p, f32 r) {
       return false;
   return true;
 }
-

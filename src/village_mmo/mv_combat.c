@@ -107,6 +107,8 @@ hz_internal u32 mv_can_use(const MvAbilityDef *def, const MvUnit *u, const MvCas
 // one avatar's tick of combat: both worlds run it from the same input, so a client's state equals the server's
 hz_internal void mv_avatar_combat(EcsWorld *w, const MvSide *side, const EcsPhysicsWorld *pw, u32 tick, const MvInput *in, MvUnit *u, MvCaster *cs, MvBody *b,
                                   CharacterNet *m, MvPending *pend, EcsEntity self) {
+  if (side->flyff)
+    return;
   b32 server = !side->client;
   if (u->flags & MV_UNIT_DEAD) {
     u->cast_ability = 0;
@@ -507,9 +509,11 @@ ecs_system(mv_resolve_mobs, EcsInOut(MvMobUnit), EcsInOut(MvMobBrain), EcsInOut(
 // a corpse's loot into a bag: the copper and every item that fits; the rest stays on the corpse, packed from slot 0. False when something stayed
 hz_internal b32 mv_loot_take(MvMobUnit *corpse, MvPurse *purse, MvFeed *feed, u32 tick) {
   if (corpse->loot_copper) {
-    purse->copper += corpse->loot_copper;
-    mv_feed_push(feed, 0, 0, (i32)corpse->loot_copper, MV_RES_LOOT, tick);
-    corpse->loot_copper = 0;
+    u32 coins = MIN(corpse->loot_copper, UINT32_MAX - purse->copper);
+    purse->copper += coins;
+    if (coins)
+      mv_feed_push(feed, 0, 0, (i32)coins, MV_RES_LOOT, tick);
+    corpse->loot_copper -= coins;
   }
   u32 kept = 0;
   for (u32 s = 0; s < MV_LOOT_SLOTS; s++) {
@@ -525,7 +529,7 @@ hz_internal b32 mv_loot_take(MvMobUnit *corpse, MvPurse *purse, MvFeed *feed, u3
     corpse->loot_item[kept] = (u16)item;
     corpse->loot_count[kept++] = (u8)n;
   }
-  return kept == 0u;
+  return kept == 0u && !corpse->loot_copper;
 }
 
 // the effects on avatars: wolf bites, experience, rage, loot and the release from death

@@ -57,3 +57,40 @@ hz_global const MvFamilyDef mv_families[MV_FAM_COUNT] = {
 
 force_inline b32 mv_family_critter(u32 family) { return mv_families[family].detect_yd == 0.0f; }
 
+typedef enum FfFigure {
+  FF_FIG_AIBATT, FF_FIG_MUSHPANG, FF_FIG_BURUDENG, FF_FIG_PUKEPUKE, FF_FIG_GIGGLE_BOX,
+  FF_FIG_WING_L, FF_FIG_WING_R, FF_FIG_COUNT
+} FfFigure;
+
+hz_internal FfFigure ff_mob_figure(u32 monster_id) {
+  switch (monster_id) {
+  case 20: return FF_FIG_AIBATT;
+  case 97: return FF_FIG_MUSHPANG;
+  case 26: return FF_FIG_BURUDENG;
+  case 29: return FF_FIG_PUKEPUKE;
+  case 401: return FF_FIG_GIGGLE_BOX;
+  default: return FF_FIG_COUNT;
+  }
+}
+
+hz_internal f32 ff_mob_center_y(const MvMobUnit *u) {
+  switch (ff_mob_figure(u->monster_id)) {
+  case FF_FIG_AIBATT: return u->state == MV_MOB_DEAD ? 0.42f : 1.04f;
+  case FF_FIG_MUSHPANG: return u->state == MV_MOB_DEAD ? 0.42f : 0.83f;
+  case FF_FIG_BURUDENG: return 0.40f;
+  case FF_FIG_PUKEPUKE: return u->state == MV_MOB_DEAD ? 0.42f : 0.78f;
+  case FF_FIG_GIGGLE_BOX: return u->state == MV_MOB_DEAD ? 0.44f : 0.63f;
+  default: return 0.6f * mv_families[u->family % MV_FAMILIES].size;
+  }
+}
+
+hz_internal f32 ff_mob_top_y(const MvMobUnit *u) {
+  switch (ff_mob_figure(u->monster_id)) {
+  case FF_FIG_AIBATT: return u->state == MV_MOB_DEAD ? 0.96f : 1.84f;
+  case FF_FIG_MUSHPANG: return u->state == MV_MOB_DEAD ? 1.0f : 1.69f;
+  case FF_FIG_BURUDENG: return 1.06f;
+  case FF_FIG_PUKEPUKE: return u->state == MV_MOB_DEAD ? 0.96f : 1.65f;
+  case FF_FIG_GIGGLE_BOX: return u->state == MV_MOB_DEAD ? 1.00f : 1.36f;
+  default: return 1.25f * mv_families[u->family % MV_FAMILIES].size;
+  }
+}

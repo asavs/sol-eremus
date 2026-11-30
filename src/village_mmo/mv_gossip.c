@@ -274,7 +274,17 @@ hz_internal void mv_gossip_window(MvApp *a, Allocator *ta, f32 cw, f32 ch) {
       }
     }
     u32 oid = 0;
-    if (a->gossip_page == MV_GOSSIP_MAIN) {
+    if (ecs_resource_get(a->world, MvSide)->flyff) {
+      static const char *const field_notes[] = {
+        "The little Aibatts south of town won't chase you until you hit them. Try one before you draw a crowd.",
+        "Burudeng have a tough shell. Watch your target's level before you follow it away from the meadow.",
+        "Want to try a larger pull? F9 opens the Assist practice field. Draw the Giggle Boxes together, then use Burst Crack.",
+        "A Wooden Sword is enough to get started. Spend your stat points in Character Status each time you level.",
+      };
+      ui_text(mv_text(cstr_to_str(field_notes[npc_id % 4u])), ui_text_config({.fontSize = 14, .textColor = (HzUIColor){230, 230, 235, 255}, .wrapMode = UI_TEXT_WRAP_WORDS}));
+      if (mv_gossip_option(a, oid++, STR_FROM_CSTR("Back to the field.")))
+        mv_gossip_close(a);
+    } else if (a->gossip_page == MV_GOSSIP_MAIN) {
       ui_text(mv_text(cstr_to_str(mv_greetings[npc_id])), ui_text_config({.fontSize = 14, .textColor = (HzUIColor){230, 230, 235, 255}, .wrapMode = UI_TEXT_WRAP_WORDS}));
       if (mv_npc_is_vendor(row) && mv_gossip_option(a, oid++, STR_FROM_CSTR("Let me browse your goods."))) {
         a->gossip = 0;

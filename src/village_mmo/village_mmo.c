@@ -43,6 +43,8 @@
 #include "generated/netcode_app.gen.h"
 
 #include "mv_terrain.c"
+#include "ff_catalog.c"
+#include "ff_math.c"
 
 // how far the camera is inside the inn (0..1): the ambient light is dimmed by it so the point lights make the pools
 typedef struct MvIndoor {
@@ -63,7 +65,6 @@ ecs_system(mv_indoor_light, EcsInOut(EcsSceneSettings), EcsResIn(MvIndoor)) {
   }
 }
 #include "mv_paint.c"
-#include "mv_ui_art.c"
 #include "mv_hud_art.c"
 #include "mv_build.c"
 #include "mv_props.c"
@@ -76,12 +77,14 @@ ecs_system(mv_indoor_light, EcsInOut(EcsSceneSettings), EcsResIn(MvIndoor)) {
 
 #define MV_FIGHT_CAP 2048
 #define MV_PIVOT_HEIGHT (1.7f * MV_YD) // the camera orbits a point this far above the feet
-#define MV_ZOOM_DEFAULT (7.2f * MV_YD) // the targets frame the hero at about a third of the screen height
+#define MV_ZOOM_DEFAULT 8.2f
 #define MV_FOV_DEFAULT 46.0f    // degrees: the targets' longer lens, the village larger behind the hero
-#define MV_PITCH_DEFAULT 0.44f // 25 deg down: the targets frame the hero in the lower-middle with the village filling the top
-#define MV_ZOOM_MAX (15.0f * MV_YD)
+#define MV_PITCH_DEFAULT 0.13f
+#define MV_ZOOM_MIN 2.0f
+#define MV_ZOOM_MAX 24.0f
 #define MV_ZOOM_STEP 1.1f
 #define MV_DRESS_SENSITIVITY 0.0035f
+#define MV_APPROACH_STOP 2.5f
 // touch: action buttons, the stick push under which the avatar walks (Left Control), and the pinch spread one zoom step takes
 #define MV_TOUCH_ATTACK 0
 #define MV_TOUCH_INTERACT 1
@@ -97,8 +100,6 @@ typedef struct MvCamera {
   f32 relief;           // radians the boom tilts while something cuts it short: + flatter under an eave, - higher over a fence
   f32 char_yaw;         // the facing the client sends
   b32 locked;           // the right button's pointer lock is on
-  v2 lmb_start;
-  v2 rmb_start;
   f32 rmb_travel;
   f32 lmb_travel;       // pixels the left button moved while down: a click moves almost none
   b32 lmb_ui, rmb_ui;   // the button went down over a window: it is the window's, never a camera drag
@@ -132,7 +133,16 @@ typedef struct MvPlayEntry {
 // what the HUD's buttons ask the next input to carry
 typedef struct MvCommands {
   u32 ability, trade_op, trade_arg, use_slot, emote;
+  u32 quickslot, action_slot, allocate, job_change;
 } MvCommands;
+
+typedef struct MvClickMove {
+  v3 goal, progress_pos;
+  f32 stalled_s, last_press;
+  EcsEntity last_pick, chase;
+  v2 last_pixel;
+  b32 ground, walking;
+} MvClickMove;
 
 #define MV_CHAT_LINES 128 // the scrollback, both tabs together
 #define MV_CHAT_COMBAT_BASE 100u // a chat entry kind at or above this is a combat line of MvResult kind - base
@@ -186,6 +196,7 @@ typedef struct AppState {
   MvTerrain *terrain;
   EcsEntity camera_entity;
   HzHandleT(MaterialBlobAsset) terrain_material_asset;
+  HzHandleT(RendererMaterial) ground_material;
   MvArt *art;
   MvScene *scene;
   MvFire *fire;
@@ -205,13 +216,12 @@ typedef struct AppState {
   EcsEntity sun, settings;
   f32 indoor;
   f32 forest; // smoothed woodland amount at the player, 0..1
-  MvUiTex ui_tex;
   MvHudArt *hud_art; // the painted HUD pieces, over the baked ones once loaded
-  b32 ui_ready;
   EcsQuery *camera_query;
   UISystem *ui;
   GizmoSystem *gizmos;
   MvCamera cam;
+  MvClickMove click_move;
   v3 own_last;
   u32 own_ghost;
   EcsEntity own_entity;
@@ -348,7 +358,7 @@ hz_internal void mv_world_init(MvApp *a, EcsWorld *w, b32 server) {
   ecs_resource_set_zero(w, MvIndoor);
   ecs_resource_set_zero(w, MvCrowdView);
   ecs_resource_set_zero(w, MvFeedGather);
-  ecs_resource_set(w, MvSide, {.client = !server, .terrain = a->terrain});
+  ecs_resource_set(w, MvSide, {.client = !server, .flyff = true, .terrain = a->terrain});
   if (server) {
     ecs_resource_set_zero(w, MvPlayers);
     ecs_resource_set_zero(w, MvCrowd);
@@ -356,7 +366,7 @@ hz_internal void mv_world_init(MvApp *a, EcsWorld *w, b32 server) {
     ecs_resource_set_zero(w, MvCallers);
     ecs_resource_set_zero(w, MvChat);
     mv_chat_gms_parse(ecs_resource_get_mut(w, MvChat), hz_arg_value("--gm"), &al);
-    ecs_resource_set(w, MvFight, {.hits = ALLOC_ARRAY(&al, MvHit, MV_FIGHT_CAP), .cap = MV_FIGHT_CAP});
+    ecs_resource_set(w, MvFight, {.hits = ALLOC_ARRAY(&al, MvHit, MV_FIGHT_CAP), .cap = MV_FIGHT_CAP, .field = ALLOC(&al, MvFfField)});
   }
   ecs_physics_init(w);
   mv_terrain_collider(w, a->terrain);
@@ -445,8 +455,8 @@ HZ_APP_API void app_init(AppMemory *memory) {
                                          .policy = ONLINE_POLICY_PUBLIC,
                                          .simulate = mv_simulate,
                                          .user = a,
-                                         .rich_host = "Hosting Hearthvale",
-                                         .rich_play = "In Hearthvale",
+                                         .rich_host = "Hosting Flaris",
+                                         .rich_play = "Exploring Flaris",
                                          .bot_input = mv_bot_input,
                                          .bot_sight = MV_BOT_SIGHT,
                                          .fill = mv_net_fill});
@@ -517,7 +527,7 @@ HZ_APP_API void app_init(AppMemory *memory) {
   a->camera_query = ecs_query_cached(w, EcsIn(Camera));
   a->feed_new = ALLOC_ARRAY(&al, MvPlayEntry, MV_PLAY_CAP);
   a->queue = ALLOC_ARRAY(&al, MvPlayEntry, MV_PLAY_CAP);
-  a->cam = (MvCamera){.yaw = -M_PI * 0.5f, .pitch = MV_PITCH_DEFAULT, .dist = MV_ZOOM_DEFAULT, .char_yaw = -M_PI * 0.5f};
+  a->cam = (MvCamera){.pitch = MV_PITCH_DEFAULT, .dist = MV_ZOOM_DEFAULT, .ease = MV_ZOOM_DEFAULT};
   a->volume = 1.0f;
   a->look_speed = 1.0f;
   a->chat_alloc = al;
@@ -529,7 +539,7 @@ HZ_APP_API void app_init(AppMemory *memory) {
   a->hud_art = ALLOC(&al, MvHudArt);
   mv_hud_art_init(a->hud_art, assets);
   ui_system_attach_to_renderer(a->ui, r);
-  a->gizmos = gizmos_create(&(GizmoInitDesc){.assets = assets, .renderer = r, .sample_count = 4});
+  a->gizmos = gizmos_create(&(GizmoInitDesc){.assets = assets, .renderer = r, .sample_count = render_desc.sample_count});
   gizmos_attach_to_renderer(a->gizmos, r);
   log_info("mv: % ready", fmt_cstr(a->role == NETCODE_CLIENT ? "client" : "host"));
 }
@@ -542,7 +552,11 @@ hz_internal void mv_terrain_visual(MvApp *a) {
     return;
   RendererState *r = ecs_resource_get_mut(w, RendererState);
   Allocator art_alloc = make_arena_allocator(a->arena);
+  b32 art_done = mv_art_update(a->art, r, &art_alloc);
   if (a->visual_stage == 1u) {
+    if (!art_done)
+      return;
+    material_set_texture(r, a->ground_material, "stone_tex", a->art->baked[MV_TEX_STONE].albedo);
     mv_build_visual(w, a->scene, a->art, r, a->arena, a->terrain);
     a->visual_stage++;
     return;
@@ -566,17 +580,17 @@ hz_internal void mv_terrain_visual(MvApp *a) {
     a->visual_stage++;
     return;
   }
-  b32 art_done = mv_art_update(a->art, r, &art_alloc);
-  if (!art_done)
+  if (a->art->next <= MV_TEX_GRASS)
     return;
   HzHandleT(RendererMaterial) m = renderer_create_material_from_asset(r, assets, asset_get(assets, a->terrain_material_asset, MaterialBlobAsset));
+  a->ground_material = m;
   material_set_color4(r, m, "rock", (ColorF32){mv_terrain_rock_srgb.x, mv_terrain_rock_srgb.y, mv_terrain_rock_srgb.z, 1.0f});
   material_set_color4(r, m, "grass_root", (ColorF32){mv_grass_root_srgb.x, mv_grass_root_srgb.y, mv_grass_root_srgb.z, 1.0f});
   material_set_color4(r, m, "grass_tip", (ColorF32){mv_grass_tip_srgb.x, mv_grass_tip_srgb.y, mv_grass_tip_srgb.z, 1.0f});
   material_set_texture(r, m, "mask", a->art->mask);
   material_set_texture(r, m, "grass_tex", a->art->baked[MV_TEX_GRASS].albedo);
   material_set_texture(r, m, "road_tex", a->art->baked[MV_TEX_ROAD].albedo);
-  material_set_texture(r, m, "stone_tex", a->art->baked[MV_TEX_STONE].albedo);
+  material_set_texture(r, m, "stone_tex", a->art->baked[MV_TEX_ROAD].albedo);
   a->terrain_entity = ecs_terrain_create_heightfield(
       w, &(EcsTerrainHeightfieldDesc){.origin = {a->terrain->origin, a->terrain->origin},
                                       .size = {a->terrain->size, a->terrain->size},
@@ -617,8 +631,9 @@ hz_internal b32 mv_own(EcsWorld *w, MvBody *body, u32 *ghost, EcsEntity *entity)
 }
 
 // main lane: mouse and keys to the camera and the facing, and the frame's MvInput into the owned avatar
-hz_internal void mv_controls(MvApp *a, InputSystem *in, f32 dt, f32 now, const Camera *cam, v3 me, f32 cw, f32 ch) {
+hz_internal void mv_controls(MvApp *a, InputSystem *in, f32 dt, f32 now, Camera *cam, v3 me, f32 cw, f32 ch) {
   MvCamera *c = &a->cam;
+  MvClickMove *nav = &a->click_move;
   // touch claims its stick and button fingers first, so they never read as mouse clicks; the rest stay taps and drags
   b32 play = !a->typing && !a->menu;
   for (u32 b = 0; b < MV_TOUCH_MENU; b++)
@@ -628,27 +643,47 @@ hz_internal void mv_controls(MvApp *a, InputSystem *in, f32 dt, f32 now, const C
   b32 touch = tf.active;
   b32 over_window = mv_pointer_on_window(); // a click on a window is the window's
   if (in->buttons[MOUSE_LEFT].pressed_this_frame) {
-    c->lmb_start = in->mouse_pos;
     c->lmb_travel = 0.0f;
     c->lmb_ui = over_window;
   }
   if (in->buttons[MOUSE_RIGHT].pressed_this_frame)
     c->rmb_ui = over_window;
-  // the buttons that turn the camera; a touch turns it with the pan below, its taps still target
-  b32 rmb = in->buttons[MOUSE_RIGHT].is_pressed && !c->rmb_ui, lmb = in->buttons[MOUSE_LEFT].is_pressed && !c->lmb_ui && !touch;
-  if (in->buttons[MOUSE_LEFT].is_pressed && !in->buttons[MOUSE_LEFT].pressed_this_frame) // the press frame's delta is the move that came before it
+  b32 rmb = play && in->buttons[MOUSE_RIGHT].is_pressed && !c->rmb_ui;
+  b32 chord = rmb && in->buttons[MOUSE_LEFT].is_pressed && !c->lmb_ui && !touch;
+  b32 chord_jump = chord && (in->buttons[MOUSE_LEFT].pressed_this_frame || in->buttons[MOUSE_RIGHT].pressed_this_frame);
+  if ((in->buttons[MOUSE_LEFT].is_pressed || in->buttons[MOUSE_LEFT].released_this_frame) && !in->buttons[MOUSE_LEFT].pressed_this_frame)
     c->lmb_travel += m_absf(in->mouse_delta.x) + m_absf(in->mouse_delta.y);
-  if (in->buttons[MOUSE_LEFT].released_this_frame && c->lmb_travel < 6.0f && cam && !over_window)
-    mv_target_click(a, cam, in->mouse_pos, cw, ch);
   if (in->buttons[MOUSE_RIGHT].pressed_this_frame)
     c->rmb_travel = 0.0f;
   if (in->buttons[MOUSE_RIGHT].is_pressed && !in->buttons[MOUSE_RIGHT].pressed_this_frame)
     c->rmb_travel += m_absf(in->mouse_delta.x) + m_absf(in->mouse_delta.y);
+  if (chord)
+    c->lmb_travel = c->rmb_travel = 6.0f;
+  a->clicked = in->buttons[MOUSE_LEFT].released_this_frame && c->lmb_travel < 6.0f;
   a->rclicked = in->buttons[MOUSE_RIGHT].released_this_frame && c->rmb_travel < 6.0f;
-  if (a->rclicked && cam && !over_window) { // a right click on an NPC talks to it
-    EcsEntity npc = mv_pick_npc(a, cam, in->mouse_pos, cw, ch);
-    if (npc)
-      mv_npc_talk(a, npc, me);
+  b32 loot_click = false;
+  if (a->clicked && play && !c->lmb_ui && !over_window && cam && a->own_entity) {
+    EcsEntity pick = mv_target_pick(a, cam, in->mouse_pos, cw, ch);
+    b32 twice = pick && pick == nav->last_pick && now - nav->last_press <= 0.40f && v2_length(v2_sub(in->mouse_pos, nav->last_pixel)) <= 12.0f;
+    nav->last_pick = twice ? 0 : pick;
+    nav->last_pixel = in->mouse_pos;
+    nav->last_press = now;
+    nav->progress_pos = me;
+    nav->stalled_s = 0.0f;
+    nav->ground = !pick && mv_ground_pick(a, cam, in->mouse_pos, cw, ch, &nav->goal);
+    if (pick || nav->ground) {
+      if (pick != a->target)
+        a->vendor_open = false;
+      a->target = pick;
+      nav->chase = 0;
+      const MvMobUnit *mob = pick ? ecs_component_get(a->world, pick, MvMobUnit) : NULL;
+      if (mob) {
+        nav->chase = twice && mob->state < MV_MOB_DEAD ? pick : 0;
+        loot_click = mv_mob_lootable(mob);
+      } else if (pick && ecs_component_get(a->world, pick, MvNpcUnit)) {
+        mv_npc_talk(a, pick, me);
+      }
+    }
   }
   if (cam && !rmb) { // the hand over an NPC you can talk to
     b32 over = !a->gossip && mv_pick_npc(a, cam, in->mouse_pos, cw, ch) != 0;
@@ -658,57 +693,42 @@ hz_internal void mv_controls(MvApp *a, InputSystem *in, f32 dt, f32 now, const C
     }
   }
   mv_gossip_update(a, me);
-  if (!a->typing && (in->buttons[KEY_TAB].pressed_this_frame || tf.buttons[MV_TOUCH_TARGET].pressed))
+  if (play && (in->buttons[KEY_TAB].pressed_this_frame || tf.buttons[MV_TOUCH_TARGET].pressed))
     mv_target_cycle(a, me, c->yaw);
-  if (!a->typing && (in->buttons[KEY_ESCAPE].pressed_this_frame || tf.buttons[MV_TOUCH_MENU].pressed))
+  if (!a->typing && (in->buttons[KEY_ESCAPE].pressed_this_frame || tf.buttons[MV_TOUCH_MENU].pressed)) {
+    nav->ground = false;
+    nav->chase = nav->last_pick = 0;
     mv_escape(a);
+  }
   const MvMobUnit *tu = a->target && ecs_entity_is_alive(a->world, a->target) ? ecs_component_get(a->world, a->target, MvMobUnit) : NULL;
   if (tu && tu->state >= MV_MOB_DEAD && !mv_mob_lootable(tu))
     a->target = 0; // the target stays on a corpse only while it holds loot
-  if (!a->typing && in->buttons[KEY_B].pressed_this_frame)
+  if (play && in->buttons[KEY_I].pressed_this_frame)
     a->bags_open = !a->bags_open;
-  if (!a->typing) {
-    if (in->buttons[KEY_C].pressed_this_frame)
-      mv_window_toggle(a, MV_WIN_CHARACTER);
-    if (in->buttons[KEY_P].pressed_this_frame)
-      mv_window_toggle(a, MV_WIN_SPELLBOOK);
-    if (in->buttons[KEY_L].pressed_this_frame)
-      mv_window_toggle(a, MV_WIN_QUESTS);
+  if (play) {
     if (in->buttons[KEY_H].pressed_this_frame)
-      mv_window_toggle(a, MV_WIN_HELP);
+      mv_window_toggle(a, MV_WIN_CHARACTER);
+    if (in->buttons[KEY_K].pressed_this_frame)
+      mv_window_toggle(a, MV_WIN_SPELLBOOK);
+    if (in->buttons[KEY_Q].pressed_this_frame)
+      mv_window_toggle(a, MV_WIN_QUESTS);
+    if (in->buttons[KEY_X].pressed_this_frame)
+      nav->walking = !nav->walking;
   }
-  const MvCaster *own_cs = a->own_entity ? ecs_component_get(a->world, a->own_entity, MvCaster) : NULL;
-  v3 prey;
-  if (own_cs && net_tick_since(own_cs->rush_end, netcode_stats(a->net).tick) > 0 && mv_target_ok(a) && mv_unit_pos(a, a->target, &prey))
-    c->char_yaw = c->yaw = m_atan2f(prey.x - me.x, prey.z - me.z); // Rush turns the character to its prey
-  b32 drag = rmb || lmb;
   os_lock_mouse(rmb);
-  b32 press = in->buttons[MOUSE_LEFT].pressed_this_frame || in->buttons[MOUSE_RIGHT].pressed_this_frame; // a press frame turns nothing: its delta came before the button
-  if (drag && c->locked == rmb && !press) {
+  if (rmb && c->locked && !in->buttons[MOUSE_RIGHT].pressed_this_frame) {
     f32 dx = in->mouse_delta.x * MV_DRESS_SENSITIVITY * a->look_speed, dy = in->mouse_delta.y * MV_DRESS_SENSITIVITY * a->look_speed;
     c->yaw -= dx;
-    c->pitch = m_clampf(c->pitch + dy, -1.4f, 1.48f);
-    if (rmb)
-      c->char_yaw = c->yaw;
+    c->pitch = m_clampf(c->pitch + dy, -0.30f, 1.38f);
   }
   c->locked = rmb;
-  if (touch && (tf.camera_pan_px.x != 0.0f || tf.camera_pan_px.y != 0.0f)) { // one free finger turns the camera as a mouse drag does
+  if (play && touch && (tf.camera_pan_px.x != 0.0f || tf.camera_pan_px.y != 0.0f)) {
     c->yaw -= tf.camera_pan_px.x * MV_DRESS_SENSITIVITY * a->look_speed;
-    c->pitch = m_clampf(c->pitch + tf.camera_pan_px.y * MV_DRESS_SENSITIVITY * a->look_speed, -1.4f, 1.48f);
+    c->pitch = m_clampf(c->pitch + tf.camera_pan_px.y * MV_DRESS_SENSITIVITY * a->look_speed, -0.30f, 1.38f);
   }
-  if (touch && tf.camera_pinch_px != 0.0f) { // two pinch: one zoom step per MV_TOUCH_PINCH_STEP of spread, spreading closes in
-    f32 d = c->dist > 0.05f ? c->dist : 0.5f;
-    d *= m_powf(MV_ZOOM_STEP, -tf.camera_pinch_px / MV_TOUCH_PINCH_STEP);
-    c->dist = m_clampf(d, 0.0f, MV_ZOOM_MAX);
-    c->dist = c->dist < 0.7f && tf.camera_pinch_px > 0.0f ? 0.0f : c->dist;
-  }
-  if (in->scroll_delta.y != 0.0f && !mv_pointer_on_window()) { // a wheel notch is one zoom step
-    f32 d = c->dist > 0.05f ? c->dist : 0.5f;
-    for (u32 k = 0, n = (u32)m_maxf(1.0f, m_roundf(m_absf(in->scroll_delta.y))); k < n && k < 20u; k++)
-      d = in->scroll_delta.y > 0.0f ? d / MV_ZOOM_STEP : d * MV_ZOOM_STEP;
-    c->dist = m_clampf(d, 0.0f, MV_ZOOM_MAX);
-    c->dist = c->dist < 0.7f && in->scroll_delta.y > 0.0f ? 0.0f : c->dist;
-  }
+  f32 zoom = (touch ? tf.camera_pinch_px / MV_TOUCH_PINCH_STEP : 0.0f) + (!over_window ? in->scroll_delta.y : 0.0f);
+  if (play && zoom != 0.0f)
+    c->dist = m_clampf(c->dist * m_powf(MV_ZOOM_STEP, -m_clampf(zoom, -20.0f, 20.0f)), MV_ZOOM_MIN, MV_ZOOM_MAX);
   if (in->scroll_delta.y != 0.0f && mv_pointer_on_chat()) // a wheel notch over the chat scrolls it by three lines, up is older
     a->chat_scroll = (u32)m_maxf(0.0f, (f32)a->chat_scroll + 3.0f * m_roundf(in->scroll_delta.y));
   mv_chat_typing(a, in);
@@ -717,53 +737,103 @@ hz_internal void mv_controls(MvApp *a, InputSystem *in, f32 dt, f32 now, const C
   b32 dead = own_u && (own_u->flags & MV_UNIT_DEAD) && own_b;
   if (dead)
     c->char_yaw = own_b->yaw; // a corpse neither turns nor walks; the camera still orbits it, and F releases the spirit
-  b32 kb = !a->typing;
-  b32 moves = kb && !dead;
-  a->clicked = in->buttons[MOUSE_LEFT].released_this_frame && c->lmb_travel < 6.0f;
-  b32 w_key = (moves && in->buttons[KEY_W].is_pressed) || (!dead && rmb && lmb), s_key = moves && in->buttons[KEY_S].is_pressed;
-  f32 turn = 0.0f, strafe = moves ? (f32)in->buttons[KEY_E].is_pressed - (f32)in->buttons[KEY_Q].is_pressed : 0.0f;
-  f32 ad = moves ? (f32)in->buttons[KEY_A].is_pressed - (f32)in->buttons[KEY_D].is_pressed : 0.0f;
-  if (rmb)
-    strafe -= ad;
-  else
-    turn = ad * MV_TURN_RATE * dt;
+  b32 kb = !a->typing && !a->menu;
+  b32 moves = kb && own_b && !dead;
+  u32 quick = moves ? a->cmd.quickslot : 0;
+  for (u32 k = 0; moves && k < 9; k++)
+    if (in->buttons[KEY_F1 + k].pressed_this_frame)
+      quick = k + 1u;
+  b32 attack = moves && (quick == 1u || tf.buttons[MV_TOUCH_ATTACK].pressed);
+  u32 slot = quick >= 2u && quick <= 4u ? quick - 1u : a->cmd.ability;
+  b32 chain = moves && (in->buttons[KEY_C].pressed_this_frame || a->cmd.action_slot);
+  f32 turn = moves ? ((f32)in->buttons[KEY_A].is_pressed - (f32)in->buttons[KEY_D].is_pressed) * MV_TURN_RATE * dt : 0.0f;
   c->char_yaw += turn;
-  c->yaw += turn;
-  v2 move = {strafe > 0.0f ? 1.0f : strafe < 0.0f ? -1.0f : 0.0f, (f32)w_key - (f32)s_key};
+  if (!rmb)
+    c->yaw += turn;
+  v2 move = {0.0f, moves ? (f32)in->buttons[KEY_W].is_pressed - (f32)in->buttons[KEY_S].is_pressed : 0.0f};
   b32 stick = moves && touch && (tf.move.x != 0.0f || tf.move.y != 0.0f);
   if (stick) { // the stick steers as the right mouse button does: the avatar faces the camera, the stick walks and strafes
     c->char_yaw = c->yaw;
     move = (v2){m_clampf(move.x + tf.move.x, -1.0f, 1.0f), m_clampf(move.y + tf.move.y, -1.0f, 1.0f)};
   }
-  if (!drag && !stick && (move.x != 0.0f || move.y != 0.0f))
-    c->yaw = m_damp_angle(c->yaw, c->char_yaw, 6.0f, dt);
-  b32 attack = moves && (in->buttons[KEY_X].pressed_this_frame || tf.buttons[MV_TOUCH_ATTACK].pressed);
-  b32 acts = attack || (moves && (in->buttons[KEY_1].pressed_this_frame || in->buttons[KEY_2].pressed_this_frame || in->buttons[KEY_3].pressed_this_frame));
+  b32 manual = move.x != 0.0f || move.y != 0.0f || turn != 0.0f;
+  b32 approach = attack && !manual && !nav->chase && tu && tu->state < MV_MOB_EVADE && own_u && !(own_u->flags & MV_UNIT_AUTOATTACK);
+  b32 stop_held = attack && nav->chase && own_u && !(own_u->flags & MV_UNIT_AUTOATTACK);
+  if (!moves || manual || attack || slot || chain) {
+    nav->ground = false;
+    nav->chase = 0;
+  }
+  if (stop_held)
+    attack = false;
+  if (approach && mv_unit_pos(a, a->target, &nav->goal) && mv_flat_dist(me, nav->goal) > MV_APPROACH_STOP) {
+    nav->chase = a->target;
+    nav->progress_pos = me;
+    nav->stalled_s = 0.0f;
+    attack = false;
+  }
+  if (nav->chase && (nav->chase != a->target || !tu || tu->state >= MV_MOB_EVADE || !mv_unit_pos(a, nav->chase, &nav->goal)))
+    nav->chase = 0;
+  b32 held = false;
+  if (nav->ground || nav->chase) {
+    f32 distance = mv_flat_dist(me, nav->goal);
+    f32 stop = nav->chase ? MV_APPROACH_STOP : 0.38f;
+    if (distance > 0.02f)
+      c->char_yaw = m_atan2f(nav->goal.x - me.x, nav->goal.z - me.z);
+    b32 passed_goal = nav->ground && mv_seg_dist(nav->goal.x, nav->goal.z, nav->progress_pos.x, nav->progress_pos.z, me.x, me.z) <= stop;
+    if (distance <= stop || passed_goal) {
+      nav->ground = false;
+      held = nav->chase != 0;
+      nav->stalled_s = 0.0f;
+    } else {
+      if (mv_flat_dist(me, nav->progress_pos) > 0.20f) {
+        nav->progress_pos = me;
+        nav->stalled_s = 0.0f;
+      } else {
+        nav->stalled_s += dt;
+      }
+      if (nav->stalled_s < 1.0f)
+        move.y = 1.0f;
+      else {
+        nav->ground = false;
+        nav->chase = 0;
+      }
+    }
+  }
   v3 foe;
   b32 fighting = own_u && (own_u->flags & MV_UNIT_AUTOATTACK) && move.x == 0.0f && move.y == 0.0f && turn == 0.0f;
-  if (!dead && (acts || fighting || a->cmd.ability) && mv_target_ok(a) && ecs_component_get(a->world, a->target, MvMobUnit) && mv_unit_pos(a, a->target, &foe))
-    c->char_yaw = m_atan2f(foe.x - me.x, foe.z - me.z); // an attack or a cast turns the character to its target
+  if (moves && (attack || fighting || slot || chain) && tu && tu->state < MV_MOB_DEAD && mv_unit_pos(a, a->target, &foe))
+    c->char_yaw = m_atan2f(foe.x - me.x, foe.z - me.z);
   MvInput *mi = a->own_entity && ecs_entity_is_alive(a->world, a->own_entity) ? ecs_component_get_mut(a->world, a->own_entity, MvInput) : NULL; // the owned avatar, cached by mv_own
   if (mi) {
     mi->move = move;
     mi->yaw = c->char_yaw;
-    b32 walk = in->buttons[KEY_LEFT_CONTROL].is_pressed || (stick && tf.stick_travel < MV_TOUCH_WALK_TRAVEL);
-    mi->buttons = (walk ? MV_BTN_WALK : 0u) | ((a->gossip || a->vendor_open) ? MV_BTN_TALK : 0u);
+    b32 walk = nav->walking || (stick && tf.stick_travel < MV_TOUCH_WALK_TRAVEL);
+    mi->buttons = (walk ? MV_BTN_WALK : 0u) | (held ? MV_BTN_ATTACK_HELD : 0u) | ((a->gossip || a->vendor_open) ? MV_BTN_TALK : 0u);
     b32 touch_jump = touch && tf.jump_held && !a->touch_jump_held;
-    if (moves && (in->buttons[KEY_SPACE].pressed_this_frame || touch_jump))
+    if (moves && (in->buttons[KEY_SPACE].pressed_this_frame || touch_jump || chord_jump))
       net_input_event_set(&mi->jump);
     mi->target = mv_target_ok(a) ? a->target : 0;
-    u32 slot = a->cmd.ability;
-    slot = moves && in->buttons[KEY_1].pressed_this_frame ? 1u : moves && in->buttons[KEY_2].pressed_this_frame ? 2u : moves && in->buttons[KEY_3].pressed_this_frame ? 3u : slot;
-    if (slot) {
+    if (moves && slot) {
       mi->ability_slot = slot;
       net_input_event_set(&mi->ability);
     }
     if (attack)
       net_input_event_set(&mi->attack);
-    b32 f_press = kb && (in->buttons[KEY_F].pressed_this_frame || tf.buttons[MV_TOUCH_INTERACT].pressed);
-    if (f_press && (dead || !mv_interact_press(a, a->own_last, a->cam.char_yaw)))
+    if (chain)
+      net_input_event_set(&mi->action_slot);
+    if (moves && quick == 9u)
+      net_input_event_set(&mi->practice);
+    if (moves && a->cmd.allocate && a->cmd.allocate <= 4u) {
+      mi->stat_index = a->cmd.allocate - 1u;
+      net_input_event_set(&mi->allocate);
+    }
+    if (moves && a->cmd.job_change)
+      net_input_event_set(&mi->job_change);
+    b32 f_press = kb && (quick == 5u || in->buttons[KEY_F].pressed_this_frame || tf.buttons[MV_TOUCH_INTERACT].pressed);
+    if ((loot_click && moves) || (f_press && (dead || !mv_interact_press(a, a->own_last, a->cam.char_yaw))))
       net_input_event_set(&mi->interact); // dead: the release; not an NPC: the server loots
+    if (quick >= 6u && quick <= 8u)
+      a->cmd.emote = (quick == 6u ? MV_EMOTE_SIT : quick == 7u ? MV_EMOTE_WAVE : MV_EMOTE_CHEER) + 1u;
     if (a->cmd.trade_op) {
       mi->trade_op = a->cmd.trade_op;
       mi->trade_arg = a->cmd.trade_arg;
@@ -887,6 +957,9 @@ hz_internal void mv_camera_update(MvApp *a, const AppMemory *memory, v3 feet, b3
 
 // the mobs without a skinned body from their splines at the interpolation tick, as their level-of-detail mesh; a corpse lies down
 hz_internal void mv_draw_wolves(MvApp *a) {
+  if (a->click_move.ground)
+    gizmos_draw_circle(a->gizmos, v3_add(a->click_move.goal, (v3){0,0.07f,0}),
+                       quat_rotate_x(-M_PI * 0.5f), 0.42f, 32, (ColorF32){0.30f,0.95f,0.80f,1}, 2.0f, true);
   MvPut put = {.d = a->crowd};
   for (u32 k = 0; k < put.d->wolf_n && k < MV_SPAWN_COUNT; k++) {
     const MvMobEntry *m = &put.d->wolves[k];
@@ -954,11 +1027,6 @@ hz_internal void mv_ui(MvApp *a, const InputSystem *in, const AppMemory *memory,
     } else {
       view.has_own = false;
     }
-  }
-  if (!a->ui_ready) {
-    Allocator ui_al = make_arena_allocator(a->arena);
-    a->ui_tex = mv_ui_art_bake(&ui_al);
-    a->ui_ready = true;
   }
   mv_hud(a, &ta, &view, ecs_query_get_singleton(Camera, a->camera_query), (f32)memory->canvas_width, (f32)memory->canvas_height,
          (f32)memory->total_time, memory);

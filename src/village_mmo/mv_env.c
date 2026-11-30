@@ -2,7 +2,7 @@
 
 #include "shaders/mv_grass_stage.h"
 
-#define MV_DAY_START_HOUR 16.4f // the world clock's hour at tick 0: the targets are a low warm afternoon sun
+#define MV_DAY_START_HOUR 14.0f
 #define MV_SUN_REF_HOUR 16.5f
 // the targets' sun, toward it on the ground plane: from camera-right and a little behind the plaza view (replay 1 looks down -X)
 #define MV_SUN_TOWARD_XZ ((v2){0.35f, -0.94f})
@@ -23,14 +23,15 @@ hz_internal GodRaysParams mv_env_god_rays(void) {
 #define MV_MAX_BONES (2u * MV_BODY_MAX * MV_BODY_JOINTS) // every body's palette, twice over for the palette allocator's bins and the frame a leaving body still holds its palette
 
 hz_internal RendererInitDesc mv_env_renderer_desc(const GodRaysParams *god_rays) {
-  return (RendererInitDesc){.sample_count = 4, .max_batch_instances = 524288, .max_lights = 64, .max_instance_batches = 192, .max_bones = MV_MAX_BONES, .max_model_instances = MV_MAX_MODEL_INSTANCES,
+  b32 software = gpu_adapter_info().type == GPU_ADAPTER_SOFTWARE;
+  return (RendererInitDesc){.sample_count = software ? 1u : 4u, .max_batch_instances = 524288, .max_lights = 64, .max_instance_batches = 192, .max_bones = MV_MAX_BONES, .max_model_instances = MV_MAX_MODEL_INSTANCES,
                             .shadows_enabled = true,
-                            .shadow = {.cascade_count = 4, .cascade_size = 2048, .max_distance = MV_SHADOW_DISTANCE, .filter_quality = SHADOW_FILTER_HIGH, .depth_format = SHADOW_DEPTH_D32},
+                            .shadow = {.cascade_count = software ? 2u : 4u, .cascade_size = software ? 512u : 2048u, .max_distance = software ? 42.0f : MV_SHADOW_DISTANCE, .filter_quality = software ? SHADOW_FILTER_LOW : SHADOW_FILTER_HIGH, .depth_format = SHADOW_DEPTH_D32},
                             .bloom_enabled = true,
                             .scene_color_copy_enabled = true, // the pond's screen-space reflection (half resolution)
-                            .god_rays_enabled = true,
+                            .god_rays_enabled = !software,
                             .god_rays = god_rays,
-                            .gtao_enabled = true,
+                            .gtao_enabled = !software,
                             .gtao = {.radius = 1.2f, .thickness = 0.5f, .resolution = GTAO_RESOLUTION_FULL, .quality = GTAO_QUALITY_HIGH}};
 }
 
@@ -71,7 +72,7 @@ hz_internal void mv_env_frame(EcsWorld *w, EcsEntity settings, f32 indoor) {
   EcsPostProcessing pp = *ecs_component_get(w, settings, EcsPostProcessing);
   pp.tonemap_mode = TONEMAP_AGX;
   pp.saturation = 1.0f - 0.45f * night;
-  pp.display_saturation = 0.1f * (1.0f - night); // the grade: AgX desaturates, the display stage gives it back
+  pp.display_saturation = 0.21f * (1.0f - night);
   pp.bloom_intensity = 0.09f * 6.0f;
   pp.bloom_threshold = m_powf(1.1f, 1.0f / 2.2f);
   pp.bloom_scatter = 0.79f;
@@ -86,7 +87,7 @@ hz_internal void mv_env_frame(EcsWorld *w, EcsEntity settings, f32 indoor) {
   pp.display_highlight_start = 0.173f;
   pp.vignette_mode = VIGNETTE_POST_TONEMAP;
   pp.vignette_color = (ColorF32){0.0f, 0.0f, 0.0f, 1.0f};
-  pp.vignette_intensity = 0.28f;
+  pp.vignette_intensity = 0.15f;
   pp.vignette_rounded = false;
   pp.vignette_inner = m_sqrtf(0.15f / 2.2f);
   pp.vignette_outer = m_sqrtf(0.85f / 2.2f);
@@ -150,8 +151,8 @@ hz_internal void mv_env_flower_geometry(Allocator *al, GrassMeshKindRawDesc *raw
 }
 
 // the blades' base and tip (sRGB): the blade stage colours them, and the terrain paints the earth under dense grass their field tone
-hz_global const v4 mv_grass_root_srgb = {0.2f, 0.24f, 0.11f, 1.0f};
-hz_global const v4 mv_grass_tip_srgb = {0.44f, 0.52f, 0.3f, 1.0f};
+hz_global const v4 mv_grass_root_srgb = {0.21f, 0.34f, 0.16f, 1.0f};
+hz_global const v4 mv_grass_tip_srgb = {0.56f, 0.68f, 0.31f, 1.0f};
 hz_global const v4 mv_terrain_rock_srgb = {0.36f, 0.33f, 0.28f, 1.0f};
 
 // main lane, once the density mask is built: the one grass kind, blades gathered into tufts where the mask lets them grow
@@ -162,12 +163,13 @@ hz_internal void mv_env_grass_create(MvApp *a, EcsWorld *w) {
   const EcsTerrain *terrain = ecs_component_get(w, a->terrain_entity, EcsTerrain);
   if (terrain)
     material_set_texture(ecs_resource_get_mut(w, RendererState), terrain->material, "ground_mask", ground);
-  EcsGrassDesc d = {.terrain = a->terrain_entity, .field = {.rings = {{.tile_size = 8.0f, .outer_radius = 72.0f}}, .ring_count = 1, .mesh_kind_capacity = 2}};
+  b32 software = gpu_adapter_info().type == GPU_ADAPTER_SOFTWARE;
+  EcsGrassDesc d = {.terrain = a->terrain_entity, .field = {.rings = {{.tile_size = 8.0f, .outer_radius = software ? 24.0f : 72.0f}}, .ring_count = 1, .mesh_kind_capacity = 2}};
   tctx_temp_allocator_scope(ta, NULL) {
     EcsGrassKind k = {.material = asset_load(MaterialBlobAsset, assets, .path = "village_mmo/materials/mv_grass_mat.hzt"),
                       .raw = {.pos_min = {-1.0f, 0.0f, 0.0f}, .pos_extent = {2.0f, 1.0f, 1.0f}, .wind_response = 1.0f,
-                              .instances_per_tile_max = 22000, .instances_per_tile_min = 1400, .scale_min = 0.7f, .scale_max = 1.1f,
-                              .min_view_distance = 0.0f, .max_view_distance = 70.0f, .density_falloff_exp = 1.0f,
+                              .instances_per_tile_max = software ? 880u : 22000u, .instances_per_tile_min = software ? 56u : 1400u, .scale_min = 0.7f, .scale_max = 1.1f,
+                              .min_view_distance = 0.0f, .max_view_distance = software ? 24.0f : 70.0f, .density_falloff_exp = 1.0f,
                               .density_tex = ground, .density_channel = 0,
                               .density_region = {{-MV_PLAY_HALF, 0.0f, -MV_PLAY_HALF}, {MV_PLAY_HALF, 0.0f, MV_PLAY_HALF}},
                               .clump_scale = 0.55f, .clump_facing = 0.3f, .clump_pull = 0.55f, .clump_scale_var = 0.35f, .cull_margin = 0.5f,
@@ -176,7 +178,7 @@ hz_internal void mv_env_grass_create(MvApp *a, EcsWorld *w) {
     d.kinds[d.kind_count++] = k;
     EcsGrassKind f = {.material = asset_load(MaterialBlobAsset, assets, .path = "village_mmo/materials/mv_flower_mat.hzt"), // the wildflowers where the mask's blue gathers them
                       .raw = {.pos_min = {-1.0f, -1.0f, 0.0f}, .pos_extent = {2.0f, 2.0f, 1.0f}, .wind_response = 1.0f,
-                              .instances_per_tile_max = 700, .instances_per_tile_min = 120, .scale_min = 0.85f, .scale_max = 1.2f,
+                              .instances_per_tile_max = software ? 60u : 700u, .instances_per_tile_min = software ? 12u : 120u, .scale_min = 0.85f, .scale_max = 1.2f,
                               .min_view_distance = 0.0f, .max_view_distance = 40.0f, .density_falloff_exp = 1.0f,
                               .density_tex = ground, .density_channel = 2,
                               .density_region = k.raw.density_region, .cull_margin = 0.3f}};

@@ -1162,6 +1162,34 @@ hz_internal EcsEntity mv_light(EcsWorld *w, v3 p, ColorF32 c, f32 cd, f32 radius
 
 hz_internal void mv_view_scene(EcsWorld *w, MeshBuilder *mb, Allocator *alloc); // mv_view.c
 
+hz_internal void mv_wind_islets(MvBuild *b) {
+  static const v4 islands[] = {{-29,11,18,8.4f},{28,18,47,13.0f},{-52,28,79,11.0f},{12,32,119,15.0f}};
+  MeshBuilderStyle cliff = mv_st(MV_SLOT_ROCK), sod = mv_st(MV_SLOT_LILY), shingle = mv_st(MV_TEX_SHINGLE);
+  for (u32 i = 0; i < sizeof(islands)/sizeof(islands[0]); i++) {
+    v4 p = islands[i];
+    f32 r = p.w;
+    v3 top = {p.x, p.y, p.z};
+    mesh_builder_cylinder_between(&b->mb, &cliff, (v3){p.x - 0.2f*r,p.y - r,p.z}, top, 0.12f*r, r, 7);
+    mesh_builder_cylinder_between(&b->mb, &sod, top, (v3){p.x,p.y + 0.18f*r,p.z}, r, 0.8f*r, 7);
+    for (u32 j = 0; j < 3; j++) {
+      f32 a = (f32)j * 2.21f + (f32)i, x = p.x + r*0.55f*m_cosf(a), z = p.z + r*0.55f*m_sinf(a);
+      mesh_builder_cone_between(&b->mb, &cliff, (v3){x,p.y-0.1f*r,z}, (v3){x-0.9f,p.y-(0.54f+0.1f*(f32)j)*r,z}, r*0.31f, 5);
+      mesh_builder_cone_between(&b->mb, &sod, (v3){x,p.y+0.17f*r,z}, (v3){x,p.y+0.52f*r,z}, r*0.14f, 6);
+    }
+    if (i != 0 && i != 1) continue;
+    f32 floor = p.y+0.17f*r, hub = floor+0.67f*r, face = p.z-0.21f*r;
+    MeshBuilderStyle tower = mv_st(MV_TEX_PLASTER);
+    mesh_builder_cylinder_between(&b->mb,&tower,(v3){p.x,floor,p.z},(v3){p.x,hub+0.08f*r,p.z},0.23f*r,0.16f*r,8);
+    mesh_builder_cone_between(&b->mb,&shingle,(v3){p.x,hub+0.08f*r,p.z},(v3){p.x,hub+0.36f*r,p.z},0.23f*r,8);
+    for (u32 j = 0; j < 4; j++) {
+      f32 a = 0.44f + (f32)j*M_PI*0.5f, dx = -m_sinf(a), dy = m_cosf(a);
+      MvFrame f = {.origin = {p.x,hub,face}};
+      mv_wbox(b,&f,MV_TEX_TIMBER,0.23f*r*dx,0.23f*r*dy,0,(v3){0.04f*r,0.46f*r,0.04f*r},a);
+      mv_wbox(b,&f,MV_SLOT_CREAM,0.34f*r*dx+0.04f*r*dy,0.34f*r*dy-0.04f*r*dx,-0.08f,(v3){0.09f*r,0.24f*r,0.04f*r},a);
+    }
+  }
+}
+
 hz_internal void mv_build_visual(EcsWorld *w, MvScene *sc, MvArt *art, RendererState *r, ArenaAllocator *arena, const MvTerrain *t) {
   ColorF32 warm = {1.0f, 0.86f, 0.60f, 1.0f};
   for (u32 f = 0; f < 2; f++) { // the hall's lights, and the same over the upper floor
@@ -1186,6 +1214,7 @@ hz_internal void mv_build_visual(EcsWorld *w, MvScene *sc, MvArt *art, RendererS
   b->collide = false;
   mesh_builder_begin(&b->mb, tmp, &(MeshBuilderDesc){.slot_count = MV_SLOT_COUNT, .vtx_reserve = 8192, .idx_reserve = 32768});
   mv_build_scene(b);
+  mv_wind_islets(b);
   MeshBuilderResult res = mesh_builder_finish(&b->mb, &(MeshBuilderFinishDesc){.renderer = r, .world = NULL, .alloc = &b->alloc, .uv_per_metre = 0.3f});
   mv_view_scene(w, &b->mb, &b->alloc);
   mv_scene_materials(sc, art, r);

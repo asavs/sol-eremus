@@ -32,7 +32,25 @@ typedef struct MvHit {
   v3 src_pos;
 } MvHit;
 
+typedef struct MvFfCredit {
+  EcsEntity actor;
+  u32 damage;
+} MvFfCredit;
+
+typedef struct MvFfPractice {
+  EcsEntity actor;
+  MvUnit unit;
+  MvPurse purse;
+} MvFfPractice;
+
+typedef struct MvFfField {
+  EcsEntity mobs[MV_SPAWN_COUNT];
+  MvFfCredit credit[MV_SPAWN_COUNT][MV_PLAYERS_MAX];
+  MvFfPractice practice[MV_PLAYERS_MAX];
+} MvFfField;
+
 typedef struct MvFight {
+  MvFfField *field;
   MvHit *hits;
   u32 count, cap, seq, tick;
   b32 sorted;
@@ -42,7 +60,9 @@ ECS_COMPONENT_TYPEDEF(MvFight);
 // the server's mob state: home, timers and what it does about damage over time
 typedef struct MvMobBrain {
   MvMobPath truth; // where the wolf really is going; the replicated path is a copy of it
-  v3 home;
+  v3 home, last_hit;
+  u32 damage_total, return_tick;
+  b32 practice_pull;
   u32 wander_m;     // wander radius, metres
   u32 seed;
   u32 next_think;
@@ -196,18 +216,33 @@ hz_internal i32 mv_mob_hp(u32 family, u32 level) {
   return (i32)(m_lerpf((f32)f->hp_min, (f32)f->hp_max, k) + 0.5f);
 }
 
-// both worlds: the same wolves, in stable-id order, so the client's copy is the baseline the server's ghosts diff against
+#include "mv_ff_spawns.c"
 hz_internal void mv_mobs_spawn(EcsWorld *w, const MvTerrain *t, b32 server, EcsEntity *out) {
+  b32 flyff = ecs_resource_get(w, MvSide)->flyff;
+  MvFfField *field = server && flyff ? ecs_resource_get(w, MvFight)->field : NULL;
   for (u32 k = 0; k < MV_SPAWN_COUNT; k++) {
     const MvSpawnRow *row = &mv_spawns[k];
     u32 h = mv_hash((u64)k * 0x9e3779b97f4a7c15ull + 77u);
     u32 level = row->level_min + (row->level_max > row->level_min ? h % (u32)(row->level_max - row->level_min + 1) : 0u);
     i32 hp = mv_mob_hp(row->family, level);
-    v3 pos = mv_grid3((v3){row->x, mv_terrain_y(t, row->x, row->z), row->z}, MV_GRID);
+    v2 xz = {row->x, row->z};
+    u32 family = row->family, monster_id = 0u;
+    b32 aggressive = false;
+    if (flyff) {
+      mv_ff_spawn(k, &xz, &monster_id, &family, &aggressive);
+      const FFMonster *m = ff_monster(monster_id);
+      assert(m && family < MV_FAMILIES);
+      hp = m->base_hp;
+      level = (u32)m->level;
+      aggressive = aggressive && level >= 7u;
+    }
+    v3 pos = mv_grid3((v3){xz.x, mv_terrain_y(t, xz.x, xz.y), xz.y}, MV_GRID);
     f32 yaw = mv_grid(((f32)((h >> 8) & 0xffffu) / 65535.0f - 0.5f) * 2.0f * M_PI, MV_ANGLE_GRID);
+    if (flyff && k == 0u)
+      yaw = M_PI;
     EcsEntity e = ecs_entity_create(w);
     ecs_component_set(w, e, MvMobPath, {.from = pos, .to = {pos.x, pos.z}, .start_tick = 0, .speed_cms = 0, .yaw = yaw, .home_ref = k + 1u});
-    ecs_component_set(w, e, MvMobUnit, {.family = row->family, .level = level, .hp = hp, .hp_max = hp, .state = MV_MOB_IDLE});
+    ecs_component_set(w, e, MvMobUnit, {.family = family, .level = level, .hp = hp, .hp_max = hp, .state = MV_MOB_IDLE, .monster_id = monster_id, .aggressive = aggressive});
     ecs_component_set(w, e, MvFeed, {0});
     ecs_component_set(w, e, EcsStableId, {MV_MOB_STABLE_BASE + k});
     ecs_component_set(w, e, NetGhost, {.type = NET_GHOST_ID(MvMobGhost)});
@@ -215,17 +250,24 @@ hz_internal void mv_mobs_spawn(EcsWorld *w, const MvTerrain *t, b32 server, EcsE
       ecs_component_set(w, e, MvMobBrain,
                         {.truth = (MvMobPath){.from = pos, .to = {pos.x, pos.z}, .yaw = yaw, .home_ref = k + 1u}, .home = pos, .wander_m = (u32)((f32)row->wander_yd * MV_YD), .seed = h, .respawn_ticks = (u32)row->respawn_s * MV_TICK_HZ, .next_think = 1u + (h % MV_THINK_TICKS),
                          .next_wander = 120u + h % 600u});
+    if (field)
+      field->mobs[k] = e;
     out[k] = e;
   }
+}
+
+ecs_system(mv_players_clear, EcsResInOut(MvPlayers)) {
+  ecs_sys_get_resource_mut(MvPlayers)->count = 0;
 }
 
 // server, once a tick: who the wolves can see
 ecs_system(mv_players_gather, EcsIn(MvBody), EcsIn(MvUnit), EcsIn(NetGhost), EcsIn(MvInput), EcsResInOut(MvPlayers)) {
   MvPlayers *p = ecs_sys_get_resource_mut(MvPlayers);
-  p->count = 0;
   assert_msg(p->count + (u32)it->count <= MV_PLAYERS_MAX, "mv_players_gather: more avatars than connections");
   for (i32 i = 0; i < it->count; i++) {
     const NetGhost *g = ecs_sys_get_component(NetGhost, i);
+    if (!g->owner || g->owner > MV_PLAYERS_MAX)
+      continue;
     p->e[p->count] = it->entities[i];
     p->ghost[p->count] = g->id;
     p->conn[p->count] = g->owner - 1u;
@@ -261,6 +303,11 @@ hz_internal void mv_mob_reset(const MvTerrain *t, MvMobPath *p, MvMobUnit *u, Mv
   u->tapped_by = 0;
   u->die_tick = 0;
   b->dot_left = 0;
+  b->damage_total = 0;
+  b->swing_set = 0;
+  u->loot_copper = 0;
+  mem_zero(u->loot_count, sizeof(u->loot_count));
+  mem_zero(u->loot_item, sizeof(u->loot_item));
   b->wandering = 0;
   b->social_at = 0;
   b->next_think = tick + 1u;
@@ -290,7 +337,7 @@ ecs_system(mv_mob_callers, EcsIn(MvMobUnit), EcsIn(MvMobBrain), EcsResInOut(MvCa
   cl->count = 0;
   for (i32 i = 0; i < it->count && cl->count < MV_CALLERS_MAX; i++) {
     const MvMobUnit *cu = ecs_sys_get_component(MvMobUnit, i);
-    if (cu->state == MV_MOB_COMBAT && cu->target && mv_families[cu->family].detect_yd > 0.0f)
+    if (!cu->monster_id && cu->state == MV_MOB_COMBAT && cu->target && mv_families[cu->family].detect_yd > 0.0f)
       cl->c[cl->count++] = (MvCaller){.family = cu->family, .pos = mv_path_pos(t, &ecs_sys_get_component(MvMobBrain, i)->truth, tick), .target = cu->target};
   }
 }
@@ -322,8 +369,12 @@ ecs_system(mv_mob_ai, EcsInOut(MvMobPath), EcsInOut(MvMobUnit), EcsInOut(MvMobBr
     b->next_think = tick + MV_THINK_TICKS;
     v3 pos = mv_path_pos(t, p, tick);
     f32 home_d = mv_flat_dist(pos, b->home);
+    const FFMonster *ff = u->monster_id ? ff_monster(u->monster_id) : NULL;
+    f32 speed = ff ? ff->move_factor * 30.0f : fam->run_yd_s * MV_YD;
     if (u->state == MV_MOB_EVADE) {
-      if (net_tick_since(tick, mv_path_end(p)) >= 0) {
+      if (ff && (home_d <= 7.0f || net_tick_since(tick, b->return_tick) >= 0)) {
+        mv_mob_reset(t, p, u, b, tick);
+      } else if (net_tick_since(tick, mv_path_end(p)) >= 0) {
         u->state = MV_MOB_IDLE;
         u->hp = u->hp_max;
         b->next_wander = tick + 120u + mv_hash(b->seed + tick) % 600u;
@@ -332,12 +383,16 @@ ecs_system(mv_mob_ai, EcsInOut(MvMobPath), EcsInOut(MvMobUnit), EcsInOut(MvMobBr
     }
     if (u->state == MV_MOB_COMBAT) {
       i32 pi = mv_player_index(pl, u->target);
-      if (pi < 0 || !pl->alive[pi] || home_d > MV_LEASH_M) {
+      f32 anchor = mv_flat_dist(pos, b->last_hit);
+      if (pi < 0 || !pl->alive[pi] || (ff ? ff_should_return(home_d * home_d, anchor * anchor, false) : home_d > MV_LEASH_M)) {
         u->state = MV_MOB_EVADE;
         u->target = 0;
         u->tapped_by = 0;
         b->dot_left = 0;
-        mv_path_go(t, p, pos, b->home, fam->run_yd_s * MV_YD * 1.5f, tick);
+        b->return_tick = tick + MV_TICKS(20);
+        b->swing_set = 0;
+        b->damage_total = 0;
+        mv_path_go(t, p, pos, b->home, speed * (ff ? 2.66f : 1.5f), tick);
         continue;
       }
       if (net_tick_since(tick, b->stun_until) < 0) {
@@ -352,7 +407,7 @@ ecs_system(mv_mob_ai, EcsInOut(MvMobPath), EcsInOut(MvMobUnit), EcsInOut(MvMobBr
         v3 to = {tp.x + m_sinf(ang) * MV_MOB_STAND_M, 0.0f, tp.z + m_cosf(ang) * MV_MOB_STAND_M};
         if (p->speed_cms == 0u || mv_flat_dist((v3){p->to.x, 0.0f, p->to.y}, to) > 1.0f) {
           b32 slowed = net_tick_since(tick, b->slow_until) < 0;
-          mv_path_go(t, p, pos, to, fam->run_yd_s * MV_YD * (slowed ? 0.6f : 1.0f), tick);
+          mv_path_go(t, p, pos, to, speed * (ff ? 2.0f : 1.0f) * (slowed ? 0.6f : 1.0f), tick);
         }
       } else if (p->speed_cms != 0u) {
         mv_path_go(t, p, pos, pos, 0.0f, tick);
@@ -361,13 +416,13 @@ ecs_system(mv_mob_ai, EcsInOut(MvMobPath), EcsInOut(MvMobUnit), EcsInOut(MvMobBr
         f32 yaw = m_atan2f(tp.x - pos.x, tp.z - pos.z);
         p->yaw = mv_grid(yaw, MV_ANGLE_GRID);
       }
-      if (batch && d <= MV_MOB_REACH_M + 0.6f && net_tick_since(tick, b->swing_next) >= 0) {
+      if ((ff || batch) && d <= MV_MOB_REACH_M + 0.6f && net_tick_since(tick, b->swing_next) >= 0) {
         b->swing_set = 1u;
-        u->strike_tick = strike_at;
+        u->strike_tick = ff ? tick : strike_at;
         b->swing_req_seq = b->swing_seq++;
         b->swing_dst = u->target;
         b->swing_dst_gid = pl->ghost[pi];
-        b->swing_next = tick + MV_TICKS(fam->swing_s);
+        b->swing_next = tick + (ff ? (u32)m_imax(1, ff->reattack_ms - 1000 + (i32)(mv_hash(b->seed ^ b->swing_seq) % 2000u)) * MV_TICK_HZ / 1000u : MV_TICKS(fam->swing_s));
       }
       continue;
     }
@@ -387,7 +442,7 @@ ecs_system(mv_mob_ai, EcsInOut(MvMobPath), EcsInOut(MvMobUnit), EcsInOut(MvMobBr
         b->swing_next = tick + 30u;
         continue;
       }
-    } else if (!b->social_at) {
+    } else if (!ff && !b->social_at) {
       for (u32 k = 0; k < cl->count; k++)
         if (cl->c[k].family == u->family && mv_flat_dist(pos, cl->c[k].pos) <= MV_SOCIAL_YD * MV_YD) {
           b->social_at = tick + MV_TICKS(MV_SOCIAL_DELAY_S);
@@ -396,10 +451,10 @@ ecs_system(mv_mob_ai, EcsInOut(MvMobPath), EcsInOut(MvMobUnit), EcsInOut(MvMobBr
         }
     }
     i32 prey = -1;
-    for (u32 k = 0; k < pl->count && fam->detect_yd > 0.0f; k++) {
+    for (u32 k = 0; k < pl->count && (ff ? u->aggressive : fam->detect_yd > 0.0f); k++) {
       f32 d = mv_flat_dist(pos, pl->pos[k]);
       f32 radius = m_maxf(fam->detect_yd - ((f32)pl->level[k] - (f32)u->level), 5.0f) * MV_YD;
-      if (pl->alive[k] && d < radius) {
+      if (pl->alive[k] && (ff ? ff_can_aggro(u->aggressive, ff->attack_first_wu, v3_distancesq(pos, pl->pos[k])) : d < radius)) {
         prey = (i32)k;
         break;
       }
@@ -408,6 +463,7 @@ ecs_system(mv_mob_ai, EcsInOut(MvMobPath), EcsInOut(MvMobUnit), EcsInOut(MvMobBr
       u->state = MV_MOB_COMBAT;
       b->wandering = 0;
       u->target = pl->e[prey];
+      b->last_hit = pos;
       b->swing_next = tick + 30u;
       continue;
     }
@@ -419,6 +475,13 @@ ecs_system(mv_mob_ai, EcsInOut(MvMobPath), EcsInOut(MvMobUnit), EcsInOut(MvMobBr
       u32 seed = (mv_hash(((u64)b->seed << 32) ^ tick) & 0x7fffffffu) | 1u;
       p->from = (v3){b->home.x, b->home.y, b->home.z};
       p->to = (v2){b->home.x, b->home.z};
+      if (ff) {
+        f32 angle = (f32)(seed & 65535u) * (2.0f * M_PI / 65536.0f);
+        v3 dest = {b->home.x + 2.2f * m_sinf(angle), 0, b->home.z + 2.2f * m_cosf(angle)};
+        mv_path_go(t, p, pos, dest, speed * 0.5f, tick);
+        b->wandering = 1;
+        continue;
+      }
       p->plan = seed << 1;
       p->speed_cms = MV_WANDER_CMS;
       p->start_tick = tick + MV_PATH_LEAD;
@@ -435,7 +498,7 @@ ecs_system(mv_mob_swings, EcsInOut(MvMobBrain), EcsIn(MvMobUnit), EcsIn(NetGhost
   u32 tick = net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step);
   for (i32 i = 0; i < it->count; i++) {
     const MvMobBrain *rb = ecs_sys_get_component(MvMobBrain, i);
-    if (!rb->swing_set)
+    if (!rb->swing_set || ecs_sys_get_component(MvMobUnit, i)->monster_id)
       continue;
     MvMobBrain *b = ecs_sys_get_component_mut(MvMobBrain, i);
     b->swing_set = 0u;
@@ -446,4 +509,3 @@ ecs_system(mv_mob_swings, EcsInOut(MvMobBrain), EcsIn(MvMobUnit), EcsIn(NetGhost
                                           .dst_gid = b->swing_dst_gid, .kind = MV_HIT_MOB_SWING, .tick = tick, .src_level = u->level, .src_class = u->family};
   }
 }
-

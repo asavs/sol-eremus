@@ -113,6 +113,11 @@ hz_internal void mv_crowd_begin(MvApp *a, f32 now, f32 dt, b32 hide_own, u32 can
   if (!cam)
     return;
   camera_update(cam, canvas_w, canvas_h);
+  if (!c->figures.buf[0]) {
+    Allocator al = make_arena_allocator(a->arena);
+    ff_figures_init(&c->figures, ecs_resource_get_mut(a->world, RendererState), &al);
+  }
+  mem_set(c->figures.n, 0, sizeof(c->figures.n));
   mv_bodies_update(a->bodies, ecs_resource_get_mut(a->world, AssetSystem));
   mv_crowd_lod_update(c, ecs_resource_get_mut(a->world, RendererState), ecs_resource_get_mut(a->world, AssetSystem));
   mv_weapons_update(c, ecs_resource_get_mut(a->world, RendererState), ecs_resource_get_mut(a->world, AssetSystem));
@@ -146,6 +151,12 @@ hz_internal void mv_crowd_begin(MvApp *a, f32 now, f32 dt, b32 hide_own, u32 can
 // main lane, once the frame's flush has run: the buffers the systems filled go to the renderer
 hz_internal void mv_crowd_submit(MvApp *a, RendererState *r) {
   MvCrowdDraw *c = a->crowd;
+  for (u32 s = 0; s < FF_FIG_COUNT && c->figures.buf[0]; s++) {
+    u32 n = c->figures.n[s] < MV_SPAWN_COUNT ? c->figures.n[s] : MV_SPAWN_COUNT;
+    if (n)
+      renderer_instance_batch_write(r, c->figures.batch[s], 0, c->figures.buf[s], n);
+    renderer_instance_batch_submit(r, c->figures.batch[s], n);
+  }
   for (u32 k = 0; k < MC_KINDS && c->lod_ready; k++) {
     u32 n = c->count[k] < MV_CROWD_CAP ? c->count[k] : MV_CROWD_CAP;
     renderer_instance_batch_write(r, c->batch[k], 0, c->buf[k], n);

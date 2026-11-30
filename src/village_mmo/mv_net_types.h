@@ -8,7 +8,7 @@
 #include "gameplay/character/character.h"
 #include "gameplay/multiplayer/multiplayer.h"
 
-#define MV_PROTOCOL 0x4d564c47u
+#define MV_PROTOCOL 0x464c5231u
 #define MV_PORT 4460    // its own: the engine demos host on 4433/4434
 #define MV_TICK_HZ 60u
 #define MV_BATCH_TICKS 24u // 400 ms: effects resolve only on ticks where tick % 24 == 0
@@ -56,6 +56,7 @@ typedef enum MvClass {
 // the input's button bits
 enum {
   MV_BTN_WALK = 1u << 0,
+  MV_BTN_ATTACK_HELD = 1u << 1,
   MV_BTN_TALK = 1u << 2, // a gossip or vendor window is open on the input's target: a walking NPC stops for it
 };
 
@@ -128,7 +129,10 @@ ECS_COMPONENT_TYPEDEF(MvUnit);
 HZ_REFLECT()
 NET_COMPONENT()
 typedef struct MvUnit {
-  u32 class_id; // MvClass
+  u32 class_id; // presentation rig
+  u32 job;
+  u32 weapon_id;
+  i32 mp, mp_max, fp, fp_max;
   u32 level;
   i32 hp;
   i32 hp_max;
@@ -158,6 +162,8 @@ typedef struct MvCaster {
   u32 error_seq;
   u32 eat_kind;      // 0 none, 1 food, 2 drink: sitting and restoring
   NetTick eat_start;
+  u32 chain_slot;
+  EcsEntity chain_target;
 } MvCaster;
 
 #define MV_PENDING_SLOTS 4
@@ -175,6 +181,7 @@ typedef struct MvPending {
 } MvPending;
 
 #define MV_PEND_INTERACT 0xfeu
+#define MV_FF_FEED_SKILL 0x10000u
 
 // the progression only its owner sees
 ECS_COMPONENT_TYPEDEF(MvPurse);
@@ -182,6 +189,8 @@ HZ_REFLECT()
 NET_COMPONENT(.send = NET_SEND_PREDICTED, .owner = NET_OWNER_ONLY)
 typedef struct MvPurse {
   u32 xp;
+  u32 stats[4];
+  u32 stat_points, skill_points;
   u32 copper;
   u16 item[MV_BAG_SLOTS]; // the bag
   u8 count[MV_BAG_SLOTS];
@@ -229,6 +238,11 @@ typedef struct MvInput {
   NET_F(.quant = 127, .max = 1) v2 move; // x strafe right, y forward; each in {-1, 0, 1} so it is exact on the wire
   NET_F(.quant = 10000) f32 yaw;
   u32 buttons;                                // MV_BTN_*
+  NET_F(.max = 3) NetInputEvent allocate;
+  u32 stat_index;
+  NET_F(.max = 3) NetInputEvent action_slot;
+  NET_F(.max = 3) NetInputEvent practice;
+  NET_F(.max = 3) NetInputEvent job_change;
   NET_F(.max = 3) NetInputEvent jump;
   NET_F(.max = 3) NetInputEvent ability;      // a press of ability_slot on the current target
   u32 ability_slot;                           // 1 to 3, kept until the next press
@@ -335,7 +349,8 @@ ECS_COMPONENT_TYPEDEF(MvMobUnit);
 HZ_REFLECT()
 NET_COMPONENT()
 typedef struct MvMobUnit {
-  u32 family; // MvFamily
+  u32 family; // MvFamily render proxy
+  u32 monster_id, aggressive;
   u32 level;
   i32 hp;
   i32 hp_max;

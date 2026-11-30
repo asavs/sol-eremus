@@ -98,7 +98,7 @@ hz_internal b32 mv_project(const Camera *cam, v3 p, f32 w, f32 h, v2 *out) {
 hz_internal EcsEntity mv_player_pick(MvApp *a, const Camera *cam, v2 mouse, f32 w, f32 h, f32 *best_d);
 
 // a click: the wolf, NPC or player whose screen position is nearest the mouse within 40 px
-hz_internal void mv_target_click(MvApp *a, const Camera *cam, v2 mouse, f32 w, f32 h) {
+hz_internal EcsEntity mv_target_pick(MvApp *a, const Camera *cam, v2 mouse, f32 w, f32 h) {
   EcsEntity best = 0;
   f32 best_d = 40.0f;
   for (u32 i = 0; i < a->plate_n && !best; i++) { // a click on a name plate targets its owner
@@ -106,12 +106,8 @@ hz_internal void mv_target_click(MvApp *a, const Camera *cam, v2 mouse, f32 w, f
     if (a->plate_ent[i] && ecs_entity_is_alive(a->world, a->plate_ent[i]) && mouse.x >= r->x && mouse.x <= r->z && mouse.y >= r->y && mouse.y <= r->w)
       best = a->plate_ent[i];
   }
-  if (best) {
-    if (best != a->target)
-      a->vendor_open = false;
-    a->target = best;
-    return;
-  }
+  if (best)
+    return best;
   ecs_query_foreach(ecs_query(a->world, EcsIn(MvMobPath), EcsIn(MvMobUnit)), it) {
     const MvMobPath *paths = ecs_iter_get_component(&it, MvMobPath, 0);
     const MvMobUnit *units = ecs_iter_get_component(&it, MvMobUnit, 1);
@@ -119,7 +115,7 @@ hz_internal void mv_target_click(MvApp *a, const Camera *cam, v2 mouse, f32 w, f
       if (units[k].state == MV_MOB_GONE)
         continue;
       v3 p = mv_path_pos_f(a->terrain, &paths[k], a->draw_tick, a->draw_frac);
-      p.y += 0.6f * mv_families[units[k].family].size;
+      p.y += ff_mob_center_y(&units[k]);
       v2 s;
       if (!mv_project(cam, p, w, h, &s) || !mv_world_seen(a, cam, p))
         continue;
@@ -148,12 +144,24 @@ hz_internal void mv_target_click(MvApp *a, const Camera *cam, v2 mouse, f32 w, f
     }
   }
   EcsEntity player = mv_player_pick(a, cam, mouse, w, h, &best_d);
-  best = player ? player : best;
-  if (best) {
-    if (best != a->target)
-      a->vendor_open = false;
-    a->target = best;
-  }
+  return player ? player : best;
+}
+
+hz_internal b32 mv_ground_pick(MvApp *a, Camera *cam, v2 mouse, f32 w, f32 h, v3 *goal) {
+  const EcsPhysicsWorld *pw = ecs_resource_get(a->world, EcsPhysicsWorld);
+  if (!pw || w < 1.0f || h < 1.0f)
+    return false;
+  v3 from, dir;
+  camera_mouse_to_ray(cam, mouse.x, mouse.y, (u32)w, (u32)h, &from, &dir);
+  EcsPhysicsQuery q = mv_camera_query(a->world);
+  EcsPhysicsHit hit;
+  if (!ecs_physics_raycast(pw, from, v3_add(from, v3_scale(dir, MV_VIEW_RADIUS)), &q, &hit))
+    return false;
+  v3 p = hit.hit.point;
+  if (hit.hit.normal.y < 0.65f || m_absf(p.x) > MV_PLAY_EDGE || m_absf(p.z) > MV_PLAY_EDGE)
+    return false;
+  *goal = p;
+  return true;
 }
 
 // a corpse with anything left to take
@@ -187,8 +195,10 @@ hz_internal String mv_who(EcsWorld *w, EcsEntity e, const MvLook *l) {
 
 hz_internal String mv_unit_name(const MvApp *a, EcsEntity e, Allocator *ta) {
   const MvMobUnit *m = ecs_component_get(a->world, e, MvMobUnit);
-  if (m)
-    return str_format(ta, "%", fmt_cstr(mv_families[m->family].name));
+  if (m) {
+    const FFMonster *row = ff_monster(m->monster_id);
+    return cstr_to_str(row ? row->name : "Monster");
+  }
   const MvNpcUnit *n = ecs_component_get(a->world, e, MvNpcUnit);
   if (n)
     return str_format(ta, "%", fmt_cstr(mv_npcs[n->id % MV_NPC_COUNT].name));
@@ -368,7 +378,8 @@ hz_internal void mv_feed_play(MvApp *a, f32 now, EcsEntity own) {
     i32 amt = p->amt;
     b32 mine_dealt = src == own && src != 0, mine_taken = e == own;
     String dst_name = mv_unit_name(a, e, &ta), src_name = mv_unit_name(a, src, &ta);
-    const char *abn = ab && ab < MV_AB_COUNT && res != MV_RES_LOOT ? mv_abilities[ab].name : "Attack"; // a loot entry's ability is an item
+    const FFSkill *skill = res != MV_RES_LOOT && ab >= MV_FF_FEED_SKILL ? ff_skill(ab - MV_FF_FEED_SKILL) : NULL;
+    const char *abn = skill ? skill->name : "Attack";
     String line = {0};
     switch (res) {
     case MV_RES_HIT: line = str_format(&ta, "%'s % hits % for %", fmt_str(src_name), fmt_cstr(abn), fmt_str(dst_name), fmt_i32(amt)); break;
@@ -383,9 +394,11 @@ hz_internal void mv_feed_play(MvApp *a, f32 now, EcsEntity own) {
     case MV_RES_LEVEL: line = str_format(&ta, "You reach level %", fmt_i32(amt)); break;
     case MV_RES_LOOT:
       if (!ab)
-        line = str_format(&ta, "You loot % copper", fmt_i32(amt));
-      else if (ab < MV_ITEM_COUNT)
-        line = amt > 1 ? str_format(&ta, "You receive loot: % x%", fmt_cstr(mv_items[ab].name), fmt_i32(amt)) : str_format(&ta, "You receive loot: %", fmt_cstr(mv_items[ab].name));
+        line = str_format(&ta, "You receive % Penya", fmt_i32(amt));
+      else {
+        const char *item = ff_item_name(ab);
+        line = str_format(&ta, "You receive % x%", fmt_cstr(item ? item : "item"), fmt_i32(amt));
+      }
       break;
     default: break;
     }

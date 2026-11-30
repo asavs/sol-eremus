@@ -3,6 +3,7 @@
 // which side a world's tick systems run for
 typedef struct MvSide {
   b32 client;
+  b32 flyff;
   NetcodeServer *srv;
   const MvTerrain *terrain;
   f32 view_m;    // how far a client sees; 0 is MV_VIEW_RADIUS
@@ -165,7 +166,11 @@ ecs_system(mv_join, EcsIn(NetConnection), EcsWith(NetConnectionJoined), EcsResIn
     u32 h = mv_hash(c->client_id ^ 0x9e3779b97f4a7c15ull);
     u32 class_id = c->id % MV_CLASS_COUNT;
     f32 x = 12.4f + 1.6f * (f32)(c->id % 4u), z = 4.0f + 1.6f * (f32)((c->id / 4u) % 4u); // sixteen spots by the crossroads, east of the plaza boulder, shared past the sixteenth player: a row per four ran out of the village at 256 bots
-    CharacterNet motion = character_net_at((v3){x, mv_terrain_y(side->terrain, x, z) + 0.05f, z}, -M_PI * 0.5f);
+    if (side->flyff) {
+      x = -4.0f + 1.4f * (f32)(c->id % 4u);
+      z = -66.0f - 1.4f * (f32)((c->id / 4u) % 4u);
+    }
+    CharacterNet motion = character_net_at((v3){x, mv_terrain_y(side->terrain, x, z) + 0.05f, z}, side->flyff ? 0.0f : -M_PI * 0.5f);
     v3 pos = motion.position;
     EcsEntity e = ecs_entity_create(it->world);
     ecs_component_set(it->world, e, CharacterNet, motion);
@@ -174,11 +179,13 @@ ecs_system(mv_join, EcsIn(NetConnection), EcsWith(NetConnectionJoined), EcsResIn
     ecs_component_set(it->world, e, MvLook, look);
     ecs_component_set(it->world, e, MvInput, {.yaw = motion.yaw});
     ecs_component_set(it->world, e, MultiplayerName, {0});
-    mv_avatar_stats_init(it->world, e, class_id, 1u);
+    if (side->flyff)
+      mv_ff_avatar_init(it->world, e);
+    else
+      mv_avatar_stats_init(it->world, e, class_id, 1u);
     ecs_component_set(it->world, e, MvPending, {0});
     ecs_component_set(it->world, e, NetGhost, {.type = NET_GHOST_ID(MvAvatarGhost), .owner = NET_OWNER(c->id)});
     netcode_server_set_view(side->srv, c->id, pos, mv_view_radius(side));
     log_info("mv join: connection % plays a %", fmt_u32(c->id), fmt_cstr(class_id == MV_MAGE ? "mage" : "warrior"));
   }
 }
-
