@@ -1,0 +1,213 @@
+#include "app/app.h"
+#include "hz_engine.h"
+#include "lib/thread_context.h"
+#include "os/os.h"
+#include "generated/types_app.gen.h"
+
+#if !__has_include("private/ready.h")
+HZ_APP_API void app_init(AppMemory *memory) {
+  UNUSED(memory);
+  if (is_main_thread()) {
+    log_error("No prepared FlyFF local pack. Follow the preparation steps in README.md.");
+    hz_request_quit();
+  }
+}
+
+HZ_APP_API void app_update_and_render(AppMemory *memory) { UNUSED(memory); }
+HZ_APP_API size_t app_state_size(void) { return 1; }
+#else
+#include "private/ready.h"
+#include "assets/assets.h"
+#include "ecs/ecs.h"
+#include "ecs/ecs_assets/ecs_assets.h"
+#include "ecs/renderer/ecs_renderer.h"
+#include "ecs/transform/ecs_transform.h"
+#include "input.h"
+#include "lib/allocator_tlsf.h"
+#include "lib/hzmath.h"
+#include "rendering/camera.h"
+#include "rendering/renderer.h"
+#include "ui/ui.h"
+#include "models.h"
+#include "world.h"
+#include "media.h"
+
+const HzAppConfig hz_app_config = {.window_title = "FlyFF local preview", .window_width = 1024, .window_height = 768};
+
+typedef struct {
+  EcsWorld *ecs;
+  AssetSystem *assets;
+  RendererState *renderer;
+  UISystem *ui;
+  TLSFAllocator *heap;
+  Allocator allocator;
+  InputSystem input;
+  FlyffWorldState field;
+  FfMedia media;
+  FfModelInstance player;
+  b32 player_live, music_reported, world_reported;
+  Camera camera;
+  v3 focus;
+  f32 heading, yaw, pitch, distance;
+} FlyffRuntime;
+
+static Transform actor_transform(const FlyffRuntime *s) {
+  return (Transform){.position = s->focus, .rotation = quat_rotate_y(s->heading), .scale = V3_ONE};
+}
+
+static void report_first_window(FlyffRuntime *s) {
+  if (s->world_reported) return;
+  u32 tiles = 0, placed = 0, unbound = 0, failed = 0;
+  for (u32 i = 0; i < ARRAY_SIZE(s->field.slots); ++i) {
+    FlyffTileSlot *slot = &s->field.slots[i];
+    if (!slot->tile) continue;
+    if (slot->spawned != slot->tile->count) return;
+    ++tiles;
+    for (u32 j = 0; j <= slot->spawned; ++j) {
+      FfModelInstance *inst = j ? &slot->objects[j-1] : &slot->ground;
+      if (!inst->count) {
+        const FlyffPlacement *p = j ? slot->tile->placements + j-1 : NULL;
+        const FfBindingDef *b = p ? ff_model_lookup(p->type_id, p->index) : NULL;
+        if (j && (!b || !b->draw_count)) ++unbound;
+        else ++failed;
+        continue;
+      }
+      b32 ready = true;
+      for (u32 k = 0; k < inst->count; ++k) {
+        FfDraw *draw = inst->draws + k;
+        if (asset_get_state(s->assets, HANDLE_CAST(AssetHandle, draw->model)) == ASSET_STATE_FAILED)
+          ready = false;
+        else if (!ecs_component_get(s->ecs, draw->entity, EcsModelInstance) &&
+                 !ecs_component_get(s->ecs, draw->entity, EcsSubMeshInstance))
+          return;
+      }
+      if (!ready) ++failed;
+      else if (j) ++placed;
+    }
+  }
+  if (!tiles) return;
+  log_info("FlyFF first window: % terrain tiles; % resident placements, % without bound draws, % failed requests",
+           fmt_u32(tiles), fmt_u32(placed), fmt_u32(unbound), fmt_u32(failed));
+  s->world_reported = true;
+}
+
+HZ_APP_API void app_init(AppMemory *memory) {
+  if (!is_main_thread()) return;
+  FlyffRuntime *s = memory->state;
+  s->heap = tlsf_allocator_create(GB(1), MB(4));
+  s->allocator = make_tlsf_allocator(s->heap);
+  s->ecs = ecs_world_create();
+  ecs_resource_set_ref(s->ecs, AppMemory, memory);
+  ecs_assets_init(s->ecs, NULL);
+  ecs_transform_init(s->ecs, NULL);
+  ecs_renderer_init(s->ecs, &(RendererInitDesc){.sample_count = 1, .pool_growth_mode = 1,
+      .vertex_buffer_reserve = MB(128), .index_buffer_reserve = MB(64),
+      .max_model_instances = 16384, .max_submeshes = 16384, .max_submesh_instances = 65536,
+      .max_bones = 131072});
+  s->assets = ecs_resource_get_mut(s->ecs, AssetSystem);
+  s->renderer = ecs_resource_get_mut(s->ecs, RendererState);
+  renderer_set_directional_lights(s->renderer, &(RendererDirectionalLight){
+      .direction = v3_normalize((v3){-0.45f,-1.0f,-0.35f}), .color = {1,1,1}, .intensity = 65000.0f}, 1);
+  renderer_set_scene_settings(s->renderer, &(RendererSceneSettings){.ambient = {1,1,1,1}, .ambient_intensity = 16000});
+  s->ui = ui_create(&(UIInitDesc){0}, s->assets);
+  ui_system_attach_to_renderer(s->ui, s->renderer);
+  flyff_world_init(s->ecs, &s->allocator, &s->field);
+  s->focus = flyff_world_spawn();
+  s->distance = 9;
+  s->pitch = 0.25f;
+  s->camera = camera_create(&(CameraInitDesc){.pos = v3_add(s->focus, (v3){0,4,9}),
+                                             .target = s->focus, .fov_degrees = 55});
+  s->camera.far_plane = 1400;
+  ff_media_init(&s->media, &s->allocator, s->assets);
+  log_info("FlyFF local: prepared scene loaded; requesting selected world assets");
+}
+
+static void scene_step(FlyffRuntime *s, AppMemory *memory) {
+  InputSystem *in = &s->input;
+  input_update(in, &memory->input_events, memory->total_time);
+  if (in->buttons[MOUSE_RIGHT].is_pressed) {
+    s->yaw -= in->mouse_delta.x * 0.005f;
+    s->pitch = m_clampf(s->pitch + in->mouse_delta.y * 0.004f, -0.2f, 1.25f);
+  }
+  s->distance = m_clampf(s->distance - in->scroll_delta.y, 2, 45);
+  f32 advance = in->buttons[KEY_W].is_pressed - in->buttons[KEY_S].is_pressed;
+  f32 across = in->buttons[KEY_D].is_pressed - in->buttons[KEY_A].is_pressed;
+  f32 dx = m_sinf(s->yaw)*advance - m_cosf(s->yaw)*across;
+  f32 dz = m_cosf(s->yaw)*advance + m_sinf(s->yaw)*across;
+  b32 moving = false;
+  if (advance || across) {
+    v2 dir = v2_normalize((v2){dx,dz});
+    f32 step = 7.0f * m_minf(memory->dt, 0.10f);
+    v3 p = {s->focus.x + dir.x*step, 0, s->focus.z + dir.y*step};
+    if (flyff_world_height(p.x, p.z, &p.y)) {
+      s->focus = p;
+      s->heading = m_atan2f(dir.x, dir.y);
+      moving = true;
+    }
+  }
+  flyff_world_update(s->ecs, s->assets, &s->field, s->focus);
+  report_first_window(s);
+  if (FF_HAS_PLAYER && !s->player_live)
+    s->player_live = ff_model_spawn_player(s->ecs, s->assets, actor_transform(s), &s->player);
+  if (s->player_live) {
+    ff_model_set_transform(s->ecs, &s->player, actor_transform(s));
+    CString motion = moving ? FF_WALK_MOTION : FF_IDLE_MOTION;
+    if (motion) {
+      ff_model_motion(s->ecs, s->assets, &s->player, motion);
+      ff_model_report_pose(s->ecs, s->assets, &s->player);
+    }
+  }
+  v3 at = v3_add(s->focus, (v3){0,1.5f,0});
+  v3 back = {-m_sinf(s->yaw)*m_cosf(s->pitch), m_sinf(s->pitch), -m_cosf(s->yaw)*m_cosf(s->pitch)};
+  s->camera.pos = v3_add(at, v3_scale(back,s->distance));
+  f32 ground_y;
+  if (flyff_world_height(s->camera.pos.x,s->camera.pos.z,&ground_y))
+    s->camera.pos.y = m_maxf(ground_y + 0.4f,s->camera.pos.y);
+  camera_look_at(&s->camera, at);
+  camera_update(&s->camera, memory->canvas_width, memory->canvas_height);
+  ff_media_tick(&s->media, memory->dt);
+  if (!s->music_reported && handle_is_valid(s->media.music)) {
+    log_info("FlyFF local: selected music voice is playing");
+    s->music_reported = true;
+  }
+  if (FF_HAS_SFX && in->buttons[KEY_F].pressed_this_frame)
+    log_info("FlyFF local: preview SFX %: %", fmt_u32(FF_PREVIEW_SFX),
+             fmt_cstr(ff_media_sfx(&s->media, FF_PREVIEW_SFX) ? "accepted" : "not ready"));
+}
+
+HZ_APP_API void app_update_and_render(AppMemory *memory) {
+  FlyffRuntime *s = memory->state;
+  ui_font_update(s->ui);
+  if (is_main_thread()) {
+    scene_step(s, memory);
+    ecs_transform_schedule(s->ecs);
+    ecs_renderer_schedule(s->ecs);
+  }
+  lane_sync();
+  ecs_assets_schedule(s->ecs);
+  ecs_flush(s->ecs, memory->dt);
+  if (is_main_thread()) {
+    ui_set_screen(s->ui, memory->canvas_width, memory->canvas_height, memory->dpr);
+    ui_begin_frame(s->ui, &s->input, memory->dt);
+    ff_media_draw(&s->media, &s->input);
+    ui_finish_layout(s->ui);
+  }
+  lane_sync();
+  renderer_update(s->renderer, &(RendererBeginFrameDesc){.camera = &s->camera,
+      .clear_color = {0,0,0,1}, .time = memory->total_time});
+}
+
+void app_shutdown(AppMemory *memory) {
+  FlyffRuntime *s = memory->state;
+  if (!is_main_thread() || !s->ecs) return;
+  ff_model_release(s->ecs, s->assets, &s->player);
+  flyff_world_destroy(s->ecs, s->assets, &s->field);
+  ff_media_shutdown(&s->media);
+  ui_system_detach_from_renderer(s->ui, s->renderer);
+  ui_shutdown(s->ui);
+  ecs_world_destroy(s->ecs);
+  tlsf_allocator_destroy(s->heap);
+}
+
+HZ_APP_API size_t app_state_size(void) { return sizeof(FlyffRuntime); }
+#endif

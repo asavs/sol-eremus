@@ -1,4 +1,10 @@
 out/
+/assets/flyff-local/
+/.flyff-build/
+/src/flyff/private/
+/flyff-selection.local.json
+/assets/flyff-selection.local.json
+__pycache__/
 cooked/
 src/generated/
 logs/
