@@ -116,7 +116,7 @@ def run(url, output):
                 page.wait_for_timeout(hold)
                 page.mouse.up(button=button)
 
-            def key(k, hold=700):
+            def key(k, hold=1200):
                 page.keyboard.down(k)
                 page.wait_for_timeout(hold)
                 page.keyboard.up(k)

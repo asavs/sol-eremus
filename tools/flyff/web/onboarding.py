@@ -96,7 +96,7 @@ def run(url, output):
                 page.wait_for_timeout(hold)
                 page.mouse.up()
 
-            def key(k, hold=700):
+            def key(k, hold=2500):
                 page.keyboard.down(k)
                 page.wait_for_timeout(hold)
                 page.keyboard.up(k)
@@ -142,11 +142,11 @@ def run(url, output):
             act("navigator opens", lambda: key("n"), None)
             act("next advances the chat page", lambda: press(*next_at), None)
             def shout():
-                key("Enter", 300)
+                key("Enter", 1200)
                 page.wait_for_timeout(1500)
                 page.keyboard.type("/s hello Madrigal", delay=120)
                 page.wait_for_timeout(1500)
-                key("Enter", 300)
+                key("Enter", 1200)
             act("shout chat advances", shout, None)
             for name in ("party chat", "whisper", "guild chat", "system chat", "chat filter"):
                 act(f"next advances the {name} page", lambda: press(*next_at), None)
@@ -161,31 +161,49 @@ def run(url, output):
             act("next advances the trade page", lambda: press(*next_at), None)
 
             def private_shop():
-                press(57, size["h"] - 24, 300)
+                press(57, size["h"] - 24, 1200)
                 page.wait_for_timeout(2500)
-                press(96, size["h"] - 48 - 496 + 50 + 22 * 4 + 10, 300)
+                press(96, size["h"] - 48 - 496 + 50 + 22 * 4 + 10, 1200)
             act("private shop opens from the Start menu", private_shop, None)
 
             def bank():
-                for _ in range(24):
+                # face Juria with the camera, run to her with W, then click her, as a player would
+                turn, last = 1, None
+                for _ in range(100):
                     mark = len(logs)
-                    page.wait_for_timeout(8000)
+                    page.wait_for_timeout(6000)
                     seen = [m for m in logs[mark:] if "Juria on screen at" in m]
-                    if seen:
-                        match = re.search(r"at (-?\d+),(-?\d+) distance (\d+)", seen[-1])
-                        x, y = int(match.group(1)), int(match.group(2))
-                        on_panel = x > size["w"] - 430 and y > size["h"] - 300
-                        if 60 < x < size["w"] - 60 and 120 < y < size["h"] - 60 and not on_panel:
-                            press(x, y, 300)
-                            for _ in range(30):
-                                page.wait_for_timeout(2000)
-                                if any("applet opened 396" in m for m in logs[mark:]):
-                                    return
-                            continue
-                    page.mouse.move(400, 300)
-                    page.mouse.down(button="right")
-                    page.mouse.move(460, 300, steps=8)
-                    page.mouse.up(button="right")
+                    if not seen:
+                        drag_camera(90)
+                        continue
+                    match = re.search(r"at (-?\d+),(-?\d+) distance (\d+)", seen[-1])
+                    x, y, distance = (int(v) for v in match.groups())
+                    off = x - size["w"] // 2
+                    on_panel = x > size["w"] - 430 and y > size["h"] - 300
+                    if distance <= 30 and 60 < x < size["w"] - 60 and 120 < y < size["h"] - 60 and not on_panel:
+                        press(x, y, 1200)
+                        for _ in range(30):
+                            page.wait_for_timeout(2000)
+                            if any("applet opened 396" in m for m in logs[mark:]):
+                                return
+                        continue
+                    if abs(off) > 120:
+                        if last is not None and abs(off) > abs(last):
+                            turn = -turn
+                        last = off
+                        drag_camera(max(-160, min(160, int(off * 0.35))) * turn)
+                        continue
+                    last = None
+                    key("w", 20000 if distance > 50 else 6000)
+
+            def drag_camera(dx):
+                page.mouse.move(400, 300)
+                page.mouse.down(button="right")
+                page.wait_for_timeout(1200)
+                page.mouse.move(400 + dx, 300, steps=8)
+                page.wait_for_timeout(1200)
+                page.mouse.up(button="right")
+
             act("bank opens at Juria", bank, None, frames=4000)
             act("messenger opens", lambda: key("e"), None)
             act("motion opens", lambda: key("o"), None)
