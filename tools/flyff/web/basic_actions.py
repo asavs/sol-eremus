@@ -143,7 +143,7 @@ def run(url, output):
 
             turn = {"sign": 1}
 
-            def face_monster(attempts=14):
+            def face_monster(attempts=40):
                 # right-drag the camera toward the nearest monster the engine reports in front of it,
                 # learning which drag direction brings it toward the centre
                 last = None
@@ -155,8 +155,15 @@ def run(url, output):
                         drag(500, 300, 380, 300, button="right")
                         continue
                     if playable(mob["x"], mob["y"]) and mob["distance"] > 18 and mob["y"] + 40 < h - 70:
+                        before = now()
                         press(mob["x"], mob["y"] + 40)
                         page.wait_for_timeout(15000)
+                        after = now()
+                        if abs(after["x"] - before["x"]) + abs(after["z"] - before["z"]) < 2:
+                            # static collision blocks the straight line: step back and look for another one
+                            press(w // 2, h - 110)
+                            page.wait_for_timeout(12000)
+                            drag(500, 300, 640, 300, button="right")
                         continue
                     if playable(mob["x"], mob["y"]):
                         return mob

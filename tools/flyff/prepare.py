@@ -89,7 +89,7 @@ def write_project(pack, selection, project):
         from .guide_applets import prepare_guide_applets
         from .guide_npcs import prepare_guide_npcs
         from .tutorial_data import prepare_tutorial
-        headers.extend(["navigation.h", "play_interact.h", "play_sim.h", "play_hud.h", "play_equipment.h",
+        headers.extend(["navigation.h", "collision.h", "play_interact.h", "play_sim.h", "play_hud.h", "play_equipment.h",
                         "play_controls.h", "tutorial.h", "guide.h", "guide_applets.h",
                         "guide_npcs.h"])
         selection, tables["play.inc"] = prepare_play(pack, selection)
@@ -119,6 +119,9 @@ def write_project(pack, selection, project):
         tables["guide.inc"], guide_refs = prepare_guide(pack, selection)
         selected |= guide_refs
         stage_guide(pack, selection, original)
+    if playable:
+        from .collision import prepare_collision
+        tables["collision.inc"], _unbaked = prepare_collision(pack, selection)
     tables.update({"world.inc": world, "models.inc": models, "media.inc": media})
     for name, contents in tables.items():
         (private / name).write_text(contents, encoding="utf-8")

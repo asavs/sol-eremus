@@ -1,0 +1,117 @@
+#ifndef FLYFF_COLLISION_H
+#define FLYFF_COLLISION_H
+
+// Native static-object collision: CWorld::ProcessCollision (WorldIntersect.cpp) over
+// CObject3D::SlideVectorXZ2 (Object3D.cpp) in its __VER >= 11 branch (L1747, marked __FIX_COLLISION in a comment),
+// driven from CActionMover::ProcessCollisionGround (ActionMoverCollision.cpp).
+
+typedef struct { u32 vert_first, vert_count, tri_first, tri_count; v3 lo, hi; } FfCollModel;
+typedef struct { u32 model; Transform transform; } FfCollInstance;
+
+#include "private/collision.inc"
+
+static v3 ff_coll_box_lo[FF_COLL_INSTANCES ? FF_COLL_INSTANCES : 1], ff_coll_box_hi[FF_COLL_INSTANCES ? FF_COLL_INSTANCES : 1];
+static b32 ff_coll_ready;
+
+static v3 ff_coll_world(const Transform *t, v3 p) {
+  return v3_add(t->position, quat_rotate(t->rotation, (v3){p.x*t->scale.x, p.y*t->scale.y, p.z*t->scale.z}));
+}
+
+static void ff_collision_init(void) {
+  for (u32 i = 0; i < FF_COLL_INSTANCES; ++i) {
+    const FfCollInstance *inst = ff_coll_instances + i;
+    const FfCollModel *m = ff_coll_models + inst->model;
+    v3 lo = {FLT_MAX, FLT_MAX, FLT_MAX}, hi = {-FLT_MAX, -FLT_MAX, -FLT_MAX};
+    for (u32 c = 0; c < 8; ++c) {
+      v3 w = ff_coll_world(&inst->transform, (v3){c & 1 ? m->hi.x : m->lo.x, c & 2 ? m->hi.y : m->lo.y,
+                                                  c & 4 ? m->hi.z : m->lo.z});
+      lo = (v3){m_minf(lo.x, w.x), m_minf(lo.y, w.y), m_minf(lo.z, w.z)};
+      hi = (v3){m_maxf(hi.x, w.x), m_maxf(hi.y, w.y), m_maxf(hi.z, w.z)};
+    }
+    ff_coll_box_lo[i] = lo;
+    ff_coll_box_hi[i] = hi;
+  }
+  ff_coll_ready = true;
+}
+
+// IsTouchRayTri (xUtil3D.cpp): front faces only, t in units of dir, no range clamp
+static b32 ff_coll_ray_tri(v3 v0, v3 v1, v3 v2, v3 orig, v3 dir, f32 *t) {
+  v3 e1 = v3_sub(v1, v0), e2 = v3_sub(v2, v0);
+  v3 p = v3_cross(dir, e2);
+  f32 det = v3_dot(e1, p);
+  if (det < 0.0001f) return false;
+  v3 tv = v3_sub(orig, v0);
+  f32 u = v3_dot(tv, p);
+  if (u < 0 || u > det) return false;
+  v3 q = v3_cross(tv, e1);
+  f32 v = v3_dot(dir, q);
+  if (v < 0 || u + v > det) return false;
+  *t = v3_dot(e2, q) / det;
+  return true;
+}
+
+static b32 ff_coll_slide_object(const FfCollInstance *inst, v3 pos, v3 end, v3 *out) {
+  const Transform *tr = &inst->transform;
+  const FfCollModel *m = ff_coll_models + inst->model;
+  quat inv = quat_conjugate(tr->rotation);
+  v3 lp = quat_rotate(inv, v3_sub(pos, tr->position)), dir = v3_sub(end, pos);
+  v3 ld = quat_rotate(inv, dir);
+  lp = (v3){lp.x / tr->scale.x, lp.y / tr->scale.y, lp.z / tr->scale.z};
+  ld = (v3){ld.x / tr->scale.x, ld.y / tr->scale.y, ld.z / tr->scale.z};
+  f32 length = v3_length(dir);
+  const f32 *vb = ff_coll_verts + 3 * m->vert_first;
+  const u16 *ib = ff_coll_tris + 3 * m->tri_first;
+  for (u32 j = 0; j < m->tri_count; ++j, ib += 3) {
+    v3 a = {vb[3*ib[0]], vb[3*ib[0]+1], vb[3*ib[0]+2]};
+    v3 b = {vb[3*ib[1]], vb[3*ib[1]+1], vb[3*ib[1]+2]};
+    v3 c = {vb[3*ib[2]], vb[3*ib[2]+1], vb[3*ib[2]+2]};
+    f32 t;
+    if (!ff_coll_ray_tri(a, b, c, lp, ld, &t)) continue;
+    if (length > 3.0f ? m_absf(t) >= length : (t < 0 || t >= 1)) continue;
+    v3 n = v3_cross(v3_sub(b, a), v3_sub(c, a));
+    n = quat_rotate(tr->rotation, (v3){n.x*tr->scale.x, n.y*tr->scale.y, n.z*tr->scale.z});
+    n.y = 0;
+    if (n.x == 0 && n.z == 0) continue;
+    n = v3_normalize(n);
+    if (length > 3.0f) {
+      // long rays reflect off the face and keep a fifth of the reflection
+      *out = v3_scale(v3_add(dir, v3_scale(n, 2 * v3_dot(v3_scale(dir, -1), n))), 0.2f);
+      return true;
+    }
+    v3 rest = v3_sub(end, v3_add(pos, v3_scale(dir, t)));
+    *out = v3_sub(rest, v3_scale(n, v3_dot(rest, n)));
+    return true;
+  }
+  return false;
+}
+
+static i32 ff_collision_process(v3 *out, v3 pos, v3 dir, i32 count) {
+  *out = dir;
+  v3 end = v3_add(pos, dir);
+  v3 lo = {m_minf(pos.x, end.x), m_minf(pos.y, end.y), m_minf(pos.z, end.z)};
+  v3 hi = {m_maxf(pos.x, end.x), m_maxf(pos.y, end.y), m_maxf(pos.z, end.z)};
+  for (u32 i = 0; i < FF_COLL_INSTANCES; ++i) {
+    v3 bl = ff_coll_box_lo[i], bh = ff_coll_box_hi[i];
+    if (hi.x < bl.x || lo.x > bh.x || hi.y < bl.y || lo.y > bh.y || hi.z < bl.z || lo.z > bh.z) continue;
+    v3 slide;
+    if (!ff_coll_slide_object(ff_coll_instances + i, pos, end, &slide)) continue;
+    *out = slide;
+    // a slide that hits again stops the actor (two hits: no forward motion)
+    if (++count <= 1 && ff_collision_process(out, pos, slide, count)) *out = (v3){0};
+    return 2;
+  }
+  return 0;
+}
+
+// the player's horizontal step after colliding with static objects at knee height;
+// the probe ray is the step stretched 30x walking or 8x running (__BS_ADJUST_COLLISION)
+static v3 ff_collision_ground_step(v3 pos, v3 step, b32 walking) {
+  if (!ff_coll_ready) ff_collision_init();
+  f32 k = walking ? 30.0f : 8.0f;
+  v3 probe = {step.x * k, 0, step.z * k}, out;
+  if (probe.x == 0 && probe.z == 0) return step;
+  if (!ff_collision_process(&out, (v3){pos.x, pos.y + 0.4f, pos.z}, probe, 0)) return (v3){step.x, 0, step.z};
+  return (v3){out.x / k, 0, out.z / k};
+}
+
+#endif

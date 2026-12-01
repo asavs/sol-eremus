@@ -33,6 +33,7 @@ static void ff_play_start_session(FlyffRuntime *s, b32 assist) {
   ff_applets_attach(&s->applets, &s->hud);
   ff_applets_start(&s->applets);
   ff_guide_npcs_init(&s->npcs);
+  if (!ff_coll_ready) ff_collision_init();
   ff_tutorial_start(&s->tutorial, 1, 0, assist ? 2 : 0, 0);
   log_info("Flaris: % session; % native respawn groups", fmt_cstr(assist ? "Assist training" : "Vagrant"),
            fmt_u32(FF_SPAWN_SPEC_COUNT));
@@ -163,7 +164,7 @@ static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_ov
                fmt_i32((i32)v3_length(v3_sub(p->mobs[s->interact.mob].pos,s->focus))));
     } else if (s->navigating) {
       ff_tutorial_event(&s->tutorial, 5, 0, NULL);
-      log_info("Flaris: land click -> walk");
+      log_info("Flaris: land click -> walk to %,%", fmt_i32((i32)hit.x), fmt_i32((i32)hit.z));
     } else {
       log_info("Flaris: click missed terrain");
     }
@@ -206,7 +207,21 @@ clicked:
       s->navigating = false;
     } else if (s->navigating) target = s->destination;
     v3 old = s->focus;
-    moving = flyff_ground_step(&s->focus,target,step);
+    // advance in 60 Hz frames so the native collision probe (8x or 30x one frame's step) keeps its length
+    f32 frame = ff_player_spec.speed * (walk ? .25f : 1) * (s->airborne ? .8f : 1) / 60.f;
+    for (f32 left = step; left > 1e-4f && (ahead || s->navigating);) {
+      v3 to = v3_sub(target, s->focus);
+      to.y = 0;
+      f32 distance = v3_length(to);
+      if (distance < 1e-4f) break;
+      f32 sub = m_minf(m_minf(left, frame), distance);
+      v3 slid = ff_collision_ground_step(s->focus, v3_scale(to, sub / distance), walk);
+      f32 length = v3_length(slid);
+      if (length < 1e-5f || !flyff_ground_step(&s->focus, v3_add(s->focus, slid), length)) break;
+      moving = true;
+      left -= sub;
+      if (ahead) target = v3_add(s->focus, v3_scale(v3_scale(to, 1 / distance), left));
+    }
     if (moving) s->heading = m_atan2f(s->focus.x-old.x,s->focus.z-old.z);
     else s->navigating = false;
   }

@@ -34,6 +34,7 @@ HZ_APP_API size_t app_state_size(void) { return 1; }
 #include "browser_ready.h"
 #if FF_PLAYABLE
 #include "navigation.h"
+#include "collision.h"
 #include "play_equipment.h"
 #include "play_sim.h"
 #include "play_interact.h"
@@ -225,6 +226,24 @@ static void scene_step(FlyffRuntime *s, AppMemory *memory) {
       log_info("Flaris: nearest monster % % at %,% distance % hp %/%", fmt_i32(mob), fmt_cstr(m->name),
                fmt_i32((i32)sp[0]), fmt_i32((i32)sp[1]), fmt_i32((i32)m_sqrtf(best)), fmt_i32(m->hp),
                fmt_i32(m->max_hp));
+    }
+    i32 wall = -1;
+    f32 wall_best = 0;
+    for (u32 i = 0; ff_coll_ready && i < FF_COLL_INSTANCES; ++i) {
+      v3 centre = v3_scale(v3_add(ff_coll_box_lo[i], ff_coll_box_hi[i]), .5f);
+      f32 d = (centre.x - s->focus.x) * (centre.x - s->focus.x) + (centre.z - s->focus.z) * (centre.z - s->focus.z);
+      f32 size = (ff_coll_box_hi[i].x - ff_coll_box_lo[i].x) * (ff_coll_box_hi[i].z - ff_coll_box_lo[i].z);
+      if (size > 200 && ff_coll_box_hi[i].y - ff_coll_box_lo[i].y > 8 && v3_dot(v3_sub(centre, s->camera.pos), camera_forward(&s->camera)) > 0 &&
+          (wall < 0 || d < wall_best)) wall = (i32)i, wall_best = d;
+    }
+    if (wall >= 0) {
+      v3 lo = ff_coll_box_lo[wall], hi = ff_coll_box_hi[wall];
+      f32 sp[2];
+      vec3 world = {(lo.x + hi.x) * .5f, lo.y + 1.0f, (lo.z + hi.z) * .5f};
+      camera_project_to_screen(s->camera.view_proj, world, cw, ch, sp);
+      log_info("Flaris: nearest obstacle % at %,% box %,%..%,% distance %", fmt_i32(wall), fmt_i32((i32)sp[0]),
+               fmt_i32((i32)sp[1]), fmt_i32((i32)lo.x), fmt_i32((i32)lo.z), fmt_i32((i32)hi.x), fmt_i32((i32)hi.z),
+               fmt_i32((i32)m_sqrtf(wall_best)));
     }
     for (const FfPlayCoin *c = s->play.coins; c; c = c->next) {
       if (!ff_play_coin_live(&s->play, c)) continue;
