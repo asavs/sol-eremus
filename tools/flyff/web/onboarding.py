@@ -138,6 +138,7 @@ def run(url, output):
             act("next advances the camera page", lambda: press(*next_at), None)
             act("zoom advances", lambda: page.mouse.wheel(0, -240), None)
             act("map opens", lambda: key("m"), None)
+            key("Escape")
             act("navigator opens", lambda: key("n"), None)
             act("next advances the chat page", lambda: press(*next_at), None)
             def shout():

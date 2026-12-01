@@ -3,6 +3,7 @@
 #include "engine/ui/ui.h"
 #undef assert
 #include <assert.h>
+#define log_info(...) ((void)0)
 
 typedef struct {
   i32 running, hide_mobs, confirm_reset, start_menu;

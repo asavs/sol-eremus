@@ -77,6 +77,7 @@ typedef struct {
   b32 navigating, airborne, walk_mode;
   f32 jump_vel, jump_y;
   u32 player_seq;
+  f32 report_clock;
 #endif
 } FlyffRuntime;
 
@@ -183,6 +184,8 @@ static void scene_step(FlyffRuntime *s, AppMemory *memory) {
   s->distance = m_clampf(s->distance - in->scroll_delta.y, 2, 45);
 #if FF_PLAYABLE
   f32 cw = (f32)memory->canvas_width, ch = (f32)memory->canvas_height;
+  s->hud.hidden = (ff_applet_find_open(&s->applets, 577, NULL) < 0 ? 1u : 0u) |
+                  (ff_applet_find_open(&s->applets, 1000, NULL) < 0 ? 4u : 0u);
   b32 play_blocked = s->hud.confirm_reset || s->play.hp <= 0;
   b32 tutorial_over = ff_tutorial_input(&s->tutorial, s->ui, in, cw, ch, memory->dt, play_blocked);
   b32 over_hud = tutorial_over || ff_applets_over(&s->applets, in, cw, ch);
@@ -197,6 +200,42 @@ static void scene_step(FlyffRuntime *s, AppMemory *memory) {
   }
   ff_play_controls(s, memory, over_hud);
   if (typing) memcpy(in->buttons, typed_keys, sizeof typed_keys);
+  s->report_clock += memory->dt;
+  if (s->report_clock >= 1.0f) {
+    s->report_clock = 0;
+    log_info("Flaris: state at %,% heading % camera %,%,% hp %/% level % xp % kills % target % penya % windows % audio %",
+             fmt_i32((i32)s->focus.x), fmt_i32((i32)s->focus.z), fmt_i32((i32)(s->heading * 57.2958f)),
+             fmt_i32((i32)(s->yaw * 57.2958f)), fmt_i32((i32)(s->pitch * 57.2958f)), fmt_i32((i32)s->distance),
+             fmt_i32(s->play.hp), fmt_i32(s->play.max_hp), fmt_i32(s->play.level), fmt_i64(s->play.xp),
+             fmt_u32(s->play.kills), fmt_i32(s->play.target), fmt_i32(s->play.penya), fmt_u32(s->applets.open),
+             fmt_u32(s->media.unlocked ? 1 : 0));
+    i32 mob = -1;
+    f32 best = 0;
+    for (u32 i = 0; i < s->play.count; ++i) {
+      const FfPlayMob *m = s->play.mobs + i;
+      f32 d = v3_distancesq(m->pos, s->focus);
+      if (ff_play_targetable(m) && v3_dot(v3_sub(m->pos, s->camera.pos), camera_forward(&s->camera)) > 0 &&
+          (mob < 0 || d < best)) mob = (i32)i, best = d;
+    }
+    if (mob >= 0) {
+      const FfPlayMob *m = s->play.mobs + mob;
+      f32 sp[2];
+      vec3 world = {m->pos.x, m->pos.y + 0.6f, m->pos.z};
+      camera_project_to_screen(s->camera.view_proj, world, cw, ch, sp);
+      log_info("Flaris: nearest monster % % at %,% distance % hp %/%", fmt_i32(mob), fmt_cstr(m->name),
+               fmt_i32((i32)sp[0]), fmt_i32((i32)sp[1]), fmt_i32((i32)m_sqrtf(best)), fmt_i32(m->hp),
+               fmt_i32(m->max_hp));
+    }
+    for (const FfPlayCoin *c = s->play.coins; c; c = c->next) {
+      if (!ff_play_coin_live(&s->play, c)) continue;
+      f32 sp[2];
+      vec3 world = {c->pos.x, c->pos.y, c->pos.z};
+      camera_project_to_screen(s->camera.view_proj, world, cw, ch, sp);
+      log_info("Flaris: penya % at %,% distance %", fmt_i32(c->amount), fmt_i32((i32)sp[0]), fmt_i32((i32)sp[1]),
+               fmt_i32((i32)v3_length(v3_sub(c->pos, s->focus))));
+      break;
+    }
+  }
   FfAppletView view = ff_applet_view(s);
   if (play_blocked || !tutorial_over)
     ff_applets_input(&s->applets, &view, in, cw, ch, play_blocked);
@@ -225,7 +264,10 @@ static void scene_step(FlyffRuntime *s, AppMemory *memory) {
     s->applets.submitted_now = false;
   }
   if (s->hud.applet_created) {
-    log_info("Flaris: applet opened %", fmt_i32(s->hud.applet_created));
+    FfAppletRect opened = {0};
+    ff_applet_find_open(&s->applets, s->hud.applet_created, &opened);
+    log_info("Flaris: applet opened % at %,% size %,%", fmt_i32(s->hud.applet_created), fmt_i32(opened.x),
+             fmt_i32(opened.y), fmt_i32(opened.w), fmt_i32(opened.h));
     ff_tutorial_event(&s->tutorial, 7, s->hud.applet_created, NULL);
     s->hud.applet_created = 0;
   }
@@ -337,7 +379,11 @@ HZ_APP_API void app_update_and_render(AppMemory *memory) {
   if (is_main_thread()) {
     ui_set_screen(s->ui, memory->canvas_width, memory->canvas_height, memory->dpr);
     ui_begin_frame(s->ui, &s->input, memory->dt);
-    ff_media_draw(&s->media, &s->input);
+#if FF_PLAYABLE
+    ff_media_draw(&s->media, &s->input, s->hud.hidden);
+#else
+    ff_media_draw(&s->media, &s->input, 0);
+#endif
 #if FF_PLAYABLE
     ff_play_hud_draw(&s->hud, &s->media, &s->play, s->focus, s->yaw);
     FfAppletView view = ff_applet_view(s);

@@ -180,7 +180,7 @@ b32 ff_applets_open(FfApplets *a, i32 id) {
 
 void ff_applets_close(FfApplets *a, i32 id) {
   i32 slot = ff_applet_slot(id);
-  if (slot < 0 || !ff_applet_is_open(a, slot) || ff_applet_windows[slot].owned) return;
+  if (slot < 0 || !ff_applet_is_open(a, slot)) return;
   a->open &= ~(1u << slot);
   for (i32 i = 0; i < a->depth; ++i) if (a->order[i] == slot) {
     for (i32 j = i; j + 1 < a->depth; ++j) a->order[j] = a->order[j + 1];
@@ -196,7 +196,8 @@ b32 ff_applets_toggle(FfApplets *a, i32 id) {
   i32 slot = ff_applet_slot(id);
   if (slot < 0) return false;
   if (!ff_applet_is_open(a, slot)) return ff_applets_open(a, id);
-  if (ff_applet_windows[slot].owned) { ff_applet_notify(a, id); return true; }
+  // the guide counts every invocation of a field window, closing ones included (SOER-5)
+  if (ff_applet_windows[slot].owned) ff_applet_notify(a, id);
   ff_applets_close(a, id);
   return true;
 }
@@ -210,7 +211,7 @@ i32 ff_applets_event(FfApplets *a) {
 b32 ff_applets_over(const FfApplets *a, const InputSystem *in, f32 w, f32 h) {
   (void)w;
   if (a->menu && ff_applet_inside(ff_applet_menu_box(h), in->mouse_pos.x, in->mouse_pos.y)) return true;
-  return ff_applet_top(a, in->mouse_pos.x, in->mouse_pos.y) >= 0;
+  return ff_applet_find_open(a, 228, NULL) >= 0 || ff_applet_top(a, in->mouse_pos.x, in->mouse_pos.y) >= 0;
 }
 
 static void ff_applet_submit(FfApplets *a, const char *text) {
@@ -286,10 +287,16 @@ b32 ff_applets_input(FfApplets *a, const FfAppletView *v, const InputSystem *in,
   if (a->hud && a->hud->start_menu) {
     a->hud->start_menu = false;
     a->menu = !a->menu;
+    log_info("Flaris: start menu %", fmt_cstr(a->menu ? "open" : "closed"));
     return true;
   }
   if (blocked) { a->typing = false; a->menu = 0; a->drag = 0; return true; }
   if (ff_applet_chat_keys(a, in)) return true;
+  if (!a->menu && ff_applet_find_open(a, 228, NULL) >= 0 &&
+      (in->buttons[KEY_ESCAPE].pressed_this_frame || in->buttons[MOUSE_RIGHT].pressed_this_frame)) {
+    ff_applets_close(a, 228);
+    return true;
+  }
   if (a->menu) {
     FfAppletRect box = ff_applet_menu_box(h);
     a->menu_hover = -1;

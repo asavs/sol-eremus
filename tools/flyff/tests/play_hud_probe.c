@@ -18,6 +18,7 @@ static i32 actions, last;
 static b32 ff_play_action(FfPlay *p,i32 slot) { ++actions; last=slot; return accepted; }
 static b32 ff_play_targetable(const FfPlayMob *m) { return m->hp>0 && m->model.count; }
 static b32 ff_play_movement_locked(const FfPlay *p) { return locked; }
+#define log_info(...) ((void)0)
 #include "play_hud.h"
 
 int main(void) {
@@ -26,9 +27,9 @@ int main(void) {
   FfPlay p={.hp=1,.mobs=&mob,.count=1};
   InputSystem in={0};
   in.mouse_pos=(v2){149,82};
-  assert(ff_play_hud_over(&in,1200,900));
+  assert(ff_play_hud_over(&in,1200,900,0));
   in.mouse_pos=(v2){500,350};
-  assert(!ff_play_hud_over(&in,1200,900));
+  assert(!ff_play_hud_over(&in,1200,900,0));
   for (int i=0; i<9; i++) {
     in.buttons[KEY_F1+i].pressed_this_frame=true;
     ff_play_hud_input(&hud,&p,&in,1200,900);

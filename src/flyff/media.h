@@ -186,8 +186,9 @@ hz_internal void ff_media_mob_impact(FfMedia *m, u32 mover) {
     if (ff_mob_items[i].id == mover) ff_media_impact(m, ff_mob_items[i].value);
 }
 
-hz_internal void ff_media_draw(FfMedia *m, const InputSystem *input) {
+hz_internal void ff_media_draw(FfMedia *m, const InputSystem *input, u32 hidden) {
   for (u32 i = 0; i < FF_PLACEMENTS_COUNT; i++) {
+    if (hidden & (1u << i)) continue;
     const FfHudPlacement *p = ff_placements + i;
     HzUIElementId id = ui_idi("FlyffHud", i);
     u32 texture = p->texture;

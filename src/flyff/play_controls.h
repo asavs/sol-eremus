@@ -127,7 +127,7 @@ static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_ov
   if (in->buttons[KEY_W].is_pressed || in->buttons[KEY_S].is_pressed)
     ff_tutorial_event(&s->tutorial, 6, 0, NULL);
   if (in->buttons[MOUSE_LEFT].pressed_this_frame && !tutorial_over && !s->hud.confirm_reset && p->hp > 0 &&
-      !ff_play_hud_over(in,memory->canvas_width,memory->canvas_height)) {
+      !ff_play_hud_over(in,memory->canvas_width,memory->canvas_height,s->hud.hidden)) {
     ff_play_hud_interrupt(&s->hud);
     v3 origin, dir, hit;
     camera_mouse_to_ray(&s->camera,in->mouse_pos.x,in->mouse_pos.y,memory->canvas_width,memory->canvas_height,
@@ -136,6 +136,9 @@ static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_ov
     b32 ground = flyff_world_pick(origin,dir,s->camera.far_plane,&hit);
     f32 limit = ground ? v3_length(v3_sub(hit,origin)) : s->camera.far_plane;
     FfPick pick = ff_interact_pick(p,s->ecs,s->renderer,origin,dir,limit);
+    // a Penya pile is a few centimetres tall, so a click on the ground beside it also takes it
+    for (FfPlayCoin *c=p->coins; ground && pick.mob < 0 && !pick.coin && c; c=c->next)
+      if (ff_play_coin_live(p,c) && ff_play_xz(hit,c->pos) < .8f*.8f) pick.coin = c->serial;
     v3 npc_at, npc_dest;
     const FfModelInstance *npc = ff_guide_instance(&s->field,&ff_guide_bank,&npc_at);
     if (pick.mob < 0 && !pick.coin && npc &&
@@ -185,8 +188,8 @@ clicked:
     s->navigating = true;
     s->destination = walk_to;
   }
-  f32 ahead = in->buttons[KEY_W].is_pressed - in->buttons[KEY_S].is_pressed;
-  f32 turn = in->buttons[KEY_D].is_pressed - in->buttons[KEY_A].is_pressed;
+  f32 ahead = (f32)((i32)in->buttons[KEY_W].is_pressed - (i32)in->buttons[KEY_S].is_pressed);
+  f32 turn = (f32)((i32)in->buttons[KEY_D].is_pressed - (i32)in->buttons[KEY_A].is_pressed);
   if (in->buttons[KEY_X].pressed_this_frame && !s->hud.confirm_reset) {
     s->walk_mode = !s->walk_mode;
     log_info("Flaris: %", fmt_cstr(s->walk_mode ? "walk" : "run"));
@@ -225,8 +228,10 @@ clicked:
              fmt_i32(p->hp),fmt_i32(p->max_hp));
   if (!s->hud.confirm_reset) {
     ff_play_hud_input(&s->hud,p,in,memory->canvas_width,memory->canvas_height);
-    if (in->buttons[KEY_E].pressed_this_frame && ff_play_pickup(p))
-      log_info("Flaris: collected Penya; balance %",fmt_i32(p->penya));
+    if (s->hud.approach) {
+      s->hud.approach = false;
+      ff_interact_click(&s->interact,p,(FfPick){.mob=p->target});
+    }
     for (i32 i=0; i<4; i++) {
       if (walk && in->buttons[KEY_1+i].pressed_this_frame) ff_play_allocate(p,i);
     }
