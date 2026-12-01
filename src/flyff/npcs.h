@@ -1,0 +1,479 @@
+#ifndef FLYFF_NPCS_H
+#define FLYFF_NPCS_H
+
+// Flaris town NPCs: CWndWorld::ShowMoverMenu, CWndMenu, CWndDialog (APP_DIALOG_EX) and the
+// WorldDialog scripts, translated from NukeZero/Flyff-v15 937ca24f. The script half stands in for the
+// world server: ff_npc_run is CNpcProperty::RunDialog (NpcProperty.cpp L67-96) and each op is the
+// RunScriptFunc the server would send and CDPClient::OnRunScriptFunc (Neuz/DPClient.cpp L14202) applies.
+
+#include "models.h"
+#include "world.h"
+
+typedef struct { CString caption; u32 id; } FfNpcMenu;
+typedef struct {
+  u32 type_id, index;
+  v3 position;
+  CString key, name;
+  i32 portrait, portrait_w, portrait_h;
+  u32 first_menu, menu_count;
+  b32 character;
+  i32 script;
+  u32 source_quests;
+} FfNpc;
+typedef struct { CString name; u32 first_fn, fn_count; } FfNpcScript;
+typedef struct { u32 key, first_op, op_count; CString needs; } FfNpcFn;
+typedef struct { i32 op, a, b; } FfNpcOp;
+typedef struct { i32 x, y, w, h; } FfNpcRect;
+typedef struct {
+  i32 plate, w, h;
+  CString title, group;
+  FfNpcRect text, keys, portrait, enter, group_rect;
+  i32 enter_tex[4];
+} FfNpcDialogWindow;
+enum { FF_NPC_SAY, FF_NPC_ADDKEY, FF_NPC_SPEAK, FF_NPC_EXIT, FF_NPC_LAUNCHQUEST, FF_NPC_REMOVEALLKEY, FF_NPC_REMOVEKEY };
+#include "private/npcs.inc"
+
+enum { FF_NPC_PAGES = 8, FF_NPC_PAGE_TEXT = 1200, FF_NPC_KEYS = 32, FF_NPC_MENU_MAX = 32, FF_NPC_Z = 600 };
+
+typedef struct { CString word, key; FfAppletRect rect; } FfNpcKey;
+
+typedef struct {
+  i32 menu_npc, menu_items[FF_NPC_MENU_MAX], menu_count, menu_hover;
+  FfAppletRect menu_rect;
+  i32 dialog_npc, page, page_count, key_count, key_selected, key_hover, laid_out;
+  char pages[FF_NPC_PAGES][FF_NPC_PAGE_TEXT];
+  FfNpcKey keys[FF_NPC_KEYS];
+  b32 say;
+  CString group;
+  f32 x, y, drag_x, drag_y, timer;
+  b32 placed, dragging;
+  i32 open_window;
+} FfNpcs;
+
+static void ff_npcs_init(FfNpcs *n) {
+  *n = (FfNpcs){.menu_npc = -1, .dialog_npc = -1, .key_selected = -1, .key_hover = -1, .menu_hover = -1};
+}
+
+static b32 ff_npc_streq(CString a, CString b) {
+  if (!a || !b) return a == b;
+  while (*a && *a == *b) ++a, ++b;
+  return *a == *b;
+}
+
+// several NPCs share one model, so the placement is matched by position as well as typed index
+static const FfModelInstance *ff_npc_instance(const FlyffWorldState *world, const FfNpc *npc) {
+  for (u32 s = 0; s < ARRAY_SIZE(world->slots); s++) {
+    const FlyffTileSlot *slot = &world->slots[s];
+    if (!slot->tile || !slot->objects) continue;
+    for (u32 j = 0; j < slot->spawned; j++) {
+      const FlyffPlacement *p = &slot->tile->placements[j];
+      if (p->type_id == npc->type_id && p->index == npc->index &&
+          v3_distancesq(p->transform.position, npc->position) < 1e-4f)
+        return slot->objects[j].count ? &slot->objects[j] : NULL;
+    }
+  }
+  return NULL;
+}
+
+static i32 ff_npc_pick(const FlyffWorldState *world, EcsWorld *ecs, RendererState *renderer, v3 origin, v3 dir,
+                       f32 *limit) {
+  i32 hit = -1;
+  for (i32 i = 0; i < FF_NPC_COUNT; ++i) {
+    const FfModelInstance *model = ff_npc_instance(world, &ff_npcs[i]);
+    if (!model) continue;
+    f32 t = ff_interact_model(ecs, renderer, model, origin, dir, *limit);
+    if (t < *limit) *limit = t, hit = i;
+  }
+  return hit;
+}
+
+// CWndWorld::GetBoundRect: the screen rectangle of the mover's world bounds
+static FfAppletRect ff_npc_screen_bounds(EcsWorld *ecs, RendererState *renderer, const FfModelInstance *model,
+                                         const Camera *camera, f32 w, f32 h) {
+  f32 x0 = w, y0 = h, x1 = 0, y1 = 0;
+  Camera view = *camera;
+  for (u32 j = 0; model && j < model->count; j++) {
+    const EcsModelInstance *draw = ecs_component_get(ecs, model->draws[j].entity, EcsModelInstance);
+    const RendererModelInstance *inst = draw ? renderer_model_instance(renderer, draw->instance) : NULL;
+    if (!inst) continue;
+    aabb b = inst->world_bounds;
+    for (i32 c = 0; c < 8; ++c) {
+      vec3 p = {c & 1 ? b.max.x : b.min.x, c & 2 ? b.max.y : b.min.y, c & 4 ? b.max.z : b.min.z};
+      f32 sp[2];
+      camera_project_to_screen(view.view_proj, p, w, h, sp);
+      x0 = m_minf(x0, sp[0]), y0 = m_minf(y0, sp[1]), x1 = m_maxf(x1, sp[0]), y1 = m_maxf(y1, sp[1]);
+    }
+  }
+  return x1 < x0 ? (FfAppletRect){(i32)(w / 2), (i32)(h / 2), 0, 0} : (FfAppletRect){(i32)x0, (i32)y0, (i32)(x1 - x0), (i32)(y1 - y0)};
+}
+
+// ---------- server half: CNpcProperty::RunDialog and the NpcScriptHelper bodies ----------
+
+static i32 ff_npc_key_index(CString key) {
+  for (u32 i = 0; i < ARRAY_SIZE(ff_npc_keys); ++i)
+    if (ff_npc_keys[i] < FF_NPC_LINE_COUNT && ff_npc_streq(ff_npc_lines[ff_npc_keys[i]], key)) return (i32)ff_npc_keys[i];
+  return -1;
+}
+
+static const FfNpcFn *ff_npc_find(i32 script, CString key) {
+  i32 index = ff_npc_key_index(key);
+  if (script < 0 || index < 0) return NULL;
+  const FfNpcScript *sc = &ff_npc_scripts[script];
+  for (u32 i = 0; i < sc->fn_count; ++i)
+    if (ff_npc_fns[sc->first_fn + i].key == (u32)index) return &ff_npc_fns[sc->first_fn + i];
+  return NULL;
+}
+
+static CString ff_npc_line(i32 i) { return i >= 0 && i < FF_NPC_LINE_COUNT ? ff_npc_lines[i] : ""; }
+
+// CWndDialog::Say (WndDialog.cpp L423-450): "  " + text with each literal \n made a line break.
+// ParsingString (L452-560) shows a [word][key] pair as the bold word and hides the key.
+static void ff_npc_say(FfNpcs *n, CString text) {
+  if (n->page_count >= FF_NPC_PAGES) return;
+  char *out = n->pages[n->page_count++];
+  u32 o = 0;
+  out[o++] = ' ', out[o++] = ' ';
+  for (u32 i = 0; text[i] && o + 8 < FF_NPC_PAGE_TEXT; ++i) {
+    if (text[i] == '\\' && text[i + 1] == 'n') { out[o++] = '\n'; out[o++] = ' '; out[o++] = ' '; ++i; continue; }
+    if (text[i] == '[') {
+      out[o++] = '#', out[o++] = 'b';
+      while (text[i + 1] && text[i + 1] != ']' && o + 8 < FF_NPC_PAGE_TEXT) out[o++] = text[++i];
+      out[o++] = '#', out[o++] = 'n', out[o++] = 'b';
+      if (text[i + 1] == ']') ++i;
+      if (text[i + 1] == '[')
+        while (text[i + 1] && text[++i] != ']') {}
+      continue;
+    }
+    out[o++] = text[i];
+  }
+  out[o] = 0;
+  n->say = true;
+  n->page = 0;
+  n->laid_out = 0;
+}
+
+// CWndDialog::AddKeyButton (WndDialog.cpp L725-745) ignores a word that is already listed
+static void ff_npc_add_key(FfNpcs *n, CString word, CString key) {
+  for (i32 i = 0; i < n->key_count; ++i)
+    if (ff_npc_streq(n->keys[i].word, word)) return;
+  if (n->key_count < FF_NPC_KEYS) n->keys[n->key_count++] = (FfNpcKey){word, key, {0, 0, 0, 0}};
+  n->laid_out = 0;
+}
+
+static void ff_npc_run(FfNpcs *n, FfApplets *a, CString key, i32 depth);
+
+// __QuestEnd (ScriptHelper.cpp L518-662): keys from #addKey, then the quest lists, then the greeting
+static void ff_npc_quest_end(FfNpcs *n, FfApplets *a, i32 depth) {
+  const FfNpc *npc = &ff_npcs[n->dialog_npc];
+  n->key_count = 0;
+  ff_npc_run(n, a, "#addKey", depth + 1);
+  if (npc->source_quests) {
+    log_info("Flaris: npc % quest list not evaluated (% source quests); greeting not run", fmt_cstr(npc->key),
+             fmt_u32(npc->source_quests));
+    return;
+  }
+  ff_npc_run(n, a, "#noQuest", depth + 1);
+}
+
+static void ff_npc_run(FfNpcs *n, FfApplets *a, CString key, i32 depth) {
+  if (n->dialog_npc < 0 || depth > 4) return;
+  const FfNpc *npc = &ff_npcs[n->dialog_npc];
+  if (npc->script < 0) {
+    log_info("Flaris: npc % has no translated dialog script; key % not run", fmt_cstr(npc->key), fmt_cstr(key));
+    return;
+  }
+  const FfNpcFn *fn = ff_npc_find(npc->script, key);
+  CString name = ff_npc_scripts[npc->script].name;
+  if (!fn) {
+    log_info("Flaris: npc script % has no function for key %", fmt_cstr(name), fmt_cstr(key));
+    return;
+  }
+  if (fn->needs) {
+    log_info("Flaris: npc script %_% not run (needs %)", fmt_cstr(name), fmt_u32(fn->key), fmt_cstr(fn->needs));
+    return;
+  }
+  log_info("Flaris: npc script %_% runs for key %", fmt_cstr(name), fmt_u32(fn->key), fmt_cstr(key));
+  for (u32 i = 0; i < fn->op_count && n->dialog_npc >= 0; ++i) {
+    const FfNpcOp *op = &ff_npc_ops[fn->first_op + i];
+    switch (op->op) {
+    case FF_NPC_SAY:
+      ff_npc_say(n, ff_npc_line(op->a));
+      log_info("Flaris: npc say line %", fmt_i32(op->a));
+      break;
+    case FF_NPC_ADDKEY: {
+      CString word = ff_npc_line(op->a), k = op->b >= 0 ? ff_npc_line(op->b) : word;
+      // the server's AddKey drops a key the script has no function for (ScriptLib.cpp L95-112)
+      if (!ff_npc_find(npc->script, k)) {
+        log_info("Flaris: npc key error % %", fmt_cstr(name), fmt_cstr(k));
+        break;
+      }
+      ff_npc_add_key(n, word, k);
+      break;
+    }
+    case FF_NPC_SPEAK: {
+      // CDPClient::OnChat puts "name : text" in the chat window (DPClient.cpp)
+      Allocator ta = FF_APPLET_ALLOC();
+      String line = str_format(&ta, "% : %", fmt_cstr(npc->name), fmt_cstr(ff_npc_line(op->a)));
+      ff_applets_line(a, line.value, 0xffffffff);
+      log_info("Flaris: npc speak line %", fmt_i32(op->a));
+      break;
+    }
+    case FF_NPC_EXIT:
+      log_info("Flaris: npc dialog closed by script");
+      n->dialog_npc = -1;
+      break;
+    case FF_NPC_LAUNCHQUEST:
+      ff_npc_quest_end(n, a, depth);
+      break;
+    case FF_NPC_REMOVEALLKEY:
+      n->key_count = 0;
+      break;
+    case FF_NPC_REMOVEKEY:
+      for (i32 k = 0; k < n->key_count; ++k)
+        if (ff_npc_streq(n->keys[k].key, ff_npc_line(op->a))) {
+          for (i32 j = k; j + 1 < n->key_count; ++j) n->keys[j] = n->keys[j + 1];
+          --n->key_count;
+          break;
+        }
+      break;
+    }
+  }
+  n->laid_out = 0;
+}
+
+// CWndDialog::RunScript after BeginText: the page list empties and further clicks wait one second
+static void ff_npc_request(FfNpcs *n, FfApplets *a, CString key) {
+  n->page_count = n->page = 0;
+  n->timer = 1.0f;
+  ff_npc_run(n, a, key && key[0] ? key : "#init", 0);
+}
+
+// ---------- client half ----------
+
+static void ff_npc_command(FfNpcs *n, FfApplets *a, i32 npc, u32 id) {
+  const FfNpc *def = &ff_npcs[npc];
+  n->menu_npc = -1;
+  if (id == FF_MMI_DIALOG) {
+    // MMI_DIALOG (WndWorld.cpp L5163-5179); CWndDialog::OnInitialUpdate closes the inventory and
+    // titles the group box with TID_GAME_DIALOG (WndDialog.cpp L242-312)
+    ff_applets_close(a, 1003);
+    n->dialog_npc = npc;
+    n->key_count = 0;
+    n->key_selected = -1;
+    n->say = false;
+    n->group = ff_npc_dialog.group;
+    n->placed = false;
+    log_info("Flaris: npc dialog open % (%)", fmt_cstr(def->key), fmt_cstr(def->script >= 0 ? ff_npc_scripts[def->script].name : "no script"));
+    ff_npc_request(n, a, "");
+    return;
+  }
+  if (id == FF_MMI_BANKING) {
+    n->open_window = 396;
+    log_info("Flaris: npc command banking on %", fmt_cstr(def->key));
+    return;
+  }
+  log_info("Flaris: npc command % on % not run", fmt_u32(id), fmt_cstr(def->key));
+}
+
+// CWndWorld::ShowMoverMenu (WndWorld.cpp L6517-6709). Returns false when the NPC is out of the 20 m
+// menu range, where the caller walks to it instead (SetDestObj) and a later click opens the menu.
+static b32 ff_npc_click(FfNpcs *n, FfApplets *a, UISystem *ui, i32 npc, v3 player, b32 base_job,
+                        FfAppletRect bound) {
+  const FfNpc *def = &ff_npcs[npc];
+  f32 d = v3_distancesq(def->position, player);
+  log_info("Flaris: npc click % (%) distance %", fmt_cstr(def->key), fmt_cstr(def->name), fmt_i32((i32)m_sqrtf(d)));
+  if (d >= (f32)FF_NPC_MENU_RANGE * FF_NPC_MENU_RANGE) return false;
+  if (!def->character) return true;
+  n->menu_npc = -1;
+  if (def->menu_count <= 1) {
+    ff_npc_command(n, a, npc, def->menu_count ? ff_npc_menus[def->first_menu].id : FF_MMI_DIALOG);
+    return true;
+  }
+  n->menu_count = 0;
+  f32 large = 0;
+  for (u32 i = 0; i < def->menu_count && n->menu_count < FF_NPC_MENU_MAX; ++i) {
+    const FfNpcMenu *m = &ff_npc_menus[def->first_menu + i];
+    // MMI_GUILDBANKING needs a guild; MMI_ARENA_ENTER needs a job past the base one
+    if (m->id == FF_MMI_GUILDBANKING || (m->id == FF_MMI_ARENA_ENTER && base_job)) continue;
+    n->menu_items[n->menu_count++] = (i32)(def->first_menu + i);
+    large = m_maxf(large, ff_tut_width(ui, m->caption, ff_tut_strlen(m->caption), 12) + 60);
+  }
+  // CWndMenu::AppendMenu: rows 22 px apart, window 10 + 22 n tall, at the bound's right/top
+  n->menu_rect = (FfAppletRect){bound.x + bound.w, bound.y, (i32)large, 10 + 22 * n->menu_count};
+  n->menu_npc = npc;
+  n->menu_hover = -1;
+  Allocator ta = FF_APPLET_ALLOC();
+  String ids = STR_FROM_CSTR("");
+  for (i32 i = 0; i < n->menu_count; ++i) ids = str_format(&ta, "%%%", fmt_str(ids), fmt_cstr(i ? "," : ""),
+                                                          fmt_u32(ff_npc_menus[n->menu_items[i]].id));
+  log_info("Flaris: npc menu % at %,% size %,% items %", fmt_cstr(def->key), fmt_i32(n->menu_rect.x),
+           fmt_i32(n->menu_rect.y), fmt_i32(n->menu_rect.w), fmt_i32(n->menu_rect.h), fmt_str(ids));
+  return true;
+}
+
+static FfAppletRect ff_npc_menu_row(const FfNpcs *n, i32 i) {
+  return (FfAppletRect){n->menu_rect.x + 3 + 2, n->menu_rect.y + 3 + 2 + 22 * i, n->menu_rect.w - 6, 20};
+}
+
+static FfAppletRect ff_npc_frame(const FfNpcs *n) {
+  return (FfAppletRect){(i32)n->x, (i32)n->y, ff_npc_dialog.w, ff_npc_dialog.h};
+}
+
+static FfAppletRect ff_npc_at(const FfNpcs *n, FfNpcRect r) {
+  return (FfAppletRect){(i32)n->x + r.x, (i32)n->y + r.y, r.w, r.h};
+}
+
+static b32 ff_npcs_over(const FfNpcs *n, const InputSystem *in) {
+  f32 x = in->mouse_pos.x, y = in->mouse_pos.y;
+  return (n->menu_npc >= 0 && ff_applet_inside(n->menu_rect, x, y)) || n->dialog_npc >= 0;
+}
+
+// Returns true when the mouse belongs to the menu or the (modal) dialog this frame.
+static b32 ff_npcs_input(FfNpcs *n, FfApplets *a, const InputSystem *in, f32 w, f32 h, f32 dt) {
+  f32 x = in->mouse_pos.x, y = in->mouse_pos.y;
+  b32 press = in->buttons[MOUSE_LEFT].pressed_this_frame, release = in->buttons[MOUSE_LEFT].released_this_frame;
+  n->timer = m_maxf(0, n->timer - dt);
+  if (n->menu_npc >= 0) {
+    n->menu_hover = -1;
+    for (i32 i = 0; i < n->menu_count; ++i)
+      if (ff_applet_inside(ff_npc_menu_row(n, i), x, y)) n->menu_hover = i;
+    if (press) {
+      i32 npc = n->menu_npc;
+      n->menu_npc = -1;
+      if (n->menu_hover >= 0) {
+        ff_npc_command(n, a, npc, ff_npc_menus[n->menu_items[n->menu_hover]].id);
+        return true;
+      }
+      log_info("Flaris: npc menu closed");
+    }
+    if (ff_applet_inside(n->menu_rect, x, y)) return true;
+  }
+  if (n->dialog_npc < 0) return false;
+  if (!n->placed) {
+    // centred horizontally at y = 10 (CWndDialog::OnInitialUpdate)
+    n->x = m_floorf((w - (f32)ff_npc_dialog.w) / 2), n->y = 10, n->placed = true;
+  }
+  FfAppletRect f = ff_npc_frame(n);
+  if (n->dragging) {
+    if (in->buttons[MOUSE_LEFT].is_pressed) {
+      n->x = m_clampf(x - n->drag_x, -(f32)f.w + 40, w - 40), n->y = m_clampf(y - n->drag_y, 0, h - 24);
+      return true;
+    }
+    n->dragging = false;
+  }
+  n->key_hover = -1;
+  for (i32 i = 0; i < n->key_count; ++i)
+    if (ff_applet_inside(n->keys[i].rect, x, y)) n->key_hover = i;
+  if (press && ff_applet_inside(f, x, y)) {
+    if (ff_applet_inside(ff_applet_close_rect(f), x, y)) {
+      log_info("Flaris: npc dialog closed");
+      n->dialog_npc = -1;
+      return true;
+    }
+    if (y < f.y + 22) n->dragging = true, n->drag_x = x - f.x, n->drag_y = y - f.y;
+    return true;
+  }
+  if (release && ff_applet_inside(f, x, y)) {
+    FfAppletRect enter = ff_npc_at(n, ff_npc_dialog.enter);
+    if (n->page + 1 < n->page_count && ff_applet_inside(enter, x, y)) {
+      ++n->page;
+      n->laid_out = 0;
+      log_info("Flaris: npc dialog page %/%", fmt_i32(n->page + 1), fmt_i32(n->page_count));
+      return true;
+    }
+    // CWndDialog::OnLButtonUp (WndDialog.cpp L212-290): keys wait for the one-second script timer
+    if (n->key_hover >= 0 && n->timer <= 0) {
+      FfNpcKey k = n->keys[n->key_hover];
+      n->key_selected = n->key_hover;
+      n->group = k.word;
+      n->say = false;
+      log_info("Flaris: npc key % (%)", fmt_cstr(k.word), fmt_cstr(k.key));
+      ff_npc_request(n, a, k.key);
+    }
+  }
+  return true;
+}
+
+// CWndDialog::MakeKeyButton (__IMPROVE_QUEST_INTERFACE): text width + 16, rows font height + 6
+static void ff_npc_layout_keys(FfNpcs *n, UISystem *ui) {
+  FfAppletRect area = ff_npc_at(n, ff_npc_dialog.keys);
+  i32 x = 0, y = 0, row = 12 + 6;
+  for (i32 i = 0; i < n->key_count; ++i) {
+    i32 cx = (i32)ff_tut_width(ui, n->keys[i].word, ff_tut_strlen(n->keys[i].word), 12) + 16;
+    FfAppletRect r = {area.x + x, area.y + y * row, cx, 14};
+    if (r.x + r.w > area.x + area.w) x = 0, ++y, r = (FfAppletRect){area.x, area.y + y * row, cx, 14};
+    n->keys[i].rect = r;
+    x = r.x - area.x + cx;
+  }
+  if (n->laid_out) return;
+  n->laid_out = 1;
+  for (i32 i = 0; i < n->key_count; ++i)
+    log_info("Flaris: npc dialog key % % at %,%", fmt_i32(i), fmt_cstr(n->keys[i].word),
+             fmt_i32(n->keys[i].rect.x + n->keys[i].rect.w / 2), fmt_i32(n->keys[i].rect.y + 7));
+  log_info("Flaris: npc dialog state npc % page %/% keys % text %", fmt_cstr(ff_npcs[n->dialog_npc].key),
+           fmt_i32(n->page_count ? n->page + 1 : 0), fmt_i32(n->page_count), fmt_i32(n->key_count),
+           fmt_i32(n->say && n->page_count ? (i32)ff_tut_strlen(n->pages[n->page]) : 0));
+}
+
+static void ff_npcs_draw(FfNpcs *n, const FfMedia *m, UISystem *ui, f32 mx, f32 my) {
+  if (n->dialog_npc >= 0 && n->placed) {
+    i16 z = FF_NPC_Z;
+    const FfNpc *npc = &ff_npcs[n->dialog_npc];
+    FfAppletRect f = ff_npc_frame(n);
+    ff_applet_pic(m, f, ff_npc_dialog.plate, z);
+    ff_applet_label((FfAppletRect){f.x + 10, f.y + 3, f.w - 50, 18}, cstr_to_str(ff_npc_dialog.title), 13,
+                    (HzUIColor){255,255,255,255}, (i16)(z + 1));
+    FfAppletRect close = ff_applet_close_rect(f);
+    ff_applet_pic(m, close, ff_applet_close_tex[ff_applet_inside(close, mx, my) ? 1 : 0], (i16)(z + 2));
+    FfAppletRect g = ff_npc_at(n, ff_npc_dialog.group_rect);
+    // the group box title is drawn in ARGB(255,128,0,64), centred (WSS_ALIGNHCENTER)
+    f32 gw = ff_tut_width(ui, n->group, ff_tut_strlen(n->group), 12);
+    ff_tut_text((f32)g.x + m_maxf(0, ((f32)g.w - gw) / 2), (f32)g.y + 3, gw + 2, 16, n->group, ff_tut_strlen(n->group),
+                0xff800040u, 0, 12, (i16)(z + 1));
+    if (npc->portrait >= 0) {
+      FfAppletRect p = ff_npc_at(n, ff_npc_dialog.portrait);
+      ff_applet_pic(m, (FfAppletRect){p.x, p.y, npc->portrait_w, npc->portrait_h}, npc->portrait, (i16)(z + 1));
+    }
+    if (n->say && n->page < n->page_count) {
+      FfAppletRect t = ff_npc_at(n, ff_npc_dialog.text);
+      FfTutFlow flow;
+      ff_tut_flow_in(ui, &flow, n->pages[n->page], (f32)t.w, 12, 0xff000000u);
+      for (i32 i = 0; i < flow.lines_used && (i + 1) * 18 <= t.h + 4; ++i)
+        for (i32 k = 0; k < flow.lines[i].count; ++k) {
+          const FfTutSpan *s = &flow.spans[flow.lines[i].first + k];
+          ff_tut_text((f32)t.x + s->x, (f32)t.y + (f32)i * 18, s->w + 1, 18, s->s, s->len, s->color, s->weight, 12,
+                      (i16)(z + 1));
+        }
+    }
+    if (n->page + 1 < n->page_count) {
+      FfAppletRect e = ff_npc_at(n, ff_npc_dialog.enter);
+      ff_applet_pic(m, e, ff_npc_dialog.enter_tex[ff_applet_inside(e, mx, my) ? 1 : 0], (i16)(z + 2));
+    }
+    ff_npc_layout_keys(n, ui);
+    for (i32 i = 0; i < n->key_count; ++i) {
+      const FfNpcKey *k = &n->keys[i];
+      // selected 0xff8000ff, hovered 0xff1010ff with an underline, otherwise 0xff505050
+      u32 color = i == n->key_hover ? 0xff1010ffu : i == n->key_selected ? 0xff8000ffu : 0xff505050u;
+      ff_tut_text((f32)k->rect.x, (f32)k->rect.y, (f32)k->rect.w, 16, k->word, ff_tut_strlen(k->word), color, 700, 12,
+                  (i16)(z + 1));
+      if (i == n->key_hover)
+        ff_tut_fill((f32)k->rect.x, (f32)k->rect.y + 14, (f32)k->rect.w - 16, 1, color, (i16)(z + 1));
+    }
+  }
+  if (n->menu_npc >= 0) {
+    // CWndMenu::PaintFrame / OnEraseBkgnd and the WBS_MENUITEM branch of CWndButton::OnDraw
+    i16 z = FF_NPC_Z + 50;
+    FfAppletRect r = n->menu_rect;
+    ff_tut_fill((f32)r.x, (f32)r.y, (f32)r.w, (f32)r.h, 0xffe2c6b5u, z);
+    ff_tut_fill((f32)r.x + 3, (f32)r.y + 3, (f32)r.w - 6, (f32)r.h - 6, 0xffffffffu, (i16)(z + 1));
+    for (i32 i = 0; i < n->menu_count; ++i) {
+      FfAppletRect row = ff_npc_menu_row(n, i);
+      if (i == n->menu_hover) ff_tut_fill((f32)row.x, (f32)row.y, (f32)row.w, (f32)row.h, 0x9bc8c8c8u, (i16)(z + 2));
+      CString caption = ff_npc_menus[n->menu_items[i]].caption;
+      ff_tut_text((f32)row.x + 24, (f32)row.y + 4, (f32)row.w - 24, 16, caption, ff_tut_strlen(caption), 0xff000000u, 0, 12,
+                  (i16)(z + 3));
+    }
+  }
+}
+
+#endif

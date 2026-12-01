@@ -89,10 +89,11 @@ def write_project(pack, selection, project):
         from .play_hud import prepare_play_hud
         from .guide_applets import prepare_guide_applets
         from .guide_npcs import prepare_guide_npcs
+        from .npcs import prepare_npcs
         from .tutorial_data import prepare_tutorial
         headers.extend(["navigation.h", "collision.h", "play_interact.h", "play_sim.h", "play_hud.h", "play_equipment.h",
                         "play_controls.h", "tutorial.h", "guide.h", "guide_applets.h",
-                        "guide_npcs.h", "effects.h"])
+                        "guide_npcs.h", "npcs.h", "effects.h"])
         selection, tables["play.inc"] = prepare_play(pack, selection)
         tables["equipment.inc"], equipment_keys = prepare_equipment(pack, selection)
         tables["play_hud.inc"], hud_refs, textures = prepare_play_hud(pack, selection)
@@ -100,7 +101,10 @@ def write_project(pack, selection, project):
         textures.extend(applet_textures)
         tables["tutorial.inc"], tutorial_refs = prepare_tutorial(pack, textures)
         tables["guide_npcs.inc"], npc_refs, _gates = prepare_guide_npcs(pack, selection)
-        hud_refs |= tutorial_refs | applet_refs | npc_refs
+        selection, tables["npcs.inc"], town_refs, town_textures, town = prepare_npcs(pack, selection, textures)
+        textures.extend(town_textures)
+        (project / "npcs-report.json").write_text(json.dumps(town, indent=1) + "\n")
+        hud_refs |= tutorial_refs | applet_refs | npc_refs | town_refs
     for name in headers:
         shutil.copyfile(src / name, private.parent / name)
     world, terrain, keys = prepare_world(pack, selection)

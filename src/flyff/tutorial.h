@@ -149,8 +149,9 @@ static void ff_tut_run(FfTutFlow *f, UISystem *ui, const char *s, u32 n, u32 col
   }
 }
 
-static void ff_tut_flow(UISystem *ui, FfTutFlow *f, const char *text, f32 width, f32 size) {
-  u32 color = FF_TUT_TEXT_COLOR, n = ff_tut_strlen(text), i = 0, run = 0;
+// CEditString markup (#b, #cAARRGGBB, #nb, #nc, #u, #nu) over a base colour that #nc restores
+static void ff_tut_flow_in(UISystem *ui, FfTutFlow *f, const char *text, f32 width, f32 size, u32 base) {
+  u32 color = base, n = ff_tut_strlen(text), i = 0, run = 0;
   u16 weight = 0;
   f->spans_used = f->lines_used = 0;
   if (!n || width <= 0) return;
@@ -162,7 +163,7 @@ static void ff_tut_flow(UISystem *ui, FfTutFlow *f, const char *text, f32 width,
     u32 argb = 0, skip = 0, next_color = color;
     u16 next_weight = weight;
     if (text[i + 1] == 'c' && ff_tut_hex(text + i + 2, n - i - 2, &argb)) { next_color = argb; skip = 10; }
-    else if (text[i + 1] == 'n' && text[i + 2] == 'c') { next_color = FF_TUT_TEXT_COLOR; skip = 3; }
+    else if (text[i + 1] == 'n' && text[i + 2] == 'c') { next_color = base; skip = 3; }
     else if (text[i + 1] == 'n' && text[i + 2] == 'b') { next_weight = 0; skip = 3; }
     else if (text[i + 1] == 'n' && text[i + 2] == 'u') { skip = 3; }
     else if (text[i + 1] == 'b') { next_weight = 700; skip = 2; }
@@ -179,6 +180,10 @@ static void ff_tut_flow(UISystem *ui, FfTutFlow *f, const char *text, f32 width,
   }
   ff_tut_run(f, ui, text + run, n - run, color, weight, size, width);
   while (f->lines_used > 1 && !f->lines[f->lines_used - 1].count) f->lines_used--;
+}
+
+static void ff_tut_flow(UISystem *ui, FfTutFlow *f, const char *text, f32 width, f32 size) {
+  ff_tut_flow_in(ui, f, text, width, size, FF_TUT_TEXT_COLOR);
 }
 
 static const FfGuideStep *ff_tut_step(const FfTutorial *t) {

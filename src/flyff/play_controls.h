@@ -32,7 +32,7 @@ static void ff_play_start_session(FlyffRuntime *s, b32 assist) {
   s->play.position = s->focus;
   ff_applets_attach(&s->applets, &s->hud);
   ff_applets_start(&s->applets);
-  ff_guide_npcs_init(&s->npcs);
+  ff_npcs_init(&s->town);
   if (!ff_coll_ready) ff_collision_init();
   ff_tutorial_start(&s->tutorial, 1, 0, assist ? 2 : 0, 0);
   log_info("Flaris: % session; % native respawn groups", fmt_cstr(assist ? "Assist training" : "Vagrant"),
@@ -140,15 +140,18 @@ static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_ov
     // a Penya pile is a few centimetres tall, so a click on the ground beside it also takes it
     for (FfPlayCoin *c=p->coins; ground && pick.mob < 0 && !pick.coin && c; c=c->next)
       if (ff_play_coin_live(p,c) && ff_play_xz(hit,c->pos) < .8f*.8f) pick.coin = c->serial;
-    v3 npc_at, npc_dest;
-    const FfModelInstance *npc = ff_guide_instance(&s->field,&ff_guide_bank,&npc_at);
-    if (pick.mob < 0 && !pick.coin && npc &&
-        ff_interact_model(s->ecs,s->renderer,npc,origin,dir,limit) < limit) {
+    f32 npc_limit = limit;
+    i32 npc = pick.mob < 0 && !pick.coin ? ff_npc_pick(&s->field,s->ecs,s->renderer,origin,dir,&npc_limit) : -1;
+    if (npc >= 0) {
       ff_interact_cancel(&s->interact);
-      u32 window = ff_guide_bank_click(&s->npcs,&s->field,s->focus,&npc_dest);
-      log_info("Flaris: npc click -> %", fmt_cstr(ff_guide_bank.name));
-      if (window) ff_applets_open(&s->applets,(i32)window);
-      else { s->navigating = true; s->destination = npc_dest; }
+      FfAppletRect bound = ff_npc_screen_bounds(s->ecs,s->renderer,ff_npc_instance(&s->field,&ff_npcs[npc]),&s->camera,
+                                                (f32)memory->canvas_width,(f32)memory->canvas_height);
+      // in range ShowMoverMenu calls ClearDest; out of range SetDestObj walks to the NPC
+      s->navigating = !ff_npc_click(&s->town,&s->applets,s->ui,npc,s->focus,!p->assist,bound);
+      if (s->navigating) {
+        s->destination = ff_npcs[npc].position;
+        log_info("Flaris: npc click -> walk to %", fmt_cstr(ff_npcs[npc].key));
+      }
       goto clicked;
     }
     ff_interact_click(&s->interact,p,pick);
@@ -275,11 +278,6 @@ clicked:
     if (playing == 1) ff_model_speed(s->ecs,&s->player,p->player_motion ? p->motion_speed : 1);
     ff_model_report_pose(s->ecs,s->assets,&s->player);
     ff_equipment_update(s->ecs,s->assets,&s->equipped,&s->player,p->weapon_id);
-  }
-  u32 bank = ff_guide_bank_arrive(&s->npcs,&s->field,s->focus);
-  if (bank) {
-    s->navigating = false;
-    ff_applets_open(&s->applets,(i32)bank);
   }
   ff_media_location(&s->media,s->focus);
 }

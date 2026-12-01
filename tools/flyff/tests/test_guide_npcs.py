@@ -93,7 +93,7 @@ class AuthoredGuideTests(unittest.TestCase):
             self.prepare()
 
     @unittest.skipUnless(shutil.which("cc"), "requires a C compiler")
-    def test_approach_then_native_range_opens_the_bank(self):
+    def test_bank_instance_is_matched_by_position(self):
         text, _, _ = self.prepare()
         work = Path(tempfile.mkdtemp(dir=self.pack.root, prefix="probe"))
         (work / "private").mkdir()

@@ -3,6 +3,8 @@
 typedef int EcsWorld, AssetSystem, FfModelInstance;
 void ff_model_release(EcsWorld *, AssetSystem *, FfModelInstance *);
 i32 ff_model_motion_id(EcsWorld *, AssetSystem *, FfModelInstance *, u32);
+i32 ff_model_play(EcsWorld *, AssetSystem *, FfModelInstance *, const char *, b32, b32);
+void ff_model_speed(EcsWorld *, FfModelInstance *, f32);
 b32 ff_model_spawn_binding(EcsWorld *, AssetSystem *, u32, u32, i32, Transform, FfModelInstance *);
 b32 ff_model_spawn_asset(EcsWorld *, AssetSystem *, CString, Transform, FfModelInstance *);
 

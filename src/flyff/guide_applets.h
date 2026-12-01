@@ -93,9 +93,11 @@ static FfAppletRect ff_applet_close_rect(FfAppletRect w) {
   return (FfAppletRect){w.x + w.w - 23, w.y + 4, 16, 16};
 }
 
+// Condition and Navigator are drawn and hit-tested by the HUD, so their applet frames take no clicks
 static i32 ff_applet_top(const FfApplets *a, f32 x, f32 y) {
   for (i32 i = a->depth - 1; i >= 0; --i)
-    if (ff_applet_inside(ff_applet_frame(a, a->order[i]), x, y)) return a->order[i];
+    if (!ff_applet_windows[a->order[i]].owned && ff_applet_inside(ff_applet_frame(a, a->order[i]), x, y))
+      return a->order[i];
   return -1;
 }
 

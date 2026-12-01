@@ -167,12 +167,14 @@ def run(url, output):
             act("private shop opens from the Start menu", private_shop, None)
 
             def bank():
-                # face Juria with the camera, run to her with W, then click her, as a player would
+                # face Juria with the camera, run to her with W, then click her, as a player would;
+                # Escape first leaves any chat line the earlier chat steps left open, so W walks
+                key("Escape", 1200)
                 turn, last = 1, None
                 for _ in range(100):
                     mark = len(logs)
                     page.wait_for_timeout(6000)
-                    seen = [m for m in logs[mark:] if "Juria on screen at" in m]
+                    seen = [m for m in logs[mark:] if re.search(r"npc on screen \d+ MaFl_Juria at", m)]
                     if not seen:
                         drag_camera(90)
                         continue
@@ -181,11 +183,26 @@ def run(url, output):
                     off = x - size["w"] // 2
                     on_panel = x > size["w"] - 430 and y > size["h"] - 300
                     if distance <= 30 and 60 < x < size["w"] - 60 and 120 < y < size["h"] - 60 and not on_panel:
+                        # in menu range the click opens ShowMoverMenu; Banking is one of its rows
+                        clicked = len(logs)
                         press(x, y, 1200)
-                        for _ in range(30):
+                        for _ in range(15):
                             page.wait_for_timeout(2000)
-                            if any("applet opened 396" in m for m in logs[mark:]):
-                                return
+                            menu = next((re.search(r"npc menu MaFl_Juria at (-?\d+),(-?\d+) size \d+,\d+ items (\S+)", m)
+                                         for m in logs[clicked:] if "npc menu MaFl_Juria" in m), None)
+                            if menu:
+                                items = menu.group(3).split(",")
+                                mx, my = int(menu.group(1)), int(menu.group(2))
+                                press(mx + 20, my + 5 + 22 * items.index("9") + 10, 1200)
+                                for _ in range(15):
+                                    page.wait_for_timeout(2000)
+                                    if any("applet opened 396" in m for m in logs[clicked:]):
+                                        return
+                                break
+                        if any(re.search(r"npc menu (?!MaFl_Juria)", m) for m in logs[clicked:]):
+                            # another mover stood in front of her and took the click; a click outside closes its menu
+                            press(size["w"] // 2, 110, 1200)
+                            key("w", 3000)
                         continue
                     if abs(off) > 120:
                         if last is not None and abs(off) > abs(last):

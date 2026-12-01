@@ -94,27 +94,10 @@ def prepare_guide_npcs(pack, selection):
     banks = {row["blockPath"][0] for row in records if row["op"] == "AddMenu"
              and row["fields"].get("menu") == BANK_MENU}
     _need(banks, "no character declares the native bank menu")
-    mover = _uint(_symbols(pack, "server", "define.h")["OT_MOVER"])
-    world = compile_world(pack, selection)
-    center = tuple(_integer(n, 0, 1023, "tile") for n in selection["tile"])
-    radius = _integer(selection["tile_radius"], 0, 4, "tile_radius")
-    span = CELLS * world.mpu
-    found = []
-    for tile in world.tiles.values():
-        for placement in tile.placements:
-            # a mover belongs to the tile its reflected position floors into; only the
-            # selected window may satisfy the gate, however a world is bucketed later
-            owner = (math.floor(placement.position[0] / span), math.floor(-placement.position[2] / span))
-            if owner != tuple(tile.coord) or max(abs(owner[0] - center[0]), abs(owner[1] - center[1])) > radius:
-                continue
-            if placement.type_id == mover:
-                found.append(placement)
-    row = pack.json(_sidecar(pack, selection))
-    keys = {(p["modelKey"], tuple(p["position_gltf"])): p["mover"]["character_key"]
-            for p in row if p.get("mover")}
+    world, mover, found = window_movers(pack, selection)
     choices = []
-    for placement in found:
-        character = keys.get((placement.model_key, tuple(placement.position)))
+    for placement, row in found:
+        character = (row or {}).get("mover", {}).get("character_key")
         if character in banks:
             dx, dz = placement.position[0] - world.focus[0], placement.position[2] - world.focus[2]
             choices.append((dx * dx + dz * dz, character, placement))
@@ -132,6 +115,29 @@ def prepare_guide_npcs(pack, selection):
              f"  {_cstring(name)},{_cstring(art)},{art_w},{art_h},{_cstring(values[bank['title']['textId']])},"
              f"{menu}u,{bank['id']}u,{_float(MENU_RANGE)}}};", ""]
     return "\n".join(lines), {r.removeprefix("flyff-local/") for r in (icon, art)}, (28, 29)
+
+
+def window_movers(pack, selection):
+    """Every DYO mover the selected tile window owns, with its sidecar row.
+
+    A mover belongs to the tile its reflected position floors into, so only the selected
+    window may satisfy a gate, however a world is bucketed later.
+    """
+    mover = _uint(_symbols(pack, "server", "define.h")["OT_MOVER"])
+    world = compile_world(pack, selection)
+    center = tuple(_integer(n, 0, 1023, "tile") for n in selection["tile"])
+    radius = _integer(selection["tile_radius"], 0, 4, "tile_radius")
+    span = CELLS * world.mpu
+    rows = {(p["modelKey"], tuple(p["position_gltf"])): p for p in pack.json(_sidecar(pack, selection))
+            if p.get("mover")}
+    found = []
+    for tile in world.tiles.values():
+        for placement in tile.placements:
+            owner = (math.floor(placement.position[0] / span), math.floor(-placement.position[2] / span))
+            if (placement.type_id == mover and owner == tuple(tile.coord)
+                    and max(abs(owner[0] - center[0]), abs(owner[1] - center[1])) <= radius):
+                found.append((placement, rows.get((placement.model_key, tuple(placement.position)))))
+    return world, mover, found
 
 
 def _sidecar(pack, selection):

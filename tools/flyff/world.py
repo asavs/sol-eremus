@@ -146,7 +146,11 @@ def _cstring(s):
 def prepare_world(pack, selection):
     world = compile_world(pack, selection)
     focus = ", ".join(map(_float, world.focus))
-    lines = [f"static const i32 ff_world_mpu = {world.mpu};",
+    define = getattr(pack, "tables", {}).get(("server", "define.h"))
+    # a pack without the server's define.h (the authored fixtures) declares no mover type, so no placement matches
+    mover = _integer(define["data"]["symbols"]["OT_MOVER"], 0, 0xffffffff, "OT_MOVER") if define else 0xffffffff
+    lines = [f"#define FF_OT_MOVER {mover}u",
+             f"static const i32 ff_world_mpu = {world.mpu};",
              f"static const v3 ff_world_start = {{{focus}}};"]
     table = []
     refs, bindings = set(), set()
