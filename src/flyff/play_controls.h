@@ -165,6 +165,12 @@ static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_ov
     } else if (s->navigating) {
       ff_tutorial_event(&s->tutorial, 5, 0, NULL);
       log_info("Flaris: land click -> walk to %,%", fmt_i32((i32)hit.x), fmt_i32((i32)hit.z));
+      f32 hx0 = hit.y, hx1 = hit.y, hz0 = hit.y, hz1 = hit.y;
+      flyff_world_height(hit.x - 0.5f, hit.z, &hx0);
+      flyff_world_height(hit.x + 0.5f, hit.z, &hx1);
+      flyff_world_height(hit.x, hit.z - 0.5f, &hz0);
+      flyff_world_height(hit.x, hit.z + 0.5f, &hz1);
+      ff_effects_move_mark(&s->effects, s->ecs, s->renderer, hit, v3_normalize((v3){hx0 - hx1, 1, hz0 - hz1}));
     } else {
       log_info("Flaris: click missed terrain");
     }

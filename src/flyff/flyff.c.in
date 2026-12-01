@@ -35,6 +35,7 @@ HZ_APP_API size_t app_state_size(void) { return 1; }
 #if FF_PLAYABLE
 #include "navigation.h"
 #include "collision.h"
+#include "effects.h"
 #include "play_equipment.h"
 #include "play_sim.h"
 #include "play_interact.h"
@@ -79,6 +80,7 @@ typedef struct {
   f32 jump_vel, jump_y;
   u32 player_seq;
   f32 report_clock;
+  FfEffects effects;
 #endif
 } FlyffRuntime;
 
@@ -368,6 +370,9 @@ static void scene_step(FlyffRuntime *s, AppMemory *memory) {
                   (f32)memory->canvas_height - 112 - 48, 96, 112);
 #endif
   ff_media_tick(&s->media, memory->dt);
+#if FF_PLAYABLE
+  ff_effects_tick(&s->effects, s->ecs, s->renderer, &s->media);
+#endif
   if (!s->music_reported && handle_is_valid(s->media.music)) {
     u32 frames = 0;
     const f32 *mix = audio_bus_tap(&s->media.audio, AUDIO_BUS_MUSIC, &frames);

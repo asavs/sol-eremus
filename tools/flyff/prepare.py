@@ -77,6 +77,7 @@ def write_project(pack, selection, project):
     original.mkdir(parents=True)
     src = ROOT / "src" / "flyff"
     shutil.copyfile(HERE / "hzproject.hzt", project / "hzproject.hzt")
+    shutil.copytree(HERE / "shaders", project / "shaders")
     shutil.copyfile(src / "flyff.c.in", private.parent / "flyff.c")
     headers = ["world.h", "models.h", "media.h", "browser_ready.h"]
     playable = "gameplay" in selection
@@ -91,7 +92,7 @@ def write_project(pack, selection, project):
         from .tutorial_data import prepare_tutorial
         headers.extend(["navigation.h", "collision.h", "play_interact.h", "play_sim.h", "play_hud.h", "play_equipment.h",
                         "play_controls.h", "tutorial.h", "guide.h", "guide_applets.h",
-                        "guide_npcs.h"])
+                        "guide_npcs.h", "effects.h"])
         selection, tables["play.inc"] = prepare_play(pack, selection)
         tables["equipment.inc"], equipment_keys = prepare_equipment(pack, selection)
         tables["play_hud.inc"], hud_refs, textures = prepare_play_hud(pack, selection)
@@ -105,6 +106,9 @@ def write_project(pack, selection, project):
     world, terrain, keys = prepare_world(pack, selection)
     keys |= equipment_keys
     models, draws = prepare_models(pack, keys, selection)
+    if playable:
+        from .effects import prepare_effects
+        tables["effects.inc"] = prepare_effects(pack, textures)
     media, pixels_sounds = prepare_media(pack, selection, textures) if playable else prepare_media(pack, selection)
     selected = terrain | draws | pixels_sounds | hud_refs
     children = {child for ref in selected for child in dependencies(pack, ref)}
