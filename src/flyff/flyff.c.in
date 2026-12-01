@@ -219,6 +219,10 @@ static void scene_step(FlyffRuntime *s, AppMemory *memory) {
              fmt_i32(s->play.hp), fmt_i32(s->play.max_hp), fmt_i32(s->play.level), fmt_i64(s->play.xp),
              fmt_u32(s->play.kills), fmt_i32(s->play.target), fmt_i32(s->play.penya), fmt_u32(s->applets.open),
              fmt_u32(s->media.unlocked ? 1 : 0));
+    if (in->buttons[KEY_W].is_pressed || in->buttons[KEY_S].is_pressed)
+      log_info("Flaris: move keys held typing % locked % reset % navigating % dt %", fmt_u32(typing ? 1 : 0),
+               fmt_u32(ff_play_movement_locked(&s->play) ? 1 : 0), fmt_u32(s->hud.confirm_reset ? 1 : 0),
+               fmt_u32(s->navigating ? 1 : 0), fmt_f32(memory->dt));
     i32 mob = -1;
     f32 best = 0;
     for (u32 i = 0; i < s->play.count; ++i) {
