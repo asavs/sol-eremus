@@ -199,8 +199,12 @@ def run(url, output):
                     seen = [m for m in logs[mark:] if re.search(r"npc on screen \d+ MaFl_Juria at", m)]
                     if not seen:
                         continue
-                    x, y = (int(v) for v in re.search(r"at (-?\d+),(-?\d+) distance", seen[-1]).groups())
+                    x, y, distance = (int(v) for v in re.search(r"at (-?\d+),(-?\d+) distance (\d+)", seen[-1]).groups())
                     if not (100 < x < size["w"] - 100 and 60 < y < size["h"] - 120):
+                        continue
+                    if distance > 8:
+                        # a click from further out can pass her by and land on the ground behind; close in first
+                        key("w", 2000)
                         continue
                     clicked = len(logs)
                     press(x, y + (0, 14, -14)[attempt % 3], 1200)
@@ -212,6 +216,8 @@ def run(url, output):
                         if menu:
                             break
                     if not menu:
+                        if any("land click" in m for m in logs[clicked:]):
+                            key("Escape", 1200)
                         continue
                     if menu.group(1) != "MaFl_Juria":
                         # another mover stood in front of her and took the click; a click outside closes its menu
