@@ -81,6 +81,8 @@ The normal session starts as a level-one Vagrant. F10 then Enter deliberately st
 
 `tools/flyff/parity/` plays the scenarios in the Captain's `handoffs/parity/scenarios.json` against a sealed Web build with ordinary mouse and keyboard input (`runner.py`), and scores the traces against the original reference traces (`score.py`, one line per scenario: pass or the first differing field). Traces, screenshots and builds are private and never go into Git or Drive. The runner launches headless Chromium only: `--gpu metal` (the default on macOS) uses the Mac GPU without a window, and `--gpu swiftshader` (the default elsewhere) renders in software.
 
+For a long run, `watch.py PROGRESS_MD LOG -- RUNNER_ARGS...` runs the runner and rewrites a progress file after every scenario with its time and end reason (completed, deadline, blocked, harness_error). It stops the run when no scenario finishes for 30 minutes or when two in a row end on a walk deadline.
+
 To score a branch, `branch.py` checks the branch out in its own worktree, prepares and cooks that branch's build, serves it on a free 127.0.0.1 port, plays the named subset with this checkout's runner and writes `WORKDIR/<branch>-<sha>.score.md`:
 
 ```sh

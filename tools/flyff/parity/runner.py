@@ -205,6 +205,7 @@ class Trace:
 class Runner:
     def __init__(self, game, trace, shots, scenario, router=None):
         self.game, self.trace, self.shots, self.scenario, self.router = game, trace, shots, scenario, router
+        self.ended = "completed"
 
     # ---------- target resolution ----------
 
@@ -320,8 +321,14 @@ class Runner:
         for i, (x, z) in enumerate(points):
             last = i == len(points) - 1
             reach = stop * 0.8 if last else 1.0
-            if not self.run_along(x, z, reach, deadline) and                     not self.approach(step, inp, x, z, stop if last else 1.5, deadline) and last:
-                return False
+            if not self.run_along(x, z, reach, deadline) and \
+                    not self.approach(step, inp, x, z, stop if last else 1.5, deadline):
+                if time.monotonic() > deadline:
+                    self.ended = "deadline"
+                    return False
+                if last:
+                    self.ended = "blocked" if self.ended == "completed" else self.ended
+                    return False
         return True
 
     def run_along(self, tx, tz, reach, deadline):
@@ -645,7 +652,7 @@ def main():
                 runner.play()
                 game.listener = None
                 runner.tidy()
-                print(f"{sid} played in {time.monotonic() - started:.0f} s", flush=True)
+                print(f"{sid} played in {time.monotonic() - started:.0f} s, ended {runner.ended}", flush=True)
             except Exception as error:  # a broken scenario still leaves its trace; the next one runs on
                 trace.event("harness_error", {"error": type(error).__name__})
                 print(f"{sid} harness error: {error!r}", flush=True)
