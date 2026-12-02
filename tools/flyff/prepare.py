@@ -93,7 +93,7 @@ def write_project(pack, selection, project):
         from .tutorial_data import prepare_tutorial
         headers.extend(["navigation.h", "collision.h", "play_interact.h", "play_sim.h", "play_hud.h", "play_equipment.h",
                         "play_controls.h", "tutorial.h", "guide.h", "guide_applets.h",
-                        "guide_npcs.h", "npcs.h", "effects.h"])
+                        "guide_npcs.h", "npcs.h", "effects.h", "parity.h"])
         selection, tables["play.inc"] = prepare_play(pack, selection)
         tables["equipment.inc"], equipment_keys = prepare_equipment(pack, selection)
         tables["play_hud.inc"], hud_refs, textures = prepare_play_hud(pack, selection)

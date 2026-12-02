@@ -76,3 +76,19 @@ Use a current desktop Chromium browser with WebGPU in a secure top-level tab. A 
 **Playing:** WASD runs, Shift walks, right-drag orbits, and the wheel zooms. Click the ground to travel; click an original monster to approach and attack. Tab selects the next available target by distance; Space approaches and attacks it. Escape cancels. F1–F9 activate occupied shortcut slots (empty slots do nothing). Drag a skill onto consecutive Action Slot boxes; C runs the queue and right-click removes an entry. E collects nearby dropped Penya. Shift+1 through Shift+4 spend earned stat points on STR, STA, DEX and INT. Enter revives a defeated character at the named Flaris lodestar.
 
 The normal session starts as a level-one Vagrant. F10 then Enter deliberately starts a **new** level-28 Assist practice session to test gathering monsters and Burst Crack without claiming the level was earned. Repeat to start a fresh Vagrant; Escape cancels before the reset. Refreshing the page starts over. Only the chosen native RGN groups are populated: this is local, solo PvE with a bounded set of abilities, not a server, multiplayer world, persistent character or full skill tree.
+
+## Parity scores
+
+`tools/flyff/parity/` plays the scenarios in the Captain's `handoffs/parity/scenarios.json` against a sealed Web build with ordinary mouse and keyboard input (`runner.py`), and scores the traces against the original reference traces (`score.py`, one line per scenario: pass or the first differing field). Traces, screenshots and builds are private and never go into Git or Drive. The runner launches headless Chromium only: `--gpu metal` (the default on macOS) uses the Mac GPU without a window, and `--gpu swiftshader` (the default elsewhere) renders in software.
+
+To score a branch, `branch.py` checks the branch out in its own worktree, prepares and cooks that branch's build, serves it on a free 127.0.0.1 port, plays the named subset with this checkout's runner and writes `WORKDIR/<branch>-<sha>.score.md`:
+
+```sh
+FLYFF_PACK=… FLYFF_SELECTION=… FLYFF_GAMEPLAY=… FLYFF_VERIFIER=… \
+python3 tools/flyff/parity/branch.py feat/my-branch ~/parity-runs scenarios.json reference-traces/ \
+  --phase town --only S303-TOWN-BUY-LUDA-LONGSWORD --route route
+```
+
+A machine without the verifier plays a stage prepared elsewhere from the same commit: run `--prepare-only` where the pack is verified, move `<branch>-<sha>.stage.tar` privately, and pass `--stage` there. A stage from another commit is refused. Each run starts a fresh character, so a scenario whose preconditions come from earlier scenarios is reported `blocked` unless the subset includes them; use `--from ID` for a contiguous stretch. `--serve-python` names a Python 3.11+ for the server when the runner's Python is older.
+
+**Asking for a score.** Branch owners don't run this themselves: comment on ASA-14 with the branch name and the subset (phases or scenario ids, in scenarios.json order). The parity owner builds that branch, plays it on the Mac and replies with its score.md lines next to the master score for the same subset, so a fix shows as a scenario flipping to pass with no passing scenario flipping back.
