@@ -366,7 +366,12 @@ class Runner:
                 self.game.until(lambda s: s["player"]["motion"] == "stand", 30000)
                 q = self.game.latest()["player"]["pos"]
                 stuck = stuck + 1 if math.hypot(q["x"] - p["x"], q["z"] - p["z"]) < 0.3 else 0
+                if self.close_dialog(step, "a walk click opened on an NPC in the way; it holds the player still"):
+                    stuck = max(stuck, 2)
                 continue
+            if stuck >= 6:
+                self.trace.input(step, inp, harness="walk abandoned: six clicks in a row did not move the player")
+                return False
             if stuck >= 2:
                 heading += 70 if attempt % 2 else -70
                 self.trace.input(step, inp, harness="ground click around static collision")
@@ -378,6 +383,8 @@ class Runner:
             self.game.until(lambda s: s["player"]["motion"] == "stand", 12000)
             q = self.game.latest()["player"]["pos"]
             stuck = stuck + 1 if math.hypot(q["x"] - p["x"], q["z"] - p["z"]) < 0.5 else 0
+            if self.close_dialog(step, "a walk click opened on an NPC in the way; it holds the player still"):
+                stuck = max(stuck, 2)
         return False
 
     def hold(self, step, inp):
@@ -527,16 +534,23 @@ class Runner:
     def tidy(self):
         """After the end state: close an NPC dialog or menu the scenario left open, as a player would before
         walking on, so one stuck dialog does not swallow every later scenario's clicks. Recorded, never scored."""
-        snap = self.game.fresh()
-        if "dialog_close" in snap["ui"]:
-            x, y = centre(snap["ui"]["dialog_close"])
-            self.trace.input(-1, {"action": "click", "target": "control:APP_DIALOG.WTBID_CLOSE", "button": "left"},
-                             x=int(x), y=int(y), harness="close the dialog the scenario left open")
-            self.game.click(int(x), int(y))
         self.clear_view(-1, "the scenario left open")
 
+    def close_dialog(self, step, why):
+        """Close an open NPC dialog with its close button (Escape does not close it); True when one was open."""
+        snap = self.game.fresh()
+        if "dialog_close" not in snap["ui"]:
+            return False
+        x, y = centre(snap["ui"]["dialog_close"])
+        self.trace.input(step, {"action": "click", "target": "control:APP_DIALOG.WTBID_CLOSE", "button": "left"},
+                         x=int(x), y=int(y), harness=f"close the dialog {why}")
+        self.game.click(int(x), int(y))
+        return True
+
     def clear_view(self, step, why):
-        """Escape the overlays that take every world click (the NPC menu, the start menu, the full-screen map)."""
+        """Close what stops the player or takes every world click: an NPC dialog, the NPC menu, the start menu
+        and the full-screen map."""
+        self.close_dialog(step, why)
         for _ in range(3):
             snap = self.game.fresh()
             covered = [name for name, on in (("APP_WORLD.m_wndMenuMover", snap["windows"].get("menu_mover")),
