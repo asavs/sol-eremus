@@ -38,7 +38,8 @@ TIMEOUT_SCALE, MIN_TIMEOUT_MS = 5, 15000
 
 
 def selected(scenarios, phases, only, start):
-    out = [s for s in scenarios if s["phase"] in phases or s["id"] in only or not (phases or only)]
+    out = sorted((s for s in scenarios if s["phase"] in phases or s["id"] in only or not (phases or only)),
+                 key=lambda s: s["order"])
     if start:
         out = out[next(i for i, s in enumerate(out) if s["id"] == start):]
     return out
