@@ -167,7 +167,7 @@ def predicate(snap, text):
     m = re.fullmatch(r"window_open:(\S+)", text)
     if m:
         return window_open(snap, m.group(1))
-    m = re.fullmatch(r"([\w.]+)\s*(==|!=|>=|<=|>|<)\s*(-?\d+)", text)
+    m = re.fullmatch(r"([\w.\[\]]+)\s*(==|!=|>=|<=|>|<)\s*(-?\d+)", text)
     if m:
         value = get(snap, m.group(1))
         if value is MISSING or value is None:

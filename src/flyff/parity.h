@@ -201,6 +201,10 @@ static void ff_parity_report(FlyffRuntime *s, f32 cw, f32 ch) {
     camera_project_to_screen(s->camera.view_proj, g, cw, ch, sp);
     sb_append_format(&b, "%[%,%,%]", fmt_cstr(i ? "," : ""), fmt_i32((i32)d), fmt_i32((i32)sp[0]), fmt_i32((i32)sp[1]));
   }
+  // the camera's view-projection, so the runner can find where a ground point it wants to click shows
+  sb_append(&b, "],\"view_proj\":[");
+  const f32 *vp = (const f32 *)&s->camera.view_proj;
+  for (i32 i = 0; i < 16; ++i) sb_append_format(&b, "%%", fmt_cstr(i ? "," : ""), fmt_f32_p(vp[i], 6));
   sb_append(&b, "]}");
   ff_par_line(&b);
 

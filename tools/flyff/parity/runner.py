@@ -53,6 +53,32 @@ def wrap(deg):
     return (deg + 180) % 360 - 180
 
 
+def project(snap, x, y, z):
+    """Screen point of a server-frame world point from the engine's column-major view-projection, or None."""
+    m, (w, h) = snap["ui"]["view_proj"], snap["ui"]["size"]
+    gx, gy, gz = x, y, -z
+    cx = m[0] * gx + m[4] * gy + m[8] * gz + m[12]
+    cy = m[1] * gx + m[5] * gy + m[9] * gz + m[13]
+    cw = m[3] * gx + m[7] * gy + m[11] * gz + m[15]
+    if cw <= 0.01:
+        return None
+    return (cx / cw * 0.5 + 0.5) * w, (0.5 - cy / cw * 0.5) * h
+
+
+def clickable(snap, point):
+    """True when a screen point is open ground: inside the view, off the HUD, windows and NPCs."""
+    if point is None:
+        return False
+    x, y = point
+    w, h = snap["ui"]["size"]
+    if not (40 < x < w - 40 and 130 < y < h - 70):
+        return False
+    rects = list(snap["windows"].get("rects", {}).values()) + [n["rect"] for n in snap["npcs"]]
+    if snap["guide"]["text_visible"]:
+        rects.append([w - 420, h - 360, 420, 360])
+    return not any(r[0] - 6 <= x <= r[0] + r[2] + 6 and r[1] - 6 <= y <= r[1] + r[3] + 6 for r in rects)
+
+
 class Game:
     """The browser page and the snapshots the engine reports, newest last."""
 
@@ -263,7 +289,7 @@ class Runner:
         points = self.route(tx, tz, stop)
         self.trace.input(step, inp, resolved=[tx, tz], harness="route " + " ".join(f"{x:.1f},{z:.1f}" for x, z in points)
                          if len(points) > 1 else None)
-        deadline = time.monotonic() + 600
+        deadline = time.monotonic() + 1500
         for i, (x, z) in enumerate(points):
             last = i == len(points) - 1
             if not self.approach(step, inp, x, z, stop if last else 1.5, deadline) and last:
@@ -282,6 +308,15 @@ class Runner:
             if distance <= stop:
                 return True
             heading = math.degrees(math.atan2(dx, -dz))
+            # click the point itself when it shows on open ground, otherwise turn toward it and click ahead
+            aim = max(0.0, distance - stop * 0.5) / distance
+            spot = project(snap, p["x"] + dx * aim, p["y"], p["z"] + dz * aim)
+            if stuck < 2 and distance < 30 and clickable(snap, spot):
+                self.game.click(int(spot[0]), int(spot[1]))
+                self.game.until(lambda s: s["player"]["motion"] == "stand", 30000)
+                q = self.game.latest()["player"]["pos"]
+                stuck = stuck + 1 if math.hypot(q["x"] - p["x"], q["z"] - p["z"]) < 0.3 else 0
+                continue
             if stuck >= 2:
                 heading += 70 if attempt % 2 else -70
                 self.trace.input(step, inp, harness="ground click around static collision")
@@ -439,6 +474,21 @@ class Runner:
         self.game.pump(1000)
         self.trace.snapshot(self.game.fresh(), checkpoint=True)
 
+    def tidy(self):
+        """After the end state: close an NPC dialog or menu the scenario left open, as a player would before
+        walking on, so one stuck dialog does not swallow every later scenario's clicks. Recorded, never scored."""
+        snap = self.game.fresh()
+        if "dialog_close" in snap["ui"]:
+            x, y = centre(snap["ui"]["dialog_close"])
+            self.trace.input(-1, {"action": "click", "target": "control:APP_DIALOG.WTBID_CLOSE", "button": "left"},
+                             x=int(x), y=int(y), harness="close the dialog the scenario left open")
+            self.game.click(int(x), int(y))
+        elif snap["windows"].get("menu_mover"):
+            self.trace.input(-1, {"action": "press_key", "key": "VK_ESCAPE"}, harness="close the NPC menu the scenario left open")
+            self.game.page.keyboard.down("Escape")
+            self.game.pump(KEY_HOLD_MS)
+            self.game.page.keyboard.up("Escape")
+
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
@@ -497,8 +547,11 @@ def main():
             trace.snapshot(first, checkpoint=True)
             game.listener = trace.snapshot
             started = time.monotonic()
+            runner = Runner(game, trace, shots, scenario, args.route)
             try:
-                Runner(game, trace, shots, scenario, args.route).play()
+                runner.play()
+                game.listener = None
+                runner.tidy()
                 print(f"{sid} played in {time.monotonic() - started:.0f} s", flush=True)
             except Exception as error:  # a broken scenario still leaves its trace; the next one runs on
                 trace.event("harness_error", {"error": type(error).__name__})
