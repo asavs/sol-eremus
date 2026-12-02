@@ -299,6 +299,7 @@ class Runner:
         with W along the camera yaw instead and ground clicks are the fallback. The walk only positions the
         player; no check scores its path."""
         tx, tz, stop = inp["x"], inp["z"], inp.get("stop_within_m", 3.0)
+        self.clear_view(step, "which covers the ground the walk clicks")
         points = self.route(tx, tz, stop)
         self.trace.input(step, inp, resolved=[tx, tz],
                          harness="W along route " + " ".join(f"{x:.1f},{z:.1f}" for x, z in points))
@@ -529,11 +530,22 @@ class Runner:
             self.trace.input(-1, {"action": "click", "target": "control:APP_DIALOG.WTBID_CLOSE", "button": "left"},
                              x=int(x), y=int(y), harness="close the dialog the scenario left open")
             self.game.click(int(x), int(y))
-        elif snap["windows"].get("menu_mover"):
-            self.trace.input(-1, {"action": "press_key", "key": "VK_ESCAPE"}, harness="close the NPC menu the scenario left open")
+        self.clear_view(-1, "the scenario left open")
+
+    def clear_view(self, step, why):
+        """Escape the overlays that take every world click (the NPC menu, the start menu, the full-screen map)."""
+        for _ in range(3):
+            snap = self.game.fresh()
+            covered = [name for name, on in (("APP_WORLD.m_wndMenuMover", snap["windows"].get("menu_mover")),
+                                             ("start menu", snap["windows"].get("start_menu")),
+                                             ("CWorldMap", "CWorldMap" in snap["windows"]["open"])) if on]
+            if not covered:
+                return
+            self.trace.input(step, {"action": "press_key", "key": "VK_ESCAPE"}, harness=f"close {covered[0]}, {why}")
             self.game.page.keyboard.down("Escape")
             self.game.pump(KEY_HOLD_MS)
             self.game.page.keyboard.up("Escape")
+            self.game.pump(300)
 
 
 def main():
