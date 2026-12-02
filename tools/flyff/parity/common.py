@@ -136,6 +136,10 @@ def events_between(before, after):
         out.append(("guide_tutorial_level", {"to": after["guide"]["tutorial_level"]}))
     if after["player"]["level"] > before["player"]["level"]:
         out.append(("level_up", {"level": after["player"]["level"]}))
+    stats = ("str", "sta", "dex", "int")
+    spent = {k: after["player"]["stats"][k] - before["player"]["stats"][k] for k in stats}
+    if any(spent.values()) and after["player"]["stats"]["remain_gp"] < before["player"]["stats"]["remain_gp"]:
+        out.append(("modify_status", spent))
     if after["player"]["penya"] != before["player"]["penya"]:
         out.append(("penya", {"delta": after["player"]["penya"] - before["player"]["penya"]}))
     return out
