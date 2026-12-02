@@ -35,6 +35,7 @@ typedef struct {
   i32 penya;
   i32 target, level, hp, mp, fp, max_hp, max_mp, max_fp, stat_points, skill_points;
   i32 strength, stamina, dexterity, intelligence;
+  i32 adj_str, adj_sta, adj_dex, adj_int, adj_hp_max, adj_mp_max, adj_fp_max;
   i32 attack_min, attack_max, defense;
   i64 xp, next_xp, earned_xp;
   b32 assist, clean_hit;
@@ -75,10 +76,11 @@ static void ff_play_emit(FfPlay *s, u32 mover, i32 cue, CString token, u32 attac
 
 static void ff_play_pools(FfPlay *s, b32 refill) {
   const FfJobSpec *j = &ff_job_specs[s->assist != 0];
-  f32 l = (f32)s->level, sta = (f32)s->stamina, intel = (f32)s->intelligence;
-  s->max_hp = (i32)((j->hp*l*.5f)*((l+1)*.25f)*(1+sta/50)+sta*10+80);
-  s->max_mp = (i32)((2*l+8*intel)*j->mp+22+intel*j->mp);
-  s->max_fp = (i32)((2*l+6*sta)*j->fp+sta*j->fp);
+  // GetSta/GetInt add the buff parameters, GetMaxHitPoint adds DST_HP_MAX after the cast (MoverParam.cpp:2788)
+  f32 l = (f32)s->level, sta = (f32)(s->stamina+s->adj_sta), intel = (f32)(s->intelligence+s->adj_int);
+  s->max_hp = (i32)((j->hp*l*.5f)*((l+1)*.25f)*(1+sta/50)+sta*10+80)+s->adj_hp_max;
+  s->max_mp = (i32)((2*l+8*intel)*j->mp+22+intel*j->mp)+s->adj_mp_max;
+  s->max_fp = (i32)((2*l+6*sta)*j->fp+sta*j->fp)+s->adj_fp_max;
   s->hp = refill ? s->max_hp : MIN(s->hp,s->max_hp);
   s->mp = refill ? s->max_mp : MIN(s->mp,s->max_mp);
   s->fp = refill ? s->max_fp : MIN(s->fp,s->max_fp);
@@ -219,11 +221,7 @@ static b32 ff_play_action(FfPlay *s, i32 slot) {
   CString token = (CString)(k ? k->motion : ff_job_specs[s->assist != 0].attack_motion);
   const FfMotionDef *clip = ff_model_motion_def(ff_player_type,ff_player_spec.id,token);
   if (!clip || clip->duration<=0 || clip->hit_time<0) return false;
-  if (slot==1 && !s->clean_hit) {
-    if (s->skill_points<1) return false;
-    --s->skill_points;
-    s->clean_hit = true;
-  }
+  if (slot==1 && !s->clean_hit) return false;
   if (k) {
     s->fp -= MAX(0,k->fp);
     s->mp -= MAX(0,k->mp);

@@ -92,11 +92,16 @@ def write_project(pack, selection, project):
         from .npcs import prepare_npcs
         from .tutorial_data import prepare_tutorial
         from .items import prepare_items
+        from .quests import prepare_quests
         headers.extend(["items.h", "navigation.h", "collision.h", "play_interact.h", "play_sim.h", "play_hud.h", "play_equipment.h",
                         "play_controls.h", "tutorial.h", "guide.h", "guide_applets.h",
-                        "guide_npcs.h", "npcs.h", "effects.h", "parity.h"])
+                        "guide_npcs.h", "quests.h", "npcs.h", "effects.h", "parity.h",
+                        "stats.h", "skills.h", "buffs.h", "build_ui.h"])
         selection, tables["play.inc"] = prepare_play(pack, selection)
         tables["items.inc"] = prepare_items(pack)
+        from .build_data import prepare_build
+        tables["build.inc"] = prepare_build(pack)
+        tables["quests.inc"] = prepare_quests(pack)
         tables["equipment.inc"], equipment_keys = prepare_equipment(pack, selection)
         tables["play_hud.inc"], hud_refs, textures = prepare_play_hud(pack, selection)
         tables["applets.inc"], applet_refs, applet_textures = prepare_guide_applets(pack, selection, textures)

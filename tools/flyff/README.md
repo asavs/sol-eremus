@@ -63,6 +63,8 @@ The optional test helper `tools.flyff.tests.rig_fixture.generate(new_pack_path)`
 
 Give `prepare` an additional private JSON profile with `--gameplay /private/gameplay.json`. It must contain exactly `movers` (an array of distinct server mover symbols), `sword` (the server item symbol of a level-one one-handed Vagrant sword) and `knuckle` (the server item symbol of a compatible Assist knuckle). The existing selection must identify the real Flaris world, a bounded window containing its native start and revival point, the modular player, and the status, navigator and taskbar windows. The loader checks the pack's references; unsupported AI, weapons or required animations fail preparation instead of falling back. Neither selection file is modified.
 
+The playable build always includes the Info Pang guide, so the selection also needs `"guide": {"job": "vagrant", "clips_dir": "/private/pang-supply/extract/motions"}`. The pack has no verified Mvr_Guidepang motions, so they come from SOER-5's private `pang-supply.tar.gz` (sha256 `7fbbb5479ecdd3f8f66f784b9bb935374a275a871b948cb8653f65f10bc8efd0`). On a fresh machine, copy `~/.capy/work/pang-supply/` from a machine that already has it, check the tarball's hash, extract it to `extract/`, and run `sha256sum -c SHA256SUMS` inside. Without the clips, prepare stops with `Mvr_Guidepang: appear motion is not a single verified GLB`. Like the pack, this is private game data and stays off Git and Drive.
+
 ```sh
 python3 -m tools.flyff.prepare prepare "$PACK" --selection "$SELECTION" \
   --gameplay "$GAMEPLAY" --verifier "$VERIFIER" --allow-partial

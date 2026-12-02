@@ -46,6 +46,7 @@ HZ_APP_API size_t app_state_size(void) { return 1; }
 #include "guide_npcs.h"
 #include "tutorial.h"
 #include "npcs.h"
+#include "build_ui.h"
 #endif
 
 const HzAppConfig hz_app_config = {.window_title = "FlyFF local preview", .window_width = 1024, .window_height = 768};
@@ -74,6 +75,10 @@ typedef struct {
   FfGuide guide;
   FfApplets applets;
   FfNpcs town;
+  FfItems items;
+  FfQuests quests;
+  u32 quest_rng;
+  i64 quest_exp;
   FfPlayHud hud;
   FfEquipment equipped;
   v3 destination;
@@ -83,6 +88,7 @@ typedef struct {
   f32 report_clock, parity_clock;
   v3 parity_last;
   FfEffects effects;
+  FfBuild build;
 #endif
 } FlyffRuntime;
 
@@ -212,6 +218,10 @@ static void scene_step(FlyffRuntime *s, AppMemory *memory) {
     ff_applets_open(&s->applets, s->town.open_window);
     s->town.open_window = 0;
   }
+  if (s->town.buff_request) {
+    ff_buffs_npc(&s->build.buffs, &s->play, ff_npcs[s->town.buff_request - 1].position, s->focus);
+    s->town.buff_request = 0;
+  }
   s->report_clock += memory->dt;
   if (s->report_clock >= 1.0f) {
     s->report_clock = 0;
@@ -289,6 +299,7 @@ static void scene_step(FlyffRuntime *s, AppMemory *memory) {
     ff_parity_report(s, cw, ch);
   }
   FfAppletView view = ff_applet_view(s);
+  ff_build_input(&s->build, &s->applets, &s->play, in, memory->dt, !play_blocked && !tutorial_over);
   if (play_blocked || !tutorial_over)
     ff_applets_input(&s->applets, &view, in, cw, ch, play_blocked);
   else if (!ff_applet_chat_keys(&s->applets, in) && !ff_applet_keys(&s->applets, in) &&
@@ -444,6 +455,7 @@ HZ_APP_API void app_update_and_render(AppMemory *memory) {
     FfAppletView view = ff_applet_view(s);
     ff_applets_draw(&s->applets, &s->media, &view, (f32)memory->canvas_width,
                     (f32)memory->canvas_height);
+    ff_build_draw(&s->build, &s->applets, &s->play);
     ff_npcs_draw(&s->town, &s->media, s->ui, s->input.mouse_pos.x, s->input.mouse_pos.y);
     ff_tutorial_draw(&s->tutorial, &s->media, s->ui, (f32)memory->canvas_width,
                      (f32)memory->canvas_height);

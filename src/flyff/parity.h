@@ -34,6 +34,13 @@ static void ff_par_list(StringBuilder *b, b32 *first, const char *v) {
   *first = false;
 }
 
+// a quest by its QUEST_* symbol, or its id as a string for the request-box quests that have none
+static void ff_par_quest(StringBuilder *b, u32 id) {
+  const FfQuestProp *p = ff_quest_prop(id);
+  if (p && p->symbol && p->symbol[0]) ff_par_str(b, p->symbol);
+  else sb_append_format(b, "\"%\"", fmt_u32(id));
+}
+
 static void ff_par_line(StringBuilder *b) {
   log_info("Flaris: parity %", fmt_cstr(sb_get(b)));
   sb_clear(b);
@@ -61,6 +68,7 @@ static void ff_parity_report(FlyffRuntime *s, f32 cw, f32 ch) {
                    "\"fp\":%,\"fp_max\":%,", fmt_i32(p->level), fmt_cstr(p->assist ? "JOB_ASSIST" : "JOB_VAGRANT"),
                    fmt_i64(p->xp), fmt_i32(p->penya), fmt_i32(p->hp), fmt_i32(p->max_hp), fmt_i32(p->mp),
                    fmt_i32(p->max_mp), fmt_i32(p->fp), fmt_i32(p->max_fp));
+  ff_build_parity_buffs(&b, &s->build.buffs);
   sb_append_format(&b, "\"stats\":{\"str\":%,\"sta\":%,\"dex\":%,\"int\":%,\"remain_gp\":%},\"skill_points\":%,"
                    "\"attack_range\":[%,%],\"defense\":%,\"dead\":%,\"alive\":%,\"mode\":0}",
                    fmt_i32(p->strength), fmt_i32(p->stamina), fmt_i32(p->dexterity), fmt_i32(p->intelligence),
@@ -136,6 +144,26 @@ static void ff_parity_report(FlyffRuntime *s, f32 cw, f32 ch) {
   sb_append(&b, "]}");
   ff_par_line(&b);
 
+  // quest state as the original's QUEST arrays: active quests with state and kills, completed ids
+  const FfQuests *q = &s->quests;
+  sb_append(&b, "quests {\"quests\":{");
+  for (u32 i = 0; i < q->quest_count; ++i) {
+    if (i) sb_append_char(&b, ',');
+    ff_par_quest(&b, q->quests[i].id);
+    sb_append_format(&b, ":{\"state\":%,\"kills\":[%,%]}", fmt_i32(q->quests[i].state), fmt_i32(q->quests[i].kills[0]),
+                     fmt_i32(q->quests[i].kills[1]));
+  }
+  sb_append(&b, "},\"completed\":[");
+  for (u32 i = 0; i < q->completed_count; ++i) {
+    if (i) sb_append_char(&b, ',');
+    ff_par_quest(&b, q->completed[i]);
+  }
+  sb_append(&b, "]}");
+  ff_par_line(&b);
+
+  ff_build_parity_skills(&b, &s->build.skills);
+  ff_par_line(&b);
+
   // screen geometry the runner aims at; never part of a trace
   sb_append_format(&b, "ui {\"size\":[%,%],\"start_button\":[26,%,64,20]", fmt_i32((i32)cw), fmt_i32((i32)ch),
                    fmt_i32((i32)ch - 34));
@@ -180,8 +208,23 @@ static void ff_parity_report(FlyffRuntime *s, f32 cw, f32 ch) {
       sb_append_char(&b, ':');
       ff_par_rect(&b, n->keys[i].rect);
     }
+    sb_append(&b, "},\"dialog_answers\":{");
+    first = true;
+    for (i32 i = 0; i < n->answer_count; ++i) {
+      ff_par_list(&b, &first, n->answers[i].key);
+      sb_append_char(&b, ':');
+      ff_par_rect(&b, n->answers[i].rect);
+    }
+    sb_append(&b, "},\"dialog_quests\":{");
+    for (i32 i = 0; n->list >= 0 && i < n->row_count[n->list]; ++i) {
+      if (i) sb_append_char(&b, ',');
+      ff_par_quest(&b, n->rows[n->list][i].id);
+      sb_append_char(&b, ':');
+      ff_par_rect(&b, n->rows[n->list][i].rect);
+    }
     sb_append_char(&b, '}');
   }
+  ff_build_parity_controls(&b, &s->applets);
   sb_append(&b, ",\"close\":{");
   first = true;
   for (i32 i = 0; i < FF_APPLET_WINDOW_COUNT; ++i) {

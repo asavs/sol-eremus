@@ -72,7 +72,9 @@ int main(void) {
   p.fp=0;
   assert(!ff_play_action(&p,1) && p.skill_points==4);
   p.fp=p.max_fp;
-  assert(ff_play_action(&p,1) && p.skill_points==3 && p.clean_hit);
+  assert(!ff_play_action(&p,1) && p.skill_points==4);
+  p.clean_hit=true;
+  assert(ff_play_action(&p,1) && p.skill_points==4);
   assert(!ff_play_action(&p,1) && m->hp==100 && ff_play_movement_locked(&p));
   p.time=p.impact_at;
   ff_play_impact(&p);
