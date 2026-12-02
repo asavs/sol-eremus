@@ -125,12 +125,52 @@ def compile_world(pack, selection):
                  -(center[1] + 0.5) * span)
     side = world.get("sidecars", {}).get(".dyo")
     if side and side.get("asset") is not None:
+        usable = _usable_dyo(pack)
         for row in pack.json(side["asset"]):
+            if not usable((row.get("mover") or {}).get("character_key")):
+                continue
             p = _placement(row)
             owner = (math.floor(p.position[0]/span), math.floor(-p.position[2]/span))
             if owner in tiles:
                 tiles[owner].placements.append(p)
     return World(mpu, tiles, focus)
+
+
+def running_language(pack):
+    """The US v15 server and client run as LANG_ENG / LANG_SUB_USA (WndWorld.cpp L7960-7962, DPDatabaseClient.cpp L891)."""
+    symbols = pack.tables["server", "lang.h"]["data"]["symbols"]
+    return symbols["LANG_ENG"], symbols["LANG_SUB_USA"]
+
+
+def _usable_dyo(pack):
+    """CWorld::IsUsableDYO2 (WorldFile.cpp L1176-1193) over character.inc SetOutput/SetLang (Project.cpp L2917, L3163-3183).
+
+    A character with no SetLang spawns when its output flag is set; one with SetLang spawns only where a listed
+    language matches, and otherwise the flag is inverted. The event-state gates of IsUsableDYO (L1109-1170) depend
+    on the server's runtime event table and are not applied here. Authored fixture packs carry no server tables.
+    """
+    try:
+        records = pack.tables["server", "character.inc"]["data"]["records"]
+        symbols = pack.tables["server", "lang.h"]["data"]["symbols"]
+    except (AttributeError, KeyError):
+        return lambda key: True
+    running = running_language(pack)
+    output, languages = {}, {}
+    for r in records:
+        key = r["blockPath"][0].casefold()
+        if r["op"] == "SetOutput":
+            output[key] = str(r["fields"]["value"]).upper() != "FALSE"
+        elif r["op"] == "SetLang":
+            sub = r["fields"].get("sublang") or "LANG_SUB_DEFAULT"
+            languages.setdefault(key, []).append((symbols[r["fields"]["lang"]], sub if isinstance(sub, int) else symbols[sub]))
+
+    def usable(key):
+        if not key:
+            return True
+        k = key.casefold()
+        flag = output.get(k, True)
+        return flag if k not in languages or running in languages[k] else not flag
+    return usable
 
 
 def _float(f):

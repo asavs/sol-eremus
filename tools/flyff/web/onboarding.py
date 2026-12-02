@@ -14,6 +14,7 @@ Usage: python3 tools/flyff/web/onboarding.py URL OUTPUT_DIR
 
 import argparse
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -25,6 +26,10 @@ from PIL import Image, ImageStat
 from playwright.sync_api import sync_playwright
 
 GUIDE_START = re.compile(r"guide chapter (\d+) step (\d+)")
+# Flaris ground waypoints from the start point to Juria that clear the flower-bed fences; a grid search over
+# the baked native collision (collision.inc) found the straight line blocked at about 6966,-3296
+JURIA_ROUTE = ((6949.5, -3230.0), (6956.0, -3223.5))
+JURIA_AT = (6958.43, -3211.79)
 GUIDE_STEP = re.compile(r"guide step (\d+) -> (\d+)(?: via (\d+))?")
 
 # The guide panel is 320x320 anchored to the bottom of the 96x112 guide window at the
@@ -167,51 +172,89 @@ def run(url, output):
             act("private shop opens from the Start menu", private_shop, None)
 
             def bank():
-                # face Juria with the camera, run to her with W, then click her, as a player would;
-                # Escape first leaves any chat line the earlier chat steps left open, so W walks
+                # walk to Juria the way a player would: steer the camera with a right drag and hold W along a
+                # route that clears the plaza's flower-bed fences (planned against the baked native collision),
+                # then click her and pick Deposit (MMI_BANKING) from her own menu
                 key("Escape", 1200)
-                turn, last = 1, None
-                for _ in range(100):
+
+                def where():
                     mark = len(logs)
-                    page.wait_for_timeout(6000)
+                    for _ in range(30):
+                        page.wait_for_timeout(1000)
+                        found = [m for m in logs[mark:] if "state at" in m]
+                        if found:
+                            s = re.search(r"state at (-?\d+),(-?\d+) heading -?\d+ camera (-?\d+),(-?\d+),", found[-1])
+                            return (float(s.group(1)), float(s.group(2)), math.radians(float(s.group(3))),
+                                    math.radians(float(s.group(4))))
+                    return None
+
+                for wx, wz in JURIA_ROUTE:
+                    for _ in range(80):
+                        at = where()
+                        if not at:
+                            continue
+                        x, z, yaw, _ = at
+                        distance = math.hypot(wx - x, wz - z)
+                        if distance < 2:
+                            break
+                        err = (math.atan2(wx - x, wz - z) - yaw + math.pi) % (2 * math.pi) - math.pi
+                        if abs(err) > math.radians(10):
+                            drag_camera(max(-300, min(300, int(-err / 0.005))))
+                            continue
+                        key("w", int(min(15000, max(3000, distance * 1500))))
+                # look down on the square again (the camera page may have left it level) so movers in front
+                # cover less of her; a vertical right drag pitches the camera
+                at = where()
+                if at and abs(at[3] - math.radians(30)) > math.radians(8):
+                    page.mouse.move(512, 300)
+                    page.mouse.down(button="right")
+                    page.wait_for_timeout(1200)
+                    page.mouse.move(512, 300 + int((math.radians(30) - at[3]) / 0.004), steps=8)
+                    page.wait_for_timeout(1200)
+                    page.mouse.up(button="right")
+                def face(tx, tz, offset=0.0):
+                    for _ in range(6):
+                        at = where()
+                        if not at:
+                            continue
+                        err = (math.atan2(tx - at[0], tz - at[1]) + offset - at[2] + math.pi) % (2 * math.pi) - math.pi
+                        if abs(err) <= math.radians(8):
+                            return
+                        drag_camera(max(-300, min(300, int(-err / 0.005))))
+
+                for attempt in range(30):
+                    # face her from where the route ended; after a miss look a little to either side so a
+                    # mover standing in front of her drops out of the line of sight
+                    face(*JURIA_AT, (0, 0.2, -0.2)[(attempt // 3) % 3])
+                    mark = len(logs)
+                    page.wait_for_timeout(4000)
                     seen = [m for m in logs[mark:] if re.search(r"npc on screen \d+ MaFl_Juria at", m)]
                     if not seen:
-                        drag_camera(90)
                         continue
-                    match = re.search(r"at (-?\d+),(-?\d+) distance (\d+)", seen[-1])
-                    x, y, distance = (int(v) for v in match.groups())
-                    off = x - size["w"] // 2
-                    on_panel = x > size["w"] - 430 and y > size["h"] - 300
-                    if distance <= 30 and 60 < x < size["w"] - 60 and 120 < y < size["h"] - 60 and not on_panel:
-                        # in menu range the click opens ShowMoverMenu; Banking is one of its rows
-                        clicked = len(logs)
-                        press(x, y, 1200)
-                        for _ in range(15):
-                            page.wait_for_timeout(2000)
-                            menu = next((re.search(r"npc menu MaFl_Juria at (-?\d+),(-?\d+) size \d+,\d+ items (\S+)", m)
-                                         for m in logs[clicked:] if "npc menu MaFl_Juria" in m), None)
-                            if menu:
-                                items = menu.group(3).split(",")
-                                mx, my = int(menu.group(1)), int(menu.group(2))
-                                press(mx + 20, my + 5 + 22 * items.index("9") + 10, 1200)
-                                for _ in range(15):
-                                    page.wait_for_timeout(2000)
-                                    if any("applet opened 396" in m for m in logs[clicked:]):
-                                        return
-                                break
-                        if any(re.search(r"npc menu (?!MaFl_Juria)", m) for m in logs[clicked:]):
-                            # another mover stood in front of her and took the click; a click outside closes its menu
-                            press(size["w"] // 2, 110, 1200)
-                            key("w", 3000)
+                    x, y = (int(v) for v in re.search(r"at (-?\d+),(-?\d+) distance", seen[-1]).groups())
+                    if not (100 < x < size["w"] - 100 and 60 < y < size["h"] - 120):
                         continue
-                    if abs(off) > 120:
-                        if last is not None and abs(off) > abs(last):
-                            turn = -turn
-                        last = off
-                        drag_camera(max(-160, min(160, int(off * 0.35))) * turn)
+                    clicked = len(logs)
+                    press(x, y + (0, 14, -14)[attempt % 3], 1200)
+                    menu = None
+                    for _ in range(10):
+                        page.wait_for_timeout(3000)
+                        menu = next((re.search(r"npc menu (\S+) at (-?\d+),(-?\d+) size \d+,\d+ items (\S+)", m)
+                                     for m in logs[clicked:] if "npc menu" in m), None)
+                        if menu:
+                            break
+                    if not menu:
                         continue
-                    last = None
-                    key("w", 20000 if distance > 50 else 6000)
+                    if menu.group(1) != "MaFl_Juria":
+                        # another mover stood in front of her and took the click; a click outside closes its menu
+                        press(size["w"] // 2, 110, 1200)
+                        continue
+                    items = menu.group(4).split(",")
+                    press(int(menu.group(2)) + 20, int(menu.group(3)) + 5 + 22 * items.index("9") + 10, 1200)
+                    for _ in range(15):
+                        page.wait_for_timeout(2000)
+                        if any("applet opened 396" in m for m in logs[clicked:]):
+                            return
 
             def drag_camera(dx):
                 page.mouse.move(400, 300)

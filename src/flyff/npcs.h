@@ -3,8 +3,9 @@
 
 // Flaris town NPCs: CWndWorld::ShowMoverMenu, CWndMenu, CWndDialog (APP_DIALOG_EX) and the
 // WorldDialog scripts, translated from NukeZero/Flyff-v15 937ca24f. The script half stands in for the
-// world server: ff_npc_run is CNpcProperty::RunDialog (NpcProperty.cpp L67-96) and each op is the
-// RunScriptFunc the server would send and CDPClient::OnRunScriptFunc (Neuz/DPClient.cpp L14202) applies.
+// world server: ff_npc_run is CNpcProperty::RunDialog (NpcProperty.cpp L67-96, called from DPSrvr.cpp L933) and
+// each dialog op (Say, AddKey, RemoveKey, Exit) is the RunScriptFunc that CDPClient::OnRunScriptFunc
+// (Neuz/DPClient.cpp L14202) applies; Speak travels as chat instead (NpcScriptHelper.cpp L2902-2908).
 
 #include "models.h"
 #include "world.h"
@@ -152,7 +153,7 @@ static void ff_npc_say(FfNpcs *n, CString text) {
   n->laid_out = 0;
 }
 
-// CWndDialog::AddKeyButton (WndDialog.cpp L725-745) ignores a word that is already listed
+// CWndDialog::AddKeyButton (WndDialog.cpp L689-708) ignores a word that is already listed
 static void ff_npc_add_key(FfNpcs *n, CString word, CString key) {
   for (i32 i = 0; i < n->key_count; ++i)
     if (ff_npc_streq(n->keys[i].word, word)) return;
@@ -381,7 +382,7 @@ static b32 ff_npcs_input(FfNpcs *n, FfApplets *a, const InputSystem *in, f32 w, 
       log_info("Flaris: npc dialog page %/%", fmt_i32(n->page + 1), fmt_i32(n->page_count));
       return true;
     }
-    // CWndDialog::OnLButtonUp (WndDialog.cpp L212-290): keys wait for the one-second script timer
+    // CWndDialog::OnLButtonUp (WndDialog.cpp L348-399): keys wait for the one-second script timer
     if (n->key_hover >= 0 && n->timer <= 0) {
       FfNpcKey k = n->keys[n->key_hover];
       n->key_selected = n->key_hover;

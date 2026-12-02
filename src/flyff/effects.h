@@ -195,8 +195,8 @@ static b32 ff_sfx_process(FfSfx *fx) {
 }
 
 // a ground click (WndWorldControlPlayer.cpp L343-L370): the running mark jumps to frame 180, a new
-// XI_GEN_MOVEMARK01 starts at the picked point, turned to the picked surface's normal, drawn 0.05 up
-// (CSfxGenMoveMark::Render, Sfx.cpp L495)
+// XI_GEN_MOVEMARK01 starts at the picked point, turned to the picked surface's normal; CreateSfx lifts it
+// 0.01 (CreateObj.cpp L315) and CSfxGenMoveMark::Render draws it 0.05 higher still (Sfx.cpp L495)
 static void ff_effects_move_mark(FfEffects *e, EcsWorld *w, RendererState *r, v3 hit, v3 normal) {
   if (e->move_mark.def) {
     ff_sfx_release(w, r, &e->ending);
@@ -205,7 +205,7 @@ static void ff_effects_move_mark(FfEffects *e, EcsWorld *w, RendererState *r, v3
     e->move_mark = (FfSfx){0};
   }
   quat angle = quat_from_to((v3){0, 1, 0}, normal);
-  if (ff_sfx_spawn(w, r, &e->move_mark, FF_XI_GEN_MOVEMARK01, v3_add(hit, (v3){0, 0.05f, 0}), angle))
+  if (ff_sfx_spawn(w, r, &e->move_mark, FF_XI_GEN_MOVEMARK01, v3_add(hit, (v3){0, 0.06f, 0}), angle))
     log_info("Flaris: move mark at %,%,% normal %,%,%", fmt_f32(hit.x), fmt_f32(hit.y), fmt_f32(hit.z),
              fmt_f32(normal.x), fmt_f32(normal.y), fmt_f32(normal.z));
 }

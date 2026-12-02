@@ -8,7 +8,7 @@ Reference: NukeZero/Flyff-v15 937ca24f966410e13a1a8f8330261b49d5751c51.
 - Menu: CWndWorld::ShowMoverMenu (_Interface/WndWorld.cpp L6517-6709) lists the character's
   m_abMoverMenu in MMI id order with prj.GetText(TID_MMI_DIALOG + i), and runs the single entry
   directly when there is at most one. Project.cpp L3027-3041 fills m_abMoverMenu from AddMenu and
-  from AddMenuLang only for the running language (the US client: LANG_USA, sub-language 0).
+  from AddMenuLang only for the running language (the US client: LANG_ENG, LANG_SUB_USA).
 - Dialog: MMI_DIALOG (WndWorld.cpp L5163-5179) opens APP_DIALOG_EX and asks the server for the
   empty key, which CDPSrvr::OnScriptDialogReq (WORLDSERVER/DPSrvr.cpp L885-930) turns into
   "#init" on the script named by the server character's m_szDialog, lower-cased without its
@@ -26,10 +26,9 @@ from .guide_npcs import _image, _symbols, window_movers
 from .media_runtime import _derived, _lookup, _need, _presentation, _size, _window_entries
 from .play_hud import _sprite_cells
 from .tutorial_data import _strings
-from .world import _cstring, _float, _integer
+from .world import _cstring, _float, _integer, running_language
 
 SCRIPTS = Path(__file__).with_name("npc_scripts.json")
-LANGUAGE = ("LANG_USA", 0)
 OPS = {"say": 0, "addkey": 1, "speak": 2, "exit": 3, "launchquest": 4, "removeallkey": 5, "removekey": 6}
 QUEST_TABLES = ("propQuest.inc", "propQuest-Scenario.inc", "propQuest-RequestBox.inc",
                 "propQuest-RequestBox2.inc", "propQuest-DungeonandPK.inc")
@@ -56,6 +55,12 @@ def _source_quests(pack):
                     if isinstance(value, str):
                         counts[value.strip('"')] = counts.get(value.strip('"'), 0) + 1
     return counts
+
+
+def _language(pack, fields):
+    symbols = pack.tables["server", "lang.h"]["data"]["symbols"]
+    sub = fields.get("sublang") or "LANG_SUB_DEFAULT"
+    return symbols.get(fields.get("lang")), sub if isinstance(sub, int) else symbols[sub]
 
 
 def _blocks(pack, side):
@@ -116,7 +121,7 @@ def prepare_npcs(pack, selection, textures):
         if block:
             for r in block["records"]:
                 f = r["fields"]
-                if r["op"] == "AddMenu" or (r["op"] == "AddMenuLang" and (f.get("lang"), f.get("sublang")) == LANGUAGE):
+                if r["op"] == "AddMenu" or (r["op"] == "AddMenuLang" and _language(pack, f) == running_language(pack)):
                     entries.append(_integer(neuz[f["menu"]], 0, neuz["MAX_MOVER_MENU"] - 1, "MMI id"))
             label = next((r["fields"]["text"] for r in block["records"] if r["op"] == "SetName"), None)
             name = names.get(label, character) if label else character
