@@ -116,13 +116,14 @@ def prepare_npcs(pack, selection, textures):
             idle.add(placement.model_key)
         block = client.get(character)
         first = len(menus)
-        entries = []
+        entries, symbols = [], {}
         name, portrait, pw, ph = character, -1, 0, 0
         if block:
             for r in block["records"]:
                 f = r["fields"]
                 if r["op"] == "AddMenu" or (r["op"] == "AddMenuLang" and _language(pack, f) == running_language(pack)):
                     entries.append(_integer(neuz[f["menu"]], 0, neuz["MAX_MOVER_MENU"] - 1, "MMI id"))
+                    symbols[entries[-1]] = f["menu"]
             label = next((r["fields"]["text"] for r in block["records"] if r["op"] == "SetName"), None)
             name = names.get(label, character) if label else character
             image = next((r["fields"]["assetOrText"] for r in block["records"] if r["op"] == "SetImage"), None)
@@ -133,7 +134,7 @@ def prepare_npcs(pack, selection, textures):
         for menu in sorted(set(entries)):
             caption = captions.get(text_ids["TID_MMI_DIALOG"] + menu)
             _need(caption is not None, f"missing native menu caption for MMI {menu}")
-            menus.append(f"{{{_cstring(caption)},{menu}u}},")
+            menus.append(f"{{{_cstring(caption)},{menu}u,{_cstring(symbols[menu])}}},")
         script = _script_name((server.get(character) or {}).get("dialog"))
         if script and script not in scripts and script in doc["scripts"]:
             start = len(fns)
@@ -190,7 +191,7 @@ def prepare_npcs(pack, selection, textures):
         f"#define FF_MMI_GUILDBANKING {neuz['MMI_GUILDBANKING']}u",
         f"#define FF_MMI_ARENA_ENTER {neuz['MMI_ARENA_ENTER']}u",
         "static const FfNpc ff_npcs[] = {", *npcs, "};",
-        "static const FfNpcMenu ff_npc_menus[] = {", *(menus or ["{NULL,0u},"]), "};",
+        "static const FfNpcMenu ff_npc_menus[] = {", *(menus or ["{NULL,0u,NULL},"]), "};",
         "static const FfNpcScript ff_npc_scripts[] = {",
         *[f"{{{_cstring(n)},{s}u,{c}u}}," for n, (_, s, c) in sorted(scripts.items(), key=lambda kv: kv[1][0])],
         "};" if scripts else "{NULL,0u,0u}};",

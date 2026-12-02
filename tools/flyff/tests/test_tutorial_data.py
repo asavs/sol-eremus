@@ -100,7 +100,7 @@ class TutorialDataTests(unittest.TestCase):
         text, refs = self.prepare([10, 11])
         rows = text.split("ff_guide_steps[] = {", 1)[1].split("};", 1)[0]
         self.assertEqual(rows.count("{"), 4)
-        self.assertIn('{2,1,0,0,"","GUIDE_EVENT_INTRO","Hello there\\012I am Info Pang."}', text)
+        self.assertIn('{2,1,0,0,"","GUIDE_EVENT_INTRO","Hello there\\012I am Info Pang.","GREETING"}', text)
         self.assertIn('{4,2,7,577,"","GUIDE_EVENT_STATUS_WIN"', text)
         self.assertNotIn("GUIDE_CHANGEJOB", text)
         self.assertIn("static const int ff_guide_start = 2;", text)

@@ -10,7 +10,7 @@
 #include "models.h"
 #include "world.h"
 
-typedef struct { CString caption; u32 id; } FfNpcMenu;
+typedef struct { CString caption; u32 id; CString symbol; } FfNpcMenu;
 typedef struct {
   u32 type_id, index;
   v3 position;
@@ -49,10 +49,15 @@ typedef struct {
   f32 x, y, drag_x, drag_y, timer;
   b32 placed, dragging;
   i32 open_window;
+  // what the last dialog said and the last popup menu listed, for the parity runner
+  i32 parity_npc, parity_say[FF_NPC_KEYS], parity_says, parity_speak[FF_NPC_KEYS], parity_speaks;
+  CString parity_keys[FF_NPC_KEYS];
+  i32 parity_shown, parity_menu, parity_menu_items[FF_NPC_MENU_MAX];
 } FfNpcs;
 
 static void ff_npcs_init(FfNpcs *n) {
-  *n = (FfNpcs){.menu_npc = -1, .dialog_npc = -1, .key_selected = -1, .key_hover = -1, .menu_hover = -1};
+  *n = (FfNpcs){.menu_npc = -1, .dialog_npc = -1, .key_selected = -1, .key_hover = -1, .menu_hover = -1,
+                .parity_npc = -1, .parity_menu = -1};
 }
 
 static b32 ff_npc_streq(CString a, CString b) {
@@ -159,6 +164,9 @@ static void ff_npc_add_key(FfNpcs *n, CString word, CString key) {
     if (ff_npc_streq(n->keys[i].word, word)) return;
   if (n->key_count < FF_NPC_KEYS) n->keys[n->key_count++] = (FfNpcKey){word, key, {0, 0, 0, 0}};
   n->laid_out = 0;
+  for (i32 i = 0; i < n->parity_shown; ++i)
+    if (ff_npc_streq(n->parity_keys[i], key)) return;
+  if (n->parity_shown < FF_NPC_KEYS) n->parity_keys[n->parity_shown++] = key;
 }
 
 static void ff_npc_run(FfNpcs *n, FfApplets *a, CString key, i32 depth);
@@ -199,6 +207,7 @@ static void ff_npc_run(FfNpcs *n, FfApplets *a, CString key, i32 depth) {
     switch (op->op) {
     case FF_NPC_SAY:
       ff_npc_say(n, ff_npc_line(op->a));
+      if (n->parity_says < FF_NPC_KEYS) n->parity_say[n->parity_says++] = op->a;
       log_info("Flaris: npc say line %", fmt_i32(op->a));
       break;
     case FF_NPC_ADDKEY: {
@@ -216,6 +225,7 @@ static void ff_npc_run(FfNpcs *n, FfApplets *a, CString key, i32 depth) {
       Allocator ta = FF_APPLET_ALLOC();
       String line = str_format(&ta, "% : %", fmt_cstr(npc->name), fmt_cstr(ff_npc_line(op->a)));
       ff_applets_line(a, line.value, 0xffffffff);
+      if (n->parity_speaks < FF_NPC_KEYS) n->parity_speak[n->parity_speaks++] = op->a;
       log_info("Flaris: npc speak line %", fmt_i32(op->a));
       break;
     }
@@ -264,6 +274,8 @@ static void ff_npc_command(FfNpcs *n, FfApplets *a, i32 npc, u32 id) {
     n->say = false;
     n->group = ff_npc_dialog.group;
     n->placed = false;
+    n->parity_npc = npc;
+    n->parity_says = n->parity_speaks = n->parity_shown = 0;
     log_info("Flaris: npc dialog open % (%)", fmt_cstr(def->key), fmt_cstr(def->script >= 0 ? ff_npc_scripts[def->script].name : "no script"));
     ff_npc_request(n, a, "");
     return;
@@ -286,6 +298,7 @@ static b32 ff_npc_click(FfNpcs *n, FfApplets *a, UISystem *ui, i32 npc, v3 playe
   if (d >= (f32)FF_NPC_MENU_RANGE * FF_NPC_MENU_RANGE) return false;
   if (!def->character) return true;
   n->menu_npc = -1;
+  n->parity_menu = -1;
   if (def->menu_count <= 1) {
     ff_npc_command(n, a, npc, def->menu_count ? ff_npc_menus[def->first_menu].id : FF_MMI_DIALOG);
     return true;
@@ -303,6 +316,8 @@ static b32 ff_npc_click(FfNpcs *n, FfApplets *a, UISystem *ui, i32 npc, v3 playe
   n->menu_rect = (FfAppletRect){bound.x + bound.w, bound.y, (i32)large, 10 + 22 * n->menu_count};
   n->menu_npc = npc;
   n->menu_hover = -1;
+  n->parity_menu = n->menu_count;
+  memcpy(n->parity_menu_items, n->menu_items, sizeof n->menu_items);
   Allocator ta = FF_APPLET_ALLOC();
   String ids = STR_FROM_CSTR("");
   for (i32 i = 0; i < n->menu_count; ++i) ids = str_format(&ta, "%%%", fmt_str(ids), fmt_cstr(i ? "," : ""),

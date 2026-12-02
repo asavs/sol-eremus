@@ -80,7 +80,8 @@ typedef struct {
   b32 navigating, airborne, walk_mode;
   f32 jump_vel, jump_y;
   u32 player_seq;
-  f32 report_clock;
+  f32 report_clock, parity_clock;
+  v3 parity_last;
   FfEffects effects;
 #endif
 } FlyffRuntime;
@@ -140,6 +141,7 @@ static FfAppletView ff_applet_view(FlyffRuntime *s) {
                         .xp = p->xp, .next_xp = p->next_xp};
 }
 #include "play_controls.h"
+#include "parity.h"
 #endif
 
 HZ_APP_API void app_init(AppMemory *memory) {
@@ -280,6 +282,11 @@ static void scene_step(FlyffRuntime *s, AppMemory *memory) {
                fmt_i32((i32)v3_length(v3_sub(c->pos, s->focus))));
       break;
     }
+  }
+  s->parity_clock += memory->dt;
+  if (s->parity_clock >= 0.25f) {
+    s->parity_clock = 0;
+    ff_parity_report(s, cw, ch);
   }
   FfAppletView view = ff_applet_view(s);
   if (play_blocked || !tutorial_over)

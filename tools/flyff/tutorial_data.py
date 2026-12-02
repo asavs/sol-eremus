@@ -69,7 +69,7 @@ def _steps(doc, strings, applets):
             _need(sequence not in seen, f"duplicate guide sequence {sequence}")
             seen.add(sequence)
             prefix = "" if block[20] == "0" else _text(block[20], "guide input")
-            steps.append((sequence, level, condition, argument, prefix, block[0], _text(text, "guide text")))
+            steps.append((sequence, level, condition, argument, prefix, block[0], _text(text, "guide text"), block[10]))
         i += 22
     _need(steps, "guide declares no sequential steps")
     steps.sort()
@@ -178,9 +178,9 @@ def prepare_tutorial(pack, textures):
     start = next(s[0] for s in steps if s[1] >= 1)
 
     lines = [
-        "typedef struct { int sequence, level, condition, input; const char *input_string, *event, *text; } FfGuideStep;",
+        "typedef struct { int sequence, level, condition, input; const char *input_string, *event, *text, *key; } FfGuideStep;",
         "static const FfGuideStep ff_guide_steps[] = {",
-        rows([",".join(map(str, s[0:4])) + "," + ",".join(_c(v) for v in s[4:7]) for s in steps]),
+        rows([",".join(map(str, s[0:4])) + "," + ",".join(_c(v) for v in s[4:8]) for s in steps]),
         "};",
         f"static const int ff_guide_start = {start};",
         "typedef struct { const char *title, *text; } FfGuideArticle;",
