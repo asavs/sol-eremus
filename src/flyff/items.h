@@ -24,10 +24,14 @@ typedef struct {
   u32 cost, pack_max, endurance;
   i32 dst[3], adj[3];
   u32 cool_ms;
-  i32 handed;
+  i32 handed, limit_level, ability_min, ability_max, exclusive;
 } FfItemProp;
 
+// one CMover::m_ShopInventory row: a vendor's tab entry and the stack it sells (Mover.cpp:4591)
+typedef struct { CString npc; i32 tab; u32 item; i32 count; } FfShopItem;
+
 #include "private/items.inc"
+#include "private/shops.inc"
 
 typedef struct { u32 item; i32 count, hitpoint; } FfItemElem;
 
@@ -44,7 +48,15 @@ typedef struct FfItems {
   i32 *penya;
   void (*on_change)(void *context, CString event, u32 item, i32 count);
   void *change_context;
+  f32 cool_until[4];
 } FfItems;
+
+// the CMover fields the equip and use checks read
+typedef struct {
+  i32 level, job, sex;
+  i32 *points[3], max_points[3];
+  f32 now;
+} FfItemsWearer;
 
 // propItem row by id (prj.GetItemProp); NULL for an unknown id
 static const FfItemProp *ff_item_prop(u32 id) {
@@ -179,5 +191,175 @@ static b32 ff_items_add_penya(FfItems *s, i32 delta) {
   if (delta && s->on_change) s->on_change(s->change_context, "penya", 0, delta);
   return true;
 }
+
+
+static i32 ff_items_used(const FfItemContainer *c) {
+  i32 n = 0;
+  for (u32 i = 0; i < c->size; ++i) n += c->slots[i].item != 0;
+  return n;
+}
+
+// CMover::IsInteriorityJob (MoverParam.cpp:408): Vagrant items and the character's own job; the
+// second-job and master clauses have no character to apply to in this build
+static b32 ff_items_job_fits(i32 need, i32 job) { return need < 0 || need == FF_JOB_VAGRANT || need == job; }
+
+// CMover::IsEquipAble (MoverEquip.cpp:1478) for ground equipment: sex, job, limit level
+// (CItemElem::IsLimitLevel, Item.cpp:678) and the arrow-needs-a-bow rule
+static b32 ff_items_equip_able(const FfItems *s, const FfItemProp *p, FfItemsWearer w) {
+  if (p->sex >= 0 && p->sex != w.sex) return false;
+  if (!ff_items_job_fits(p->job, w.job)) return false;
+  if (p->limit_level >= 0 && w.level < p->limit_level) return false;
+  const FfItemProp *hand = ff_item_prop(s->equip[FF_PARTS_RWEAPON].item);
+  return p->kind3 != FF_IK3_ARROW || (hand && hand->kind3 == FF_IK3_BOW);
+}
+
+// CItemContainer::UnEquip: the part's item moves to the first empty bag slot; fails on a full bag
+static b32 ff_items_unequip(FfItems *s, i32 part) {
+  if (part < 0 || part >= FF_PARTS_MAX) return false;
+  FfItemElem *e = &s->equip[part];
+  if (!e->item) return true;
+  for (u32 i = 0; i < s->bag.size; ++i) {
+    if (s->bag.slots[i].item) continue;
+    s->bag.slots[i] = *e;
+    *e = (FfItemElem){0};
+    ff_items_notify(s, "item_add", s->bag.slots[i].item, 1);
+    return true;
+  }
+  return false;
+}
+
+// CMover::DoEquip (MoverEquip.cpp:1051): a shield drops a two-handed weapon, a two-handed weapon drops
+// the shield, dwExclusive empties its part and the part's old item returns to the bag before the new one moves in
+static b32 ff_items_equip(FfItems *s, u32 slot, FfItemsWearer w) {
+  if (slot >= s->bag.size || !s->bag.slots[slot].item) return false;
+  const FfItemProp *p = ff_item_prop(s->bag.slots[slot].item);
+  if (!p || p->parts < 0 || p->parts >= FF_PARTS_MAX || !ff_items_equip_able(s, p, w)) return false;
+  const FfItemProp *hand = ff_item_prop(s->equip[FF_PARTS_RWEAPON].item);
+  if (p->kind3 == FF_IK3_SHIELD && hand && hand->handed == FF_HD_TWO && !ff_items_unequip(s, FF_PARTS_RWEAPON))
+    return false;
+  if (p->handed == FF_HD_TWO && p->parts == FF_PARTS_RWEAPON && !ff_items_unequip(s, FF_PARTS_SHIELD)) return false;
+  if (p->exclusive >= 0 && !ff_items_unequip(s, p->exclusive)) return false;
+  if (!ff_items_unequip(s, p->parts)) return false;
+  s->equip[p->parts] = s->bag.slots[slot];
+  s->bag.slots[slot] = (FfItemElem){0};
+  ff_items_notify(s, "item_remove", p->id, 1);
+  return true;
+}
+
+// CCooltimeMgr::GetGroup (CooltimeMgr.cpp:19): food 1, pills 2, skill items 3, others none
+static i32 ff_items_cool_group(const FfItemProp *p) {
+  if (!p->cool_ms) return 0;
+  if (p->kind2 == FF_IK2_FOOD) return p->kind3 == FF_IK3_PILL ? 2 : 1;
+  return p->kind2 == FF_IK2_SKILL ? 3 : 0;
+}
+
+// CMover::DoUseItemFood (MoverSkill.cpp:3054) for HP/MP/FP: past dwAbilityMin a dose heals 30%
+static void ff_items_food(const FfItemProp *p, FfItemsWearer w) {
+  for (u32 i = 0; i < 2; ++i) {
+    i32 at = p->dst[i] == FF_DST_HP ? 0 : p->dst[i] == FF_DST_MP ? 1 : p->dst[i] == FF_DST_FP ? 2 : -1;
+    if (at < 0 || !w.points[at] || p->adj[i] == -1) continue;
+    i32 now = *w.points[at], top = w.max_points[at], add = p->adj[i];
+    if (now >= p->ability_min) add = (i32)(add * 0.3f);
+    *w.points[at] = MIN(top, now + add);
+  }
+}
+
+// CMover::DoUseItem (MoverSkill.cpp:1275): equipment toggles through DoUseEquipmentItem (MoverEquip.cpp:2587);
+// food, potions and refreshers heal, respect their cooltime group and spend one from the stack
+static b32 ff_items_use(FfItems *s, u32 slot, FfItemsWearer w) {
+  if (w.points[0] && *w.points[0] <= 0) return false;
+  if (slot >= s->bag.size || !s->bag.slots[slot].item) return false;
+  const FfItemProp *p = ff_item_prop(s->bag.slots[slot].item);
+  if (!p) return false;
+  if (p->parts >= 0) return ff_items_equip(s, slot, w);
+  if (p->kind2 != FF_IK2_FOOD && p->kind2 != FF_IK2_POTION && p->kind2 != FF_IK2_REFRESHER) return false;
+  i32 group = ff_items_cool_group(p);
+  if (group && w.now < s->cool_until[group]) return false;
+  ff_items_food(p, w);
+  if (group) s->cool_until[group] = w.now + p->cool_ms / 1000.0f;
+  ff_items_take(&s->bag, slot, 1);
+  ff_items_notify(s, "item_remove", p->id, 1);
+  return true;
+}
+
+// CWndInventory::OnLButtonDblClk -> CDPSrvr::OnDoEquip (DPSrvr.cpp:733): an equipped part goes back to the bag
+static b32 ff_items_take_off(FfItems *s, i32 part) {
+  return part >= 0 && part < FF_PARTS_MAX && s->equip[part].item && ff_items_unequip(s, part);
+}
+
+// CDPSrvr::OnBuyItem (DPSrvr.cpp:2802) at shop rate 1.0 and no tax: clamps to the stack and to what the
+// Penya pays for, then creates the item before charging
+static i32 ff_items_buy(FfItems *s, const FfShopItem *it, i32 count) {
+  const FfItemProp *p = it ? ff_item_prop(it->item) : NULL;
+  if (!p || count < 1) return 0;
+  count = MIN(count, it->count);
+  i32 cost = MAX(1, (i32)p->cost);
+  count = MIN(count, *s->penya / cost);
+  if (count <= 0 || !ff_items_create(s, p->id, count)) return 0;
+  ff_items_add_penya(s, -cost * count);
+  return count;
+}
+
+// CDPSrvr::OnSellItem (DPSrvr.cpp:3072): a quarter of dwCost each, at least 1, never past 2,100,000,000
+static i32 ff_items_sell(FfItems *s, u32 slot, i32 count) {
+  if (slot >= s->bag.size || !s->bag.slots[slot].item || count < 1) return 0;
+  FfItemElem *e = &s->bag.slots[slot];
+  const FfItemProp *p = ff_item_prop(e->item);
+  if (!p || p->kind3 == FF_IK3_EVENTMAIN || (p->parts == FF_PARTS_RIDE && p->job == FF_JOB_VAGRANT)) return 0;
+  count = MIN(count, e->count);
+  i32 each = MAX(1, (i32)(p->cost / 4));
+  if ((i64)*s->penya + (i64)each * count >= 2100000000) return 0;
+  u32 item = e->item;
+  ff_items_add_penya(s, each * count);
+  ff_items_take(&s->bag, slot, count);
+  ff_items_notify(s, "item_remove", item, count);
+  return count;
+}
+
+// CDPSrvr::OnPutItemBank (DPSrvr.cpp:3428) into the character's own bank slot
+static i32 ff_items_bank_put(FfItems *s, u32 bank, u32 slot, i32 count) {
+  if (bank >= FF_BANK_SLOTS || slot >= s->bag.size || !s->bag.slots[slot].item) return 0;
+  FfItemElem *e = &s->bag.slots[slot];
+  const FfItemProp *p = ff_item_prop(e->item);
+  if (!p || p->kind3 == FF_IK3_EVENTMAIN || p->kind3 == FF_IK3_LINK ||
+      (p->parts == FF_PARTS_RIDE && p->job == FF_JOB_VAGRANT)) return 0;
+  count = MAX(1, MIN(count, e->count));
+  if (!ff_items_add(&s->bank[bank], e->item, count, e->hitpoint)) return 0;
+  u32 item = e->item;
+  ff_items_take(&s->bag, slot, count);
+  ff_items_notify(s, "item_remove", item, count);
+  return count;
+}
+
+// CDPSrvr::OnGetItemBank (DPSrvr.cpp:3789): needs a free bag slot, like MAX_INVENTORY > GetCount()
+static i32 ff_items_bank_get(FfItems *s, u32 bank, u32 slot, i32 count) {
+  if (bank >= FF_BANK_SLOTS || slot >= s->bank[bank].size || !s->bank[bank].slots[slot].item) return 0;
+  FfItemElem *e = &s->bank[bank].slots[slot];
+  count = MAX(1, MIN(count, e->count));
+  if (ff_items_used(&s->bag) >= (i32)s->bag.size || !ff_items_add(&s->bag, e->item, count, e->hitpoint)) return 0;
+  u32 item = e->item;
+  ff_items_take(&s->bank[bank], slot, count);
+  ff_items_notify(s, "item_add", item, count);
+  return count;
+}
+
+// CDPSrvr::OnPutGoldBank / OnGetGoldBank (DPSrvr.cpp:3846, 3898); a positive amount deposits
+static b32 ff_items_bank_penya(FfItems *s, u32 bank, i32 amount) {
+  if (bank >= FF_BANK_SLOTS || !amount) return false;
+  i32 move = amount > 0 ? MIN(amount, *s->penya) : -MIN(-amount, s->bank_penya[bank]);
+  if ((i64)s->bank_penya[bank] + move > 2147483647 || !ff_items_add_penya(s, -move)) return false;
+  s->bank_penya[bank] += move;
+  return true;
+}
+
+// the stock rows of one vendor tab in display order (CWndShop tab n shows m_ShopInventory[n])
+static i32 ff_shop_find(CString npc, i32 tab, i32 index) {
+  for (u32 i = 0; npc && i < ARRAY_SIZE(ff_shop_items); ++i)
+    if (ff_shop_items[i].tab == tab && cstr_equal(ff_shop_items[i].npc, npc) && index-- == 0) return (i32)i;
+  return -1;
+}
+
+static b32 ff_shop_any(CString npc) { return ff_shop_find(npc, 0, 0) >= 0 || ff_shop_find(npc, 1, 0) >= 0 ||
+                                             ff_shop_find(npc, 2, 0) >= 0 || ff_shop_find(npc, 3, 0) >= 0; }
 
 #endif
