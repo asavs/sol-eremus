@@ -21,8 +21,13 @@ static const char *const ff_build_stat_names[FF_STAT_COUNT] = {"STR", "STA", "DE
 static const char *const ff_build_skill_buttons[4] = {"WIDC_BUTTON1", "WIDC_BUTTON2", "WIDC_BUTTON3", "WIDC_BUTTON4"};
 static const char *const ff_build_skill_captions[4] = {"+", "-", "Reset", "Finish"};
 
-static i32 ff_build_stat_value(const FfPlay *p, i32 stat) {
+static i32 ff_build_stat_base(const FfPlay *p, i32 stat) {
   return stat == FF_STAT_STR ? p->strength : stat == FF_STAT_STA ? p->stamina : stat == FF_STAT_DEX ? p->dexterity : p->intelligence;
+}
+
+// the panel prints GetStr()..GetInt(), blue when buffed above m_nStr..m_nInt, red below (WndField.cpp:3207)
+static i32 ff_build_stat_value(const FfPlay *p, i32 stat) {
+  return ff_play_stat(p, stat);
 }
 
 static i32 ff_build_window(const char *symbol) {
@@ -93,9 +98,12 @@ static b32 ff_build_click(FfBuild *b, FfApplets *a, FfPlay *p, f32 x, f32 y) {
     b32 yes = ff_build_hit(ff_build_control(f, id, stats ? "WIDC_YES" : "WIDC_BTN_YES"), x, y);
     b32 no = ff_build_hit(ff_build_control(f, id, stats ? "WIDC_NO" : "WIDC_BTN_NO"), x, y);
     if (!yes && !no) return false;
+    b32 tree = !stats && b->skills.close_tree;
     b32 ok = stats ? ff_stats_confirm(&b->stats, p, yes) : ff_skills_confirm(&b->skills, p, yes);
     log_info("Flaris: % % %", fmt_cstr(sym), fmt_cstr(yes ? "yes" : "no"), fmt_cstr(ok ? "applied" : "not applied"));
     ff_applets_close(a, id);
+    // CWndReSkillWarning::OnDestroy closes APP_SKILL3 when the close box opened it (WndField.cpp:13631)
+    if (tree) ff_applets_close(a, ff_build_window("APP_SKILL3"));
     return true;
   }
   if (ff_applet_strcmp(sym, "APP_SKILL3")) return false;
@@ -108,7 +116,7 @@ static b32 ff_build_click(FfBuild *b, FfApplets *a, FfPlay *p, f32 x, f32 y) {
     }
   b32 close = ff_build_hit(ff_applet_close_rect(f), x, y);
   if (close || ff_build_hit(ff_build_control(f, id, "WIDC_BUTTON4"), x, y)) {
-    if (ff_skills_finish(sk, p)) ff_build_center(a, ff_build_window("APP_QUEITMWARNING"));
+    if (ff_skills_finish(sk, p, close)) ff_build_center(a, ff_build_window("APP_QUEITMWARNING"));
     return !close || sk->warning;
   }
   b32 plus = ff_build_hit(ff_build_control(f, id, "WIDC_BUTTON1"), x, y);
@@ -143,8 +151,10 @@ static void ff_build_input(FfBuild *b, FfApplets *a, FfPlay *p, InputSystem *in,
   b->skill_open = skill;
   if (b->stats.confirm && ff_applet_find_open(a, ff_build_window("APP_STATE_CONFIRM"), NULL) < 0)
     ff_stats_confirm(&b->stats, p, false);
-  if (b->skills.warning && ff_applet_find_open(a, ff_build_window("APP_QUEITMWARNING"), NULL) < 0)
+  if (b->skills.warning && ff_applet_find_open(a, ff_build_window("APP_QUEITMWARNING"), NULL) < 0) {
+    if (b->skills.close_tree) ff_applets_close(a, ff_build_window("APP_SKILL3"));
     ff_skills_confirm(&b->skills, p, false);
+  }
   if (clicks && in->buttons[MOUSE_LEFT].pressed_this_frame && ff_build_click(b, a, p, in->mouse_pos.x, in->mouse_pos.y))
     in->buttons[MOUSE_LEFT].pressed_this_frame = false;
 }
@@ -168,11 +178,14 @@ static void ff_build_draw(const FfBuild *b, const FfApplets *a, const FfPlay *p)
     ff_build_text(ff_applet_at(f, 20, 188, 170, 14),
                   str_format(&ta, "Stat points %", fmt_i32(p->stat_points - ff_stats_staged(&b->stats))), false, z);
     for (i32 i = 0; i < FF_STAT_COUNT; ++i) {
-      ff_build_text(ff_applet_at(f, 20, 204 + i * 15, 110, 16),
-                    b->stats.count[i] ? str_format(&ta, "%  %  +%", fmt_cstr(ff_build_stat_names[i]),
-                                                   fmt_i32(ff_build_stat_value(p, i)), fmt_i32(b->stats.count[i]))
-                                      : str_format(&ta, "%  %", fmt_cstr(ff_build_stat_names[i]), fmt_i32(ff_build_stat_value(p, i))),
-                    b->stats.count[i] > 0, z);
+      i32 value = ff_build_stat_value(p, i), base = ff_build_stat_base(p, i);
+      HzUIColor color = b->stats.count[i] > 0 ? (HzUIColor){255,214,90,255} : value > base ? (HzUIColor){120,170,255,255}
+                      : value < base ? (HzUIColor){255,90,90,255} : (HzUIColor){236,232,222,255};
+      ff_applet_label(ff_applet_at(f, 20, 204 + i * 15, 110, 16),
+                      b->stats.count[i] ? str_format(&ta, "%  %  +%", fmt_cstr(ff_build_stat_names[i]), fmt_i32(value),
+                                                     fmt_i32(b->stats.count[i]))
+                                        : str_format(&ta, "%  %", fmt_cstr(ff_build_stat_names[i]), fmt_i32(value)),
+                      12, color, z);
       FfAppletRect plus = ff_build_stat_rect(101 + i * 3), minus = ff_build_stat_rect(102 + i * 3);
       ff_build_text(ff_applet_at(f, plus.x + 3, plus.y, plus.w, plus.h), STR_FROM_CSTR("+"), false, z);
       ff_build_text(ff_applet_at(f, minus.x + 4, minus.y, minus.w, minus.h), STR_FROM_CSTR("-"), false, z);

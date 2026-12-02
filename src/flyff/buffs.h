@@ -1,7 +1,7 @@
 #ifndef FLYFF_BUFFS_H
 #define FLYFF_BUFFS_H
 
-// Buff Pang: CDPSrvr::OnNPCBuff casts each SetBuffSkill row of the NPC (character.inc) on the player, and
+// NPC buffs: CDPSrvr::OnNPCBuff casts the clicked NPC's SetBuffSkill rows (character.inc) on the player, and
 // CBuffMgr keeps, refreshes and expires the buffs. Only the stat and max-pool parameters are applied.
 
 #include "private/build.inc"
@@ -74,29 +74,46 @@ static b32 ff_buffs_add(FfBuffs *bs, FfPlay *p, const FfNpcBuff *spec, i32 level
   return true;
 }
 
+static b32 ff_buff_has(const FfBuffs *bs, u32 skill) {
+  for (i32 i = 0; i < bs->count; ++i)
+    if (bs->items[i].spec->id == skill) return true;
+  return false;
+}
+
+static b32 ff_buff_owner(const char *a, const char *b) {
+  while (*a && *a == *b) ++a, ++b;
+  return *a == *b;
+}
+
 // ---------- server half ----------
 
 // CDPSrvr::OnNPCBuff (DPSrvr.cpp:11117); the distance test is CNpcChecker::IsCloseNpc (npchecker.cpp:56,
 // MAX_LEN_MOVER_MENU 1024 squared units). The cast overrides dwSkillTime with the NPC's time and clears the
 // skill's RT_TIME refer target, so the duration is exactly SetBuffSkill's.
-static i32 ff_buffs_npc(FfBuffs *bs, FfPlay *p, v3 npc, v3 player) {
+static i32 ff_buffs_npc(FfBuffs *bs, FfPlay *p, const char *key, v3 npc, v3 player) {
   if (v3_distancesq(npc, player) >= (f32)FF_BUFF_RANGE_SQ) {
     log_info("Flaris: npc buff refused, % m from the NPC", fmt_i32((i32)m_sqrtf(v3_distancesq(npc, player))));
     return 0;
   }
-  i32 cast = 0;
+  i32 cast = 0, listed = 0;
   for (i32 i = 0; i < FF_NPC_BUFF_COUNT; ++i) {
     const FfNpcBuff *b = &ff_npc_buffs[i];
+    if (!ff_buff_owner(b->owner, key)) continue;
+    ++listed;
     if (p->level < b->min_level || p->level > b->max_level) {
       log_info("Flaris: npc buff % needs level %-% (TID_GAME_NPCBUFF_LEVELLIMIT)", fmt_cstr(b->symbol),
                fmt_i32(b->min_level), fmt_i32(b->max_level));
       continue;
     }
     if (b->level < b->expert_lv || b->level > b->expert_max) continue;
+    if (b->blocked_by && ff_buff_has(bs, b->blocked_by)) {
+      log_info("Flaris: npc buff % skipped, a stronger buff is active (TID_GAME_NPCBUFF_FAILED)", fmt_cstr(b->symbol));
+      continue;
+    }
     ff_buffs_add(bs, p, b, b->level, b->time_ms);
     ++cast;
   }
-  log_info("Flaris: npc buff cast % of % buffs, % active", fmt_i32(cast), fmt_i32(FF_NPC_BUFF_COUNT), fmt_i32(bs->count));
+  log_info("Flaris: npc buff % cast % of % buffs, % active", fmt_cstr(key), fmt_i32(cast), fmt_i32(listed), fmt_i32(bs->count));
   return cast;
 }
 

@@ -83,7 +83,9 @@ int main(void) {
   for (int i=0;i<8;i++) assert(ff_skills_plus(&sk,&p));
   assert(!ff_skills_plus(&sk,&p) && sk.points==0 && ff_skills_check(&sk,&p,1));
   assert(ff_skills_minus(&sk,&p) && sk.points==1 && ff_skills_plus(&sk,&p));
-  assert(!p.clean_hit && ff_skills_finish(&sk,&p) && sk.warning);
+  assert(!p.clean_hit && ff_skills_finish(&sk,&p,true) && sk.warning && sk.close_tree);
+  assert(!ff_skills_confirm(&sk,&p,false) && !sk.warning && !sk.close_tree && sk.points==0);
+  assert(ff_skills_finish(&sk,&p,false) && sk.warning && !sk.close_tree);
   assert(ff_skills_confirm(&sk,&p,true) && sk.level[0]==8 && p.skill_points==0 && p.clean_hit && !sk.warning);
   // S602: two more at level 6 reach ExpertMax 10
   p.level=6;
@@ -91,7 +93,7 @@ int main(void) {
   ff_skills_open(&sk,&p);
   assert(!ff_skills_minus(&sk,&p) && ff_skills_select(&sk,&p,0));
   assert(!ff_skills_minus(&sk,&p) && ff_skills_plus(&sk,&p) && ff_skills_plus(&sk,&p) && !ff_skills_plus(&sk,&p));
-  assert(ff_skills_finish(&sk,&p) && ff_skills_confirm(&sk,&p,true) && sk.level[0]==10 && p.skill_points==0);
+  assert(ff_skills_finish(&sk,&p,false) && ff_skills_confirm(&sk,&p,true) && sk.level[0]==10 && p.skill_points==0);
   // lowering a prerequisite refunds what depends on it
   FfSkills t={0};
   p.level=10;
@@ -101,7 +103,7 @@ int main(void) {
   assert(ff_skills_select(&t,&p,1) && ff_skills_plus(&t,&p) && ff_skills_plus(&t,&p) && t.points==1);
   assert(ff_skills_select(&t,&p,0) && ff_skills_minus(&t,&p) && t.staged[1]==0 && t.points==4);
   ff_skills_reset(&t,&p);
-  assert(t.points==6 && !t.focus && !ff_skills_finish(&t,&p));
+  assert(t.points==6 && !t.focus && !ff_skills_finish(&t,&p,true));
   i32 lower[FF_JOB_SKILL_COUNT]={9,0,0}, over[FF_JOB_SKILL_COUNT]={10,11,0};
   assert(!ff_skills_use_points(&sk,&p,lower) && !ff_skills_use_points(&sk,&p,over) && p.skill_points==6);
   p.level=6;
@@ -109,19 +111,32 @@ int main(void) {
 
   // S390: the Buff Pang's nine buffs, 3600000 ms each; HEAPUP STA+14, PATIENCE HP+80, MENTALSIGN INT+7
   FfBuffs bs={0};
-  assert(ff_buffs_npc(&bs,&p,(v3){0,0,40},(v3){0,0,0})==0 && bs.count==0);
-  assert(ff_buffs_npc(&bs,&p,(v3){3,0,0},(v3){0,0,0})==FF_NPC_BUFF_COUNT && bs.count==FF_NPC_BUFF_COUNT);
+  assert(ff_buffs_npc(&bs,&p,"MaFl_Helper_ver12",(v3){0,0,40},(v3){0,0,0})==0 && bs.count==0);
+  assert(ff_buffs_npc(&bs,&p,"MaFl_Helper_ver12",(v3){3,0,0},(v3){0,0,0})==9 && bs.count==9);
   assert(p.max_hp==507 && p.max_mp==85 && p.max_fp==75 && p.stamina==20 && p.hp==236);
+  // buffed stats feed combat through GetStr..GetInt while the base stays put
+  assert(p.strength==20 && ff_play_stat(&p,FF_STAT_STR)==27 && ff_play_stat(&p,FF_STAT_DEX)==22);
+  assert(ff_play_stat(&p,FF_STAT_STA)==34 && ff_play_stat(&p,FF_STAT_INT)==22);
+  // MaFl_Helper's event buffs are skipped while the matching Assist buffs are up
+  assert(ff_buffs_npc(&bs,&p,"MaFl_Helper",(v3){3,0,0},(v3){0,0,0})==0 && bs.count==9);
+  FfPlay q=p;
+  FfBuffs ev={0};
+  q.adj_str=q.adj_sta=q.adj_dex=q.adj_int=q.adj_hp_max=q.adj_mp_max=q.adj_fp_max=0;
+  assert(ff_buffs_npc(&ev,&q,"MaFl_Helper",(v3){3,0,0},(v3){0,0,0})==2 && ev.count==2 && q.adj_sta==10);
+  assert(ff_buffs_npc(&ev,&q,"MaFl_Helper_ver12",(v3){3,0,0},(v3){0,0,0})==9 && ev.count==11 && q.adj_sta==24);
+  FfBuffs late={0};
+  q.level=31;
+  assert(ff_buffs_npc(&late,&q,"MaFl_Helper",(v3){3,0,0},(v3){0,0,0})==0 && ff_buffs_npc(&late,&q,"MaFl_Helper_ver12",(v3){3,0,0},(v3){0,0,0})==9);
   ff_buffs_tick(&bs,&p,1.0f);
-  assert(ff_buff_remain(&bs,&bs.items[0])==3599000 && bs.count==FF_NPC_BUFF_COUNT);
-  assert(ff_buffs_npc(&bs,&p,(v3){3,0,0},(v3){0,0,0})==FF_NPC_BUFF_COUNT && bs.count==FF_NPC_BUFF_COUNT);
+  assert(ff_buff_remain(&bs,&bs.items[0])==3599000 && bs.count==9);
+  assert(ff_buffs_npc(&bs,&p,"MaFl_Helper_ver12",(v3){3,0,0},(v3){0,0,0})==9 && bs.count==9);
   assert(ff_buff_remain(&bs,&bs.items[0])==3600000 && p.max_hp==507);
   FfBuffs old={0};
   p.level=61;
-  assert(ff_buffs_npc(&old,&p,(v3){3,0,0},(v3){0,0,0})==0);
+  assert(ff_buffs_npc(&old,&p,"MaFl_Helper_ver12",(v3){3,0,0},(v3){0,0,0})==0);
   p.level=6;
   ff_buffs_tick(&bs,&p,3599.5f);
-  assert(bs.count==FF_NPC_BUFF_COUNT && ff_buff_remain(&bs,&bs.items[0])==500);
+  assert(bs.count==9 && ff_buff_remain(&bs,&bs.items[0])==500);
   ff_buffs_tick(&bs,&p,0.5f);
   assert(bs.count==0 && p.max_hp==286 && p.max_mp==66 && p.max_fp==45 && !p.adj_sta && !p.adj_hp_max);
   return 0;

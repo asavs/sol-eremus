@@ -45,7 +45,9 @@ typedef struct {
   CString desc[15];
 } FfQuestProp;
 typedef struct { CString character; u32 first, count; } FfQuestSource;
-typedef struct { CString new_quest, current_quest, empty_new, empty_current; } FfQuestText;
+typedef struct { CString new_quest, current_quest, empty_new, empty_current, no_space; } FfQuestText;
+// QUESTITEM (Project.cpp L2272-2286, L2402-2415): a mover's quest drop while the quest is in one state
+typedef struct { u16 quest; i8 state; u32 mover, item, probability; i32 number; } FfQuestDrop;
 
 #include "private/quests.inc"
 
@@ -195,14 +197,17 @@ static b32 ff_quest_items_hold(const FfQuestHost *h, u32 first, u32 count, b32 l
 // a solo character: no party, no guild, no pet, no disguise, PK value 0, no campus points
 static b32 ff_quest_party_ok(i32 cond) { return cond == 0 || cond == 1; }
 
-// __IsBeginQuestCondition (Mover.cpp L9658-10036)
-static b32 ff_quest_begin_condition(FfQuests *q, u32 id) {
+// __IsBeginQuestCondition (Mover.cpp L9658-10036) and, with next_level, __IsNextLevelQuest (L10039-10402): the same
+// checks without the inventory-space one, and a level below the minimum by at most five
+static b32 ff_quest_begin_check(FfQuests *q, u32 id, b32 next_level) {
   const FfQuestProp *p = ff_quest_prop(id);
   const FfQuestHost *h = &q->host;
   if (!p || ff_quest_get(q, id) || ff_quest_complete(q, id)) return false;
-  i32 slots = 0;
-  for (u32 j = 0; j < 4; ++j) slots += p->add_item[j] != 0;
-  if (h->empty_slots(h->ctx) < slots) return false;
+  if (!next_level) {
+    i32 slots = 0;
+    for (u32 j = 0; j < 4; ++j) slots += p->add_item[j] != 0;
+    if (h->empty_slots(h->ctx) < slots) return false;
+  }
   for (u32 i = 0; i < 6; ++i) {
     if (!p->prev[i]) continue;
     b32 running = ff_quest_get(q, p->prev[i]) != NULL, done = ff_quest_complete(q, p->prev[i]);
@@ -216,7 +221,8 @@ static b32 ff_quest_begin_condition(FfQuests *q, u32 id) {
     if (p->exclusive[i] && (ff_quest_get(q, p->exclusive[i]) || ff_quest_complete(q, p->prev[i]))) return false;
   i32 job = h->job(h->ctx), level = h->level(h->ctx);
   if (p->job_count && !(job >= 0 && job < 64 && (p->jobs >> job) & 1)) return false;
-  if (p->level_min && !(level >= p->level_min && level <= p->level_max)) return false;
+  if (next_level ? !(level < p->level_min && level + 5 >= p->level_min)
+                 : p->level_min && !(level >= p->level_min && level <= p->level_max)) return false;
   if (!ff_quest_party_ok(p->party)) return false;
   if (p->sex != -1 && p->sex != h->sex(h->ctx)) return false;
   if (p->skill && !(h->skill_level(h->ctx, (u32)p->skill) >= p->skill_level)) return false;
@@ -228,24 +234,8 @@ static b32 ff_quest_begin_condition(FfQuests *q, u32 id) {
   return ff_quest_items_hold(h, p->begin_items_first, p->begin_items_count, false);
 }
 
-// __IsNextLevelQuest (Mover.cpp L10039): every begin condition but the level, with the level not yet reached
-static b32 ff_quest_next_level(FfQuests *q, u32 id) {
-  const FfQuestProp *p = ff_quest_prop(id);
-  const FfQuestHost *h = &q->host;
-  if (!p || ff_quest_get(q, id) || ff_quest_complete(q, id)) return false;
-  for (u32 i = 0; i < 6; ++i) {
-    if (!p->prev[i]) continue;
-    b32 running = ff_quest_get(q, p->prev[i]) != NULL, done = ff_quest_complete(q, p->prev[i]);
-    if (p->prev_type == 0 && !(running || done)) return false;
-    if (p->prev_type == 1 && !(!running && done)) return false;
-    if (p->prev_type == 2 && !(running && !done)) return false;
-  }
-  for (u32 i = 0; i < 6; ++i)
-    if (p->exclusive[i] && (ff_quest_get(q, p->exclusive[i]) || ff_quest_complete(q, p->prev[i]))) return false;
-  i32 job = h->job(h->ctx);
-  if (p->job_count && !(job >= 0 && job < 64 && (p->jobs >> job) & 1)) return false;
-  return p->level_min && h->level(h->ctx) < p->level_min;
-}
+static b32 ff_quest_begin_condition(FfQuests *q, u32 id) { return ff_quest_begin_check(q, id, false); }
+static b32 ff_quest_next_level(FfQuests *q, u32 id) { return ff_quest_begin_check(q, id, true); }
 
 // __IsEndQuestCondition (Mover.cpp L9274-9649)
 static b32 ff_quest_end_condition(FfQuests *q, u32 id) {
@@ -278,21 +268,21 @@ static b32 ff_quest_end_condition(FfQuests *q, u32 id) {
       if (p->complete[i] && !ff_quest_complete(q, p->complete[i])) return false;
   } else if (p->complete_oper != 0) return false;
   if (!ff_quest_party_ok(p->end_party)) return false;
+  // SetEndCondOneItem (L9535-9590): any qualifying row with enough items satisfies the group; a row of the wrong sex,
+  // job or holder item counts as skipped, and the group also holds when every row was skipped
   if (p->end_one_count) {
     b32 one = false;
-    for (u32 i = 0; i < p->end_one_count && i < FF_MAX_QUESTCONDITEM && !one; ++i) {
+    u32 skipped = 0, n = MIN(p->end_one_count, (u32)FF_MAX_QUESTCONDITEM);
+    for (u32 i = 0; i < n && !one; ++i) {
       const FfQuestItem *it = &ff_quest_items[p->end_one_first + i];
       b32 skip;
-      if (!ff_quest_item_applies(h, it, &skip)) return false;
-      if (skip) continue;
+      if (!ff_quest_item_applies(h, it, &skip) || skip) {
+        skipped += skip;
+        continue;
+      }
       one = h->item_count(h->ctx, it->item) >= it->count;
     }
-    if (!one) {
-      for (u32 i = 0; i < p->end_one_count; ++i) {
-        b32 skip;
-        if (ff_quest_item_applies(h, &ff_quest_items[p->end_one_first + i], &skip) && !skip) return false;
-      }
-    }
+    if (!one && skipped != n) return false;
   }
   return ff_quest_items_hold(h, p->end_items_first, p->end_items_count, false);
 }
@@ -406,8 +396,19 @@ static void ff_quest_lists(FfQuests *q, CString character, b32 current_needs_run
   for (i32 l = 0; l < FF_QUEST_LISTS; ++l) ff_quest_sort(out->ids[l], out->count[l]);
 }
 
-// the kill counter of CMover::DoDie (Mover.cpp L5287-5323) for a solo player
+// the kill counter of CMover::DoDie (Mover.cpp L5287-5323) and the solo quest drops of CMover::DropItem
+// (L7409-7500): each row of the mover rolls xRandom(3000000000) <= probability while its quest is in that state
 static void ff_quests_on_kill(FfQuests *q, u32 mover) {
+  const FfQuestHost *h = &q->host;
+  for (u32 i = 0; i < FF_QUEST_DROP_COUNT; ++i) {
+    const FfQuestDrop *d = &ff_quest_drops[i];
+    FfQuest *quest = d->mover == mover ? ff_quest_get(q, d->quest) : NULL;
+    if (!quest || quest->state != d->state || h->random(h->ctx, 3000000000u) > d->probability) continue;
+    i32 n = (i32)h->random(h->ctx, (u32)MAX(1, d->number)) + 1;
+    if (h->create_item(h->ctx, d->item, n)) {
+      if (h->event) h->event(h->ctx, "quest_item", d->quest, (i32)d->item, n);
+    } else if (h->event) h->event(h->ctx, "quest_item_no_space", d->quest, (i32)d->item, n);
+  }
   for (u32 i = 0; i < q->quest_count; ++i) {
     FfQuest *quest = &q->quests[i];
     const FfQuestProp *p = ff_quest_prop(quest->id);
@@ -420,13 +421,14 @@ static void ff_quests_on_kill(FfQuests *q, u32 mover) {
   }
 }
 
-// the patrol check of CUser::CheckQuestPatrol: entering the zone marks every quest that wants it
-static void ff_quests_on_move(FfQuests *q, u32 world, f32 x, f32 z) {
+// the patrol check of CMover::ProcessQuest (Mover.cpp L1043-1061): CRect::PtInRect on the truncated position
+static void ff_quests_on_move(FfQuests *q, u32 world, f32 fx, f32 fz) {
+  i32 x = (i32)fx, z = (i32)fz;
   for (u32 i = 0; i < q->quest_count; ++i) {
     FfQuest *quest = &q->quests[i];
     const FfQuestProp *p = ff_quest_prop(quest->id);
     if (!p || !p->patrol_world || quest->patrol || p->patrol_world != world) continue;
-    if (x >= (f32)p->patrol[0] && x <= (f32)p->patrol[2] && z >= (f32)p->patrol[1] && z <= (f32)p->patrol[3]) {
+    if (x >= p->patrol[0] && x < p->patrol[2] && z >= p->patrol[1] && z < p->patrol[3]) {
       quest->patrol = true;
       if (q->host.event) q->host.event(q->host.ctx, "quest_patrol", quest->id, 0, 0);
     }

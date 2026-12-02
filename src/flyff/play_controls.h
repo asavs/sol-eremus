@@ -8,7 +8,8 @@ static i32 ff_qh_sex(void *c) { (void)c; return 0; }
 static i64 ff_qh_gold(void *c) { return ff_items_penya(&((FlyffRuntime *)c)->items); }
 static i32 ff_qh_exp_percent(void *c) {
   FfPlay *p = &((FlyffRuntime *)c)->play;
-  return p->next_xp ? (i32)(p->xp * 100 / p->next_xp) : 0;
+  // GetExpPercent (MoverParam.cpp L484-490): hundredths of a percent
+  return p->next_xp ? (i32)(p->xp * 10000 / p->next_xp) : 0;
 }
 static i32 ff_qh_item_count(void *c, u32 item) { return ff_items_quest_count(&((FlyffRuntime *)c)->items, item); }
 static i32 ff_qh_skill_level(void *c, u32 skill) {

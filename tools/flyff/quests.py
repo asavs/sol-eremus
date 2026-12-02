@@ -92,11 +92,14 @@ def _apply(q, op, f, text, defines):
         "SetEndRemoveGold": ("remove_gold", lambda: f["amount"]), "SetRepeat": ("repeat", lambda: f["enabled"]),
         "SetHeadQuest": ("head", lambda: _id(f["quest"])), "SetTitle": ("title", lambda: text(f["text"])),
         "SetEndCondCharacter": ("end_char", lambda: f["character"].strip('"')),
-        "SetCharacter": ("chars", lambda: [f["character"].strip('"')]),
     }
     lists = {"SetBeginCondItem": "begin_items", "SetBeginCondNotItem": "begin_not", "SetEndCondOneItem": "end_one",
              "SetEndCondItem": "end_items", "SetEndRewardItem": "rewards", "SetEndRewardItemWithAbilityOption": "rewards"}
-    if op in simple:
+    if op == "SetCharacter":
+        # Project.cpp L1477-1491: a language-tagged registration only counts on that language and sublanguage
+        if f.get("lang", "LANG_USA") == "LANG_USA" and int(f.get("sublang", 0) or 0) == 0:
+            q["chars"].append(f["character"].strip('"'))
+    elif op in simple:
         key, value = simple[op]
         q[key] = value()
     elif op in lists:
@@ -125,7 +128,7 @@ def load_quests(pack):
     """Every quest property in load order: (quests by id, source-quest lists by character)."""
     quest_ids = _symbols(pack, "server", "definequest.h")
     defines = server_symbols(pack)
-    quests, sources = {}, {}
+    quests, sources, drops = {}, {}, []
     for name in FILES:
         if ("server", name) not in pack.tables:
             continue
@@ -138,6 +141,11 @@ def load_quests(pack):
             if current is None or current["id"] != qid:
                 current = quests[qid] = _blank(qid, path[0])
                 loaded.append(current)
+            if row["op"] == "QuestItem":
+                state = int(path[1].split()[1]) if len(path) > 1 and path[1].startswith("state ") else 0
+                f = row["fields"]
+                drops.append((_id(f["mover"]), qid, state, _id(f["item"]), int(f["probability"]), int(f["count"])))
+                continue
             if len(path) > 1 and path[1].startswith("state "):
                 state = int(path[1].split()[1])
                 current["states"].setdefault(state, "")
@@ -152,7 +160,7 @@ def load_quests(pack):
     for q in quests.values():
         if q["end_char"] is None and len(q["chars"]) == 1:
             q["end_char"] = q["chars"][0]
-    return quests, sources
+    return quests, sources, sorted(drops)
 
 
 def _pad(values, n):
@@ -165,7 +173,7 @@ def _join(values):
 
 def prepare_quests(pack):
     """Return private/quests.inc."""
-    quests, sources = load_quests(pack)
+    quests, sources, drops = load_quests(pack)
     text_ids = _symbols(pack, "client", "defineText.h")
     captions = _text_client(pack, text_ids)
     items, rows = [], []
@@ -206,12 +214,16 @@ def prepare_quests(pack):
         src_ids.extend(f"{i}u," for i in sources[c])
     caption = lambda name: _cstring(captions.get(text_ids[name]) or "")
     return "\n".join([
-        f"enum {{ FF_QUEST_PROP_COUNT = {len(rows)}, FF_QUEST_SOURCE_COUNT = {len(srcs)} }};",
+        f"enum {{ FF_QUEST_PROP_COUNT = {len(rows)}, FF_QUEST_SOURCE_COUNT = {len(srcs)}, FF_QUEST_DROP_COUNT = {len(drops)} }};",
         "static const FfQuestItem ff_quest_items[] = {", *(items or ["{0,0,0,0u,0},"]), "};",
         "static const FfQuestProp ff_quest_props[] = {", *rows, "};",
         "static const FfQuestSource ff_quest_sources[] = {", *(srcs or ["{NULL,0u,0u},"]), "};",
         "static const u16 ff_quest_source_ids[] = {", *(src_ids or ["0u,"]), "};",
+        "static const FfQuestDrop ff_quest_drops[] = {",
+        *([f"{{{qid}u,{state},{mover}u,{item}u,{prob}u,{count}}}," for mover, qid, state, item, prob, count in drops]
+          or ["{0u,0,0u,0u,0u,0},"]), "};",
         f"static const FfQuestText ff_quest_text = {{{caption('TID_GAME_NEW_QUEST')},{caption('TID_GAME_CURRENT_QUEST')},"
-        f"{caption('TID_GAME_EMPTY_NEW_QUEST')},{caption('TID_GAME_EMPTY_CURRENT_QUEST')}}};",
+        f"{caption('TID_GAME_EMPTY_NEW_QUEST')},{caption('TID_GAME_EMPTY_CURRENT_QUEST')},"
+        f"{caption('TID_QUEST_NOINVENTORYSPACE')}}};",
         "",
     ])

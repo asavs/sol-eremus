@@ -50,17 +50,20 @@ int main(void) {
   assert(!ff_quest_end_condition(&q, 11));
   ff_quests_on_kill(&q, 55);
   ff_quests_on_kill(&q, 56);
-  assert(ff_quest_get(&q, 11)->kills[0] == 1 && !ff_quest_end_condition(&q, 11));
+  assert(ff_quest_get(&q, 11)->kills[0] == 1 && pr.bag[700] == 1 && !ff_quest_end_condition(&q, 11));
   ff_quests_on_kill(&q, 55);
   ff_quests_on_kill(&q, 55);
   assert(ff_quest_get(&q, 11)->kills[0] == 2);
-  assert(!ff_quest_end_condition(&q, 11));
-  pr.bag[700] = 3;
+  assert(pr.bag[700] == 3);
+  assert(ff_quest_end_condition(&q, 11));
   ff_quest_lists(&q, "MaFl_End", true, &l);
   assert(l.count[FF_QUEST_LIST_END] == 1 && l.ids[FF_QUEST_LIST_END][0] == 11);
   assert(ff_quest_end(&q, 11, true, pack_max));
   assert(pr.bag[700] == 0 && pr.bag[800] == 1 && pr.skill_points == 1 && ff_quest_complete(&q, 11));
 
+  pr.level = 0;
+  assert(!ff_quest_next_level(&q, 12));
+  pr.level = 1;
   u16 ids[3] = {10, 12, 11};
   ff_quest_sort(ids, 3);
   assert(ids[0] == 12 && ids[1] == 11 && ids[2] == 10);

@@ -9,7 +9,7 @@ typedef struct {
   i32 level[FF_JOB_SKILL_COUNT];
   i32 staged[FF_JOB_SKILL_COUNT];
   i32 points, focus;
-  b32 warning;
+  b32 warning, close_tree;
 } FfSkills;
 
 // ---------- server half ----------
@@ -48,7 +48,7 @@ static void ff_skills_open(FfSkills *sk, const FfPlay *p) {
   for (i32 i = 0; i < FF_JOB_SKILL_COUNT; ++i) sk->staged[i] = sk->level[i];
   sk->points = p->skill_points;
   sk->focus = 0;
-  sk->warning = false;
+  sk->warning = sk->close_tree = false;
 }
 
 // CWndSkillTreeEx::CheckSkill (WndField.cpp:6608)
@@ -111,17 +111,19 @@ static void ff_skills_reset(FfSkills *sk, const FfPlay *p) {
   sk->focus = 0;
 }
 
-// WIDC_BUTTON4, Finish, and the close box (nID 10000) open APP_QUEITMWARNING while points are staged
-static b32 ff_skills_finish(FfSkills *sk, const FfPlay *p) {
+// WIDC_BUTTON4, Finish, and the close box (nID 10000) open APP_QUEITMWARNING while points are staged; only the
+// close box passes InitItem(TRUE), so either answer also closes the tree (WndField.cpp:8063)
+static b32 ff_skills_finish(FfSkills *sk, const FfPlay *p, b32 close) {
   if (sk->points == p->skill_points) return false;
   sk->warning = true;
+  sk->close_tree = close;
   return true;
 }
 
 // CWndReSkillWarning::OnChildNotify (WndField.cpp:13685); the reply re-runs InitItem (DPClient OnDoUseSkillPoint)
 static b32 ff_skills_confirm(FfSkills *sk, FfPlay *p, b32 yes) {
   if (!sk->warning) return false;
-  sk->warning = false;
+  sk->warning = sk->close_tree = false;
   if (!yes) return false;
   b32 ok = ff_skills_use_points(sk, p, sk->staged);
   if (ok) ff_skills_open(sk, p);

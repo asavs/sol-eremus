@@ -3,7 +3,7 @@
 Reference: NukeZero/Flyff-v15 937ca24. CProject::GetSkillPoint (Project.cpp:5148) prices one skill
 level by dwItemKind1 from Constant.inc dwVagSP/dwExpertSP/dwProSP. CWndSkillTreeEx::GetSkillPoint
 (WndField.cpp:7131) places the Vagrant icons on WIDC_CUSTOM2-4. character.inc SetBuffSkill gives the
-NPC buff list that CDPSrvr::OnNPCBuff (DPSrvr.cpp:11117) casts, each at propSkillAdd row
+NPC buff lists, per character key, that CDPSrvr::OnNPCBuff (DPSrvr.cpp:11117) casts, each at propSkillAdd row
 dwSubDefine + level - 1.
 """
 
@@ -14,7 +14,10 @@ KINDS = {"JTYPE_BASE": ("dwVagSP", 0), "JTYPE_EXPERT": ("dwExpertSP", 1), "JTYPE
 ICONS = {"SI_VAG_ONE_CLEANHIT": "WIDC_CUSTOM2", "SI_VAG_ONE_BRANDISH": "WIDC_CUSTOM3",
          "SI_VAG_ONE_OVERCUTTER": "WIDC_CUSTOM4"}
 DSTS = ["DST_STR", "DST_STA", "DST_DEX", "DST_INT", "DST_HP_MAX", "DST_MP_MAX", "DST_FP_MAX"]
-BUFF_NPC = "MaFl_Helper_ver12"
+CHARACTER_FILES = ("character.inc", "character-etc.inc", "character-school.inc")
+# CDPSrvr::OnNPCBuff (DPSrvr.cpp:11131) skips an event buff while the player holds the matching Assist buff
+EVENT_BLOCKERS = {"SI_GEN_EVE_QUICKSTEP": "SI_ASS_CHEER_QUICKSTEP", "SI_GEN_EVE_HASTE": "SI_ASS_CHEER_HASTE",
+                  "SI_GEN_EVE_HEAPUP": "SI_ASS_CHEER_HEAPUP", "SI_GEN_EVE_ACCURACY": "SI_ASS_CHEER_ACCURACY"}
 
 
 def _need(ok, message):
@@ -29,8 +32,8 @@ def _sheet(pack, path, category):
 
 
 def _rows(sheet):
-    return {r["key"]["symbol"]: (r["key"]["id"], dict(zip(sheet["columns"], r["values"], strict=True)))
-            for r in sheet["records"]}
+    return {r["key"]["symbol"]: (r["key"]["id"], dict(zip(sheet["columns"], r["values"], strict=True)),
+                                 r.get("references", {})) for r in sheet["records"]}
 
 
 def _constant(tokens, name):
@@ -39,19 +42,20 @@ def _constant(tokens, name):
     return _integer(int(values.pop()), 1, 100, name)
 
 
-def _buff_calls(tokens, owner):
-    starts = [i for i, t in enumerate(tokens[:-1]) if t == owner and tokens[i + 1] == "{"]
-    _need(len(starts) == 1, f"character.inc must define {owner} once")
-    depth, calls, i = 0, [], starts[0] + 1
-    while True:
-        depth += {"{": 1, "}": -1}.get(tokens[i], 0)
-        if depth == 0:
-            return calls
-        if tokens[i] == "SetBuffSkill":
-            _need(tokens[i + 1] == "(" and tokens[i + 11] == ")", "malformed SetBuffSkill")
+def _buff_calls(tokens):
+    """(owner, skill, level, min level, max level, ms) for every SetBuffSkill, owner being the top-level block."""
+    depth, owner, calls = 0, None, []
+    for i, t in enumerate(tokens):
+        if t == "{":
+            owner = tokens[i - 1] if depth == 0 else owner
+            depth += 1
+        elif t == "}":
+            depth -= 1
+        elif t == "SetBuffSkill":
+            _need(depth > 0 and tokens[i + 1] == "(" and tokens[i + 11] == ")", "malformed SetBuffSkill")
             args = tokens[i + 2:i + 11:2]
-            calls.append((args[0], *[int(a) for a in args[1:]]))
-        i += 1
+            calls.append((owner, args[0], *[int(a) for a in args[1:]]))
+    return calls
 
 
 def prepare_build(pack):
@@ -62,7 +66,7 @@ def prepare_build(pack):
     add = _sheet(pack, "propSkillAdd.csv", "skillRanks")
     ranks = {r["key"]["id"]: dict(zip(add["columns"], r["values"], strict=True)) for r in add["records"]}
     # CProject::LoadSkill (Project.cpp:381) lists job skills by dwReqDisLV; the SI_GEN_EVE_* rows carry none
-    tree = [s for s, (_, f) in skills.items() if f["dwItemKind2"] == "JOB_VAGRANT" and f["dwItemKind1"] == "JTYPE_BASE"
+    tree = [s for s, (_, f, _r) in skills.items() if f["dwItemKind2"] == "JOB_VAGRANT" and f["dwItemKind1"] == "JTYPE_BASE"
             and f["dwReqDisLV"] is not None]
     tree.sort(key=lambda s: (skills[s][1]["dwReqDisLV"], skills[s][0]))
     _need(tree and set(tree) <= set(ICONS), "Vagrant skill tree outside the native icon slots")
@@ -72,12 +76,12 @@ def prepare_build(pack):
         "typedef struct { u32 id; const char *symbol; i32 kind, points, req_level, expert_max, "
         "re_skill1, re_level1, re_skill2, re_level2; const char *icon; } FfJobSkill;",
         "typedef struct { u32 id; const char *symbol; i32 level, min_level, max_level, expert_lv, expert_max; "
-        "u32 time_ms; i32 dst[2], adj[2]; const char *dst_symbol[2]; } FfNpcBuff;",
+        "u32 time_ms; i32 dst[2], adj[2]; const char *dst_symbol[2]; const char *owner; u32 blocked_by; } FfNpcBuff;",
         "enum { " + ", ".join(f"FF_B{d}" for d in DSTS) + ", FF_BDST_OTHER };",
     ]
     rows = []
     for symbol in tree:
-        ident, f = skills[symbol]
+        ident, f, _ = skills[symbol]
         pre = []
         for n in (1, 2):
             req = f.get(f"dwReSkill{n}")
@@ -88,12 +92,14 @@ def prepare_build(pack):
                                     str(_integer(f["ExpertMax"], 1, 20, "ExpertMax")), *map(str, pre),
                                     _cstring(ICONS[symbol])]) + "},")
     buffs = []
-    calls = _buff_calls(_sheet(pack, "character.inc", "characters")["tokens"], BUFF_NPC)
-    _need(calls, f"{BUFF_NPC} has no SetBuffSkill")
-    for symbol, level, lo, hi, time_ms in calls:
+    calls = [c for name in CHARACTER_FILES if ("server", name) in pack.tables
+             for c in _buff_calls(_sheet(pack, name, "characters")["tokens"])]
+    _need(calls, "no character carries SetBuffSkill")
+    for owner, symbol, level, lo, hi, time_ms in calls:
         _need(symbol in skills, f"unknown buff skill {symbol}")
-        ident, f = skills[symbol]
-        rank = ranks.get(f["dwSubDefine"] + level - 1)
+        ident, f, refs = skills[symbol]
+        sub = f["dwSubDefine"] if type(f["dwSubDefine"]) is int else refs["dwSubDefine"]["id"]
+        rank = ranks.get(sub + level - 1)
         _need(rank and rank["dwName"] == symbol and rank["dwSkillLvl"] == level, f"{symbol}: no propSkillAdd row")
         dst = [rank[f"dwDestParam{n}"] for n in (1, 2)]
         adj = [int(rank[f"nAdjParamVal{n}"] or 0) for n in (1, 2)]
@@ -103,12 +109,13 @@ def prepare_build(pack):
                                      "{" + ",".join(f"FF_B{d}" if d in DSTS else ("FF_BDST_OTHER" if d else "-1")
                                                     for d in dst) + "}",
                                      "{" + ",".join(map(str, adj)) + "}",
-                                     "{" + ",".join(_cstring(d) if d else "0" for d in dst) + "}"]) + "},")
+                                     "{" + ",".join(_cstring(d) if d else "0" for d in dst) + "}",
+                                     _cstring(owner), f"{skills[EVENT_BLOCKERS[symbol]][0]}u" if symbol in EVENT_BLOCKERS
+                                     else "0u"]) + "},")
     neuz = _symbols(pack, "client", "defineNeuz.h")
     lines += [
         f"enum {{ FF_JOB_SKILL_COUNT = {len(rows)}, FF_NPC_BUFF_COUNT = {len(buffs)} }};",
         f"#define FF_MMI_NPC_BUFF {neuz['MMI_NPC_BUFF']}u",
-        f"static const char ff_npc_buff_owner[] = {_cstring(BUFF_NPC)};",
         "static const FfJobSkill ff_job_skills[] = {\n" + "\n".join(rows) + "\n};",
         "static const FfNpcBuff ff_npc_buffs[] = {\n" + "\n".join(buffs) + "\n};",
         "#endif",

@@ -25,17 +25,27 @@ class BuildPack:
     def __init__(self):
         skills, ranks = [], []
 
-        def skill(symbol, ident, kind, job, req, prev=None, sub=0):
+        def skill(symbol, ident, kind, job, req, prev=None, sub=0, ref=None):
             skills.append({"key": {"domain": "skill", "id": ident, "symbol": symbol},
                            "values": [kind, job, job, req, 10 if kind == "JTYPE_BASE" else 20, 1, sub,
-                                      prev, 3 if prev else None, None, None]})
+                                      prev, 3 if prev else None, None, None],
+                           "references": {"dwSubDefine": {"domain": "skillRank", "id": ref}} if ref else {}})
 
         skill("SI_VAG_ONE_CLEANHIT", 1, "JTYPE_BASE", "JOB_VAGRANT", 3)
         skill("SI_VAG_ONE_BRANDISH", 2, "JTYPE_BASE", "JOB_VAGRANT", 5, "SI_VAG_ONE_CLEANHIT")
         skill("SI_VAG_ONE_OVERCUTTER", 3, "JTYPE_BASE", "JOB_VAGRANT", 10, "SI_VAG_ONE_BRANDISH")
-        skill("SI_GEN_EVE_HASTE", 300, "JTYPE_BASE", "JOB_VAGRANT", None)
+        skill("SI_GEN_EVE_HASTE", 300, "JTYPE_BASE", "JOB_VAGRANT", None, sub=2000)
         skill("SI_GEN_FLASH", 301, "JTYPE_COMMON", "JOB_VAGRANT", None)
-        tokens = ["MaFl_Helper_ver12", "{", "setting", "{", "AddMenu", "(", "MMI_NPC_BUFF", ")", ";"]
+        skill("SI_GEN_EVE_HEAPUP", 302, "JTYPE_COMMON", "JOB_VAGRANT", None, sub="SA_EVE_HEAPUP_LV01", ref=2100)
+        ranks.append({"key": {"domain": "skillRank", "id": 2001}, "values": ["SI_GEN_EVE_HASTE", 2, "DST_ATTACKSPEED",
+                                                                            None, 300, None]})
+        ranks.append({"key": {"domain": "skillRank", "id": 2100}, "values": ["SI_GEN_EVE_HEAPUP", 1, "DST_STA",
+                                                                            None, 10, None]})
+        tokens = ["MaFl_Helper", "{", "setting", "{", "AddMenu", "(", "MMI_NPC_BUFF", ")", ";",
+                  "SetBuffSkill", "(", "SI_GEN_EVE_HASTE", ",", "2", ",", "1", ",", "30", ",", "3600000", ")", ";",
+                  "SetBuffSkill", "(", "SI_GEN_EVE_HEAPUP", ",", "1", ",", "1", ",", "30", ",", "3600000", ")", ";",
+                  "}", "}"]
+        tokens += ["MaFl_Helper_ver12", "{", "setting", "{", "AddMenu", "(", "MMI_NPC_BUFF", ")", ";"]
         for n, (symbol, ident, dst, adj) in enumerate(BUFFS):
             skill(symbol, ident, "JTYPE_EXPERT", "JOB_ASSIST", 20, sub=1000 + 20 * n)
             ranks.append({"key": {"domain": "skillRank", "id": 1000 + 20 * n + 6},
@@ -66,11 +76,16 @@ def authored(label, **fields):
 class BuildDataTests(unittest.TestCase):
     def test_tables(self):
         inc = prepare_build(BuildPack())
-        self.assertIn("FF_JOB_SKILL_COUNT = 3, FF_NPC_BUFF_COUNT = 9", inc)
+        self.assertIn("FF_JOB_SKILL_COUNT = 3, FF_NPC_BUFF_COUNT = 11", inc)
         self.assertIn('{2u,"SI_VAG_ONE_BRANDISH",0,1,5,10,0,3,-1,0,"WIDC_CUSTOM3"}', inc)
-        self.assertIn('{49u,"SI_ASS_CHEER_HEAPUP",7,1,60,1,20,3600000u,{FF_BDST_STA,-1},{14,0},{"DST_STA",0}}', inc)
+        self.assertIn('{49u,"SI_ASS_CHEER_HEAPUP",7,1,60,1,20,3600000u,{FF_BDST_STA,-1},{14,0},{"DST_STA",0},'
+                      '"MaFl_Helper_ver12",0u}', inc)
+        self.assertIn('{300u,"SI_GEN_EVE_HASTE",2,1,30,1,10,3600000u,{FF_BDST_OTHER,-1},{300,0},{"DST_ATTACKSPEED",0},'
+                      '"MaFl_Helper",20u}', inc)
+        self.assertIn('{302u,"SI_GEN_EVE_HEAPUP",1,1,30,1,20,3600000u,{FF_BDST_STA,-1},{10,0},{"DST_STA",0},'
+                      '"MaFl_Helper",49u}', inc)
         self.assertIn("#define FF_MMI_NPC_BUFF 74u", inc)
-        self.assertNotIn("SI_GEN_EVE_HASTE", inc)
+        self.assertNotIn('"SI_GEN_EVE_HASTE",0', inc)
 
     def test_missing_rank_is_refused(self):
         pack = BuildPack()
