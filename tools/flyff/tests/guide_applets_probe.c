@@ -12,6 +12,10 @@ typedef struct {
   const char *player_name;
 } FfPlayHud;
 typedef struct { GpuTexture textures[8]; } FfMedia;
+typedef struct { f32 x, y, w, h; HzUIFloatingAttachPointType anchor; } FfPlayHudRect;
+static const FfPlayHudRect ff_hud_windows[] = {
+  {0, 0, 220, 112, UI_ATTACH_POINT_LEFT_TOP}, {0, -48, 1024, 48, UI_ATTACH_POINT_LEFT_BOTTOM},
+  {-144, 0, 144, 160, UI_ATTACH_POINT_RIGHT_TOP}};
 
 static char slab[16][256];
 static int slab_at;

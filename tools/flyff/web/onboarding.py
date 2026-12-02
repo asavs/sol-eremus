@@ -25,6 +25,8 @@ import time
 from PIL import Image, ImageStat
 from playwright.sync_api import sync_playwright
 
+import steer
+
 GUIDE_START = re.compile(r"guide chapter (\d+) step (\d+)")
 # Flaris ground waypoints from the start point to Juria that clear the flower-bed fences; a grid search over
 # the baked native collision (collision.inc) found the straight line blocked at about 6966,-3296
@@ -177,34 +179,10 @@ def run(url, output):
                 # then click her and pick Deposit (MMI_BANKING) from her own menu
                 key("Escape", 1200)
 
-                def where():
-                    mark = len(logs)
-                    for _ in range(30):
-                        page.wait_for_timeout(1000)
-                        found = [m for m in logs[mark:] if "state at" in m]
-                        if found:
-                            s = re.search(r"state at (-?\d+),(-?\d+) heading -?\d+ camera (-?\d+),(-?\d+),", found[-1])
-                            return (float(s.group(1)), float(s.group(2)), math.radians(float(s.group(3))),
-                                    math.radians(float(s.group(4))))
-                    return None
-
-                for wx, wz in JURIA_ROUTE:
-                    for _ in range(80):
-                        at = where()
-                        if not at:
-                            continue
-                        x, z, yaw, _ = at
-                        distance = math.hypot(wx - x, wz - z)
-                        if distance < 2:
-                            break
-                        err = (math.atan2(wx - x, wz - z) - yaw + math.pi) % (2 * math.pi) - math.pi
-                        if abs(err) > math.radians(10):
-                            drag_camera(max(-300, min(300, int(-err / 0.005))))
-                            continue
-                        key("w", int(min(15000, max(3000, distance * 1500))))
+                steer.walk(page, logs, drag_camera, key, JURIA_ROUTE)
                 # look down on the square again (the camera page may have left it level) so movers in front
                 # cover less of her; a vertical right drag pitches the camera
-                at = where()
+                at = steer.where(page, logs)
                 if at and abs(at[3] - math.radians(30)) > math.radians(8):
                     page.mouse.move(512, 300)
                     page.mouse.down(button="right")
@@ -212,20 +190,10 @@ def run(url, output):
                     page.mouse.move(512, 300 + int((math.radians(30) - at[3]) / 0.004), steps=8)
                     page.wait_for_timeout(1200)
                     page.mouse.up(button="right")
-                def face(tx, tz, offset=0.0):
-                    for _ in range(6):
-                        at = where()
-                        if not at:
-                            continue
-                        err = (math.atan2(tx - at[0], tz - at[1]) + offset - at[2] + math.pi) % (2 * math.pi) - math.pi
-                        if abs(err) <= math.radians(8):
-                            return
-                        drag_camera(max(-300, min(300, int(-err / 0.005))))
-
                 for attempt in range(30):
                     # face her from where the route ended; after a miss look a little to either side so a
                     # mover standing in front of her drops out of the line of sight
-                    face(*JURIA_AT, (0, 0.2, -0.2)[(attempt // 3) % 3])
+                    steer.face(page, logs, drag_camera, *JURIA_AT, (0, 0.2, -0.2)[(attempt // 3) % 3])
                     mark = len(logs)
                     page.wait_for_timeout(4000)
                     seen = [m for m in logs[mark:] if re.search(r"npc on screen \d+ MaFl_Juria at", m)]

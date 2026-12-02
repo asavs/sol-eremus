@@ -22,11 +22,16 @@ import time
 from PIL import Image, ImageChops, ImageStat
 from playwright.sync_api import sync_playwright
 
+import steer
+
 STATE = re.compile(
     r"state at (-?\d+),(-?\d+) heading (-?\d+) camera (-?\d+),(-?\d+),(-?\d+) hp (-?\d+)/(\d+) level (\d+) "
     r"xp (-?\d+) kills (\d+) target (-?\d+) penya (-?\d+) windows (\d+) audio (\d)")
 STATE_KEYS = ("x", "z", "heading", "yaw", "pitch", "zoom", "hp", "max_hp", "level", "xp", "kills", "target",
               "penya", "windows", "audio")
+# Small Aibatt ground south-east of the Flaris plaza; the straight line from the start point to it is clear of
+# the baked native collision, so W along the camera reaches it without walking into a fence
+AIBATT_FIELD = ((7017.0, -3392.0),)
 MONSTER = re.compile(r"nearest monster (\d+) (.+?) at (-?\d+),(-?\d+) distance (\d+) hp (-?\d+)/(\d+)")
 PENYA = re.compile(r"penya (\d+) at (-?\d+),(-?\d+) distance (\d+)")
 OPENED = re.compile(r"applet opened (\d+) at (-?\d+),(-?\d+) size (\d+),(\d+)")
@@ -266,7 +271,8 @@ def run(url, output):
             check("wheel zooms the camera", after["zoom"] != before["zoom"], f"distance {before['zoom']} -> {after['zoom']}")
             shot("camera zoomed")
 
-            # 5. target and deselect a monster
+            # 5. run out to the monster ground, then target and deselect a monster
+            steer.walk(page, logs, lambda dx: drag(500, 300, 500 + dx, 300, button="right"), key, AIBATT_FIELD, arrive=4)
             mob = face_monster()
             check("a monster is in view", mob is not None, json.dumps(mob))
             if mob:

@@ -75,7 +75,15 @@ static i32 ff_applet_slot(i32 id) {
 
 static b32 ff_applet_is_open(const FfApplets *a, i32 slot) { return (a->open & (1u << slot)) != 0; }
 
+// Condition (577) and Navigator (1000) are drawn by the HUD, so their frames are the HUD windows they appear in
 static FfAppletRect ff_applet_frame(const FfApplets *a, i32 slot) {
+  i32 id = ff_applet_windows[slot].id;
+  if (ff_applet_windows[slot].owned && (id == 577 || id == 1000)) {
+    FfPlayHudRect r = ff_hud_windows[id == 577 ? 0 : 2];
+    if (r.anchor == UI_ATTACH_POINT_RIGHT_TOP) r.x += a->vp[0];
+    if (r.anchor == UI_ATTACH_POINT_LEFT_BOTTOM) r.y += a->vp[1];
+    return (FfAppletRect){(i32)r.x, (i32)r.y, (i32)r.w, (i32)r.h};
+  }
   return (FfAppletRect){(i32)a->pos[slot][0],(i32)a->pos[slot][1],
                         ff_applet_windows[slot].w,ff_applet_windows[slot].h};
 }
@@ -93,11 +101,9 @@ static FfAppletRect ff_applet_close_rect(FfAppletRect w) {
   return (FfAppletRect){w.x + w.w - 23, w.y + 4, 16, 16};
 }
 
-// Condition and Navigator are drawn and hit-tested by the HUD, so their applet frames take no clicks
 static i32 ff_applet_top(const FfApplets *a, f32 x, f32 y) {
   for (i32 i = a->depth - 1; i >= 0; --i)
-    if (!ff_applet_windows[a->order[i]].owned && ff_applet_inside(ff_applet_frame(a, a->order[i]), x, y))
-      return a->order[i];
+    if (ff_applet_inside(ff_applet_frame(a, a->order[i]), x, y)) return a->order[i];
   return -1;
 }
 
@@ -314,7 +320,8 @@ b32 ff_applets_input(FfApplets *a, const FfAppletView *v, const InputSystem *in,
   }
   if (ff_applet_keys(a, in)) return true;
   i32 top = ff_applet_top(a, a->mouse[0], a->mouse[1]);
-  if (in->buttons[KEY_ENTER].pressed_this_frame && top < 0) {
+  // the HUD-drawn Condition and Navigator take no keys, so Enter over them still opens the chat line
+  if (in->buttons[KEY_ENTER].pressed_this_frame && (top < 0 || ff_applet_windows[top].owned)) {
     ff_applets_open(a, 1014);
     a->typing = true;
     a->chat[0] = 0;
