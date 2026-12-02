@@ -89,6 +89,6 @@ python3 tools/flyff/parity/branch.py feat/my-branch ~/parity-runs scenarios.json
   --phase town --only S303-TOWN-BUY-LUDA-LONGSWORD --route route
 ```
 
-A machine without the verifier plays a stage prepared elsewhere from the same commit: run `--prepare-only` where the pack is verified, move `<branch>-<sha>.stage.tar` privately, and pass `--stage` there. A stage from another commit is refused. `--serve-python` names a Python 3.11+ for the server when the runner's Python is older.
+A machine without the verifier plays a stage prepared elsewhere from the same commit: run `--prepare-only` where the pack is verified, move `<branch>-<sha>.stage.tar` privately, and pass `--stage` there. A stage from another commit is refused. Each run starts a fresh character, so a scenario whose preconditions come from earlier scenarios is reported `blocked` unless the subset includes them; use `--from ID` for a contiguous stretch. `--serve-python` names a Python 3.11+ for the server when the runner's Python is older.
 
 **Asking for a score.** Branch owners don't run this themselves: comment on ASA-14 with the branch name and the subset (phases or scenario ids, in scenarios.json order). The parity owner builds that branch, plays it on the Mac and replies with its score.md lines next to the master score for the same subset, so a fix shows as a scenario flipping to pass with no passing scenario flipping back.

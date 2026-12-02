@@ -90,7 +90,7 @@ def main():
         if not (stage / "hz").exists() and hz.exists():
             (stage / "hz").symlink_to(hz)
         run(["kaigen", "restore"], stage, log)
-        run([sys.executable, ROOT / "tools/flyff/web/build.py", stage], tree, log)
+        run([sys.executable, tree / "tools/flyff/web/build.py", stage], tree, log)
         os.replace(stage / "web-preview.sqlite", bundle)
 
     with socket.socket() as s:
