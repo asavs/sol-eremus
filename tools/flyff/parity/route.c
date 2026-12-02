@@ -13,10 +13,10 @@
 #define CELL 0.5f
 #define MARGIN 40.0f
 
-static f32 x0, z0;
+static f32 x0, z0, clearance;
 static int nx, nz;
 
-static b32 clear(v3 a, v3 b) {
+static b32 clear_line(v3 a, v3 b) {
   v3 to = v3_sub(b, a);
   to.y = 0;
   f32 d = v3_length(to);
@@ -30,6 +30,18 @@ static b32 clear(v3 a, v3 b) {
   return true;
 }
 
+// a leg is clear when the centre line and two lines clearance to either side all pass, so the route keeps off
+// the walls the player would otherwise slide along at a crawl
+static b32 clear(v3 a, v3 b) {
+  if (!clear_line(a, b)) return false;
+  v3 to = v3_sub(b, a);
+  to.y = 0;
+  f32 d = v3_length(to);
+  if (clearance <= 0 || d < 1e-4f) return true;
+  v3 side = {-to.z / d * clearance, 0, to.x / d * clearance};
+  return clear_line(v3_add(a, side), v3_add(b, side)) && clear_line(v3_sub(a, side), v3_sub(b, side));
+}
+
 static v3 cell(int c) { return (v3){x0 + (f32)(c % nx) * CELL, 100.4f, z0 + (f32)(c / nx) * CELL}; }
 
 int main(int argc, char **argv) {
@@ -38,6 +50,7 @@ int main(int argc, char **argv) {
     return 2;
   }
   ff_collision_init();
+  clearance = getenv("ROUTE_CLEARANCE") ? (f32)atof(getenv("ROUTE_CLEARANCE")) : 0.6f;
   v3 start = {(f32)atof(argv[1]), 100.4f, -(f32)atof(argv[2])}, goal = {(f32)atof(argv[3]), 100.4f, -(f32)atof(argv[4])};
   f32 reach = (f32)atof(argv[5]);
   x0 = m_minf(start.x, goal.x) - MARGIN, z0 = m_minf(start.z, goal.z) - MARGIN;

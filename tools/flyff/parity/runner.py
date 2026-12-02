@@ -272,29 +272,75 @@ class Runner:
         if not self.router:
             return [(tx, tz)]
         p = self.game.fresh()["player"]["pos"]
-        try:
-            out = subprocess.run([self.router, str(p["x"]), str(p["z"]), str(tx), str(tz), str(stop * 0.8)],
-                                 capture_output=True, text=True, timeout=120).stdout.split()
-        except subprocess.TimeoutExpired:
-            return [(tx, tz)]
+        out = []
+        for clearance in ("0.6", "0.3", "0"):
+            try:
+                out = subprocess.run([self.router, str(p["x"]), str(p["z"]), str(tx), str(tz), str(stop * 0.8)],
+                                     capture_output=True, text=True, timeout=120,
+                                     env=dict(os.environ, ROUTE_CLEARANCE=clearance)).stdout.split()
+            except subprocess.TimeoutExpired:
+                out = []
+            if out and out[0] != "no":
+                break
         if not out or out[0] == "no":
             return [(tx, tz)]
-        points = [(float(out[i]), float(out[i + 1])) for i in range(0, len(out), 2)]
-        return points[:-1] + [(tx, tz)]
+        points = [(float(out[i]), float(out[i + 1])) for i in range(0, len(out), 2)][:-1] + [(tx, tz)]
+        # legs of at most 8 m, so a few degrees of camera error cannot carry the run into a fence post
+        legs, (px, pz) = [], (p["x"], p["z"])
+        for x, z in points:
+            n = max(1, math.ceil(math.hypot(x - px, z - pz) / 8))
+            legs += [(px + (x - px) * k / n, pz + (z - pz) * k / n) for k in range(1, n + 1)]
+            px, pz = x, z
+        return legs
 
     def walk_to(self, step, inp):
-        """Free-move ground clicks toward (x, z) until within stop_within_m, as the scenario's method says,
-        along corners that clear the town's walls and fences."""
+        """Get within stop_within_m of (x, z) along corners that clear the town's walls and fences. The scenario
+        names ground clicks, but the terrain pick lands off target next to fences, so each straight leg is run
+        with W along the camera yaw instead and ground clicks are the fallback. The walk only positions the
+        player; no check scores its path."""
         tx, tz, stop = inp["x"], inp["z"], inp.get("stop_within_m", 3.0)
         points = self.route(tx, tz, stop)
-        self.trace.input(step, inp, resolved=[tx, tz], harness="route " + " ".join(f"{x:.1f},{z:.1f}" for x, z in points)
-                         if len(points) > 1 else None)
-        deadline = time.monotonic() + 1500
+        self.trace.input(step, inp, resolved=[tx, tz],
+                         harness="W along route " + " ".join(f"{x:.1f},{z:.1f}" for x, z in points))
+        deadline = time.monotonic() + 900
         for i, (x, z) in enumerate(points):
             last = i == len(points) - 1
-            if not self.approach(step, inp, x, z, stop if last else 1.5, deadline) and last:
+            reach = stop * 0.8 if last else 1.0
+            if not self.run_along(x, z, reach, deadline) and                     not self.approach(step, inp, x, z, stop if last else 1.5, deadline) and last:
                 return False
         return True
+
+    def run_along(self, tx, tz, reach, deadline):
+        """Face (x, z) and hold W until within reach; True on arrival, False when the run stalls."""
+        def left(snap):
+            p = snap["player"]["pos"]
+            return math.hypot(tx - p["x"], tz - p["z"]), math.degrees(math.atan2(tx - p["x"], -(tz - p["z"])))
+        for _ in range(6):
+            distance, heading = left(self.game.fresh())
+            if distance <= reach:
+                return True
+            if time.monotonic() > deadline:
+                return False
+            self.game.face(heading, tolerance=3)
+            keyboard = self.game.page.keyboard
+            keyboard.down("w")
+            best, stalls = distance, 0
+            try:
+                while time.monotonic() < deadline:
+                    snap = self.game.fresh()
+                    distance, heading = left(snap)
+                    if distance <= reach:
+                        return True
+                    if distance > best + 0.3 or abs(wrap(heading - snap["ui"]["camera"][0])) > 20:
+                        break
+                    stalls = stalls + 1 if distance > best - 0.05 else 0
+                    best = min(best, distance)
+                    if stalls >= 4:
+                        return False
+            finally:
+                keyboard.up("w")
+                self.game.pump(300)
+        return False
 
     def approach(self, step, inp, tx, tz, stop, deadline):
         stuck = 0
