@@ -213,11 +213,53 @@ def _clip(doc):
     return anims[0]
 
 
-def _attach(doc, binary, rig, motion, data, alias):
+def _motion_times(doc, binary):
+    anim = _clip(doc)
+    duration = 0.0
+    for index in {s["input"] for s in anim["samplers"]}:
+        acc = _index(doc["accessors"], index, "timestamp accessor")
+        _require(acc["type"] == "SCALAR" and acc["componentType"] == 5126 and acc["count"] > 0
+                 and "sparse" not in acc, "invalid CHR timestamps")
+        view = _index(doc["bufferViews"], acc["bufferView"], "timestamp view")
+        base, offset, stride = view.get("byteOffset", 0), acc.get("byteOffset", 0), view.get("byteStride", 4)
+        end = offset + (acc["count"] - 1) * stride
+        _require(view["buffer"] == 0 and stride >= 4 and min(offset, base) >= 0 and
+                 end + 4 <= view["byteLength"] <= len(binary) - base, "invalid CHR timestamp span")
+        first, = struct.unpack_from("<f", binary, base+offset)
+        last, = struct.unpack_from("<f", binary, base+end)
+        _require(first == 0 and math.isfinite(last) and last >= first, "invalid CHR time domain")
+        duration = max(duration, last)
+    rig = doc.get("extras", {}).get("flyffRig")
+    if rig is None:
+        return duration, -1.0
+    _require(rig.get("schema") == "flyff-rig-events-v1", "unknown CHR motion metadata")
+    declared = [row for row in rig["clips"] if row["name"] == anim["name"]]
+    _require(len(declared) == 1 and math.isclose(declared[0]["durationSeconds"], duration,
+             rel_tol=1e-6, abs_tol=1e-7), "motion metadata does not match the clip")
+    hits = []
+    for attr in declared[0]["attributes"]:
+        if attr["flags"] & 1:
+            t = attr["seconds"]
+            _require(math.isfinite(t) and 0 <= t <= duration + 1e-6, "hit marker outside clip")
+            hits.append(t)
+    return duration, min(hits, default=-1.0)
+
+
+def _attach(doc, binary, rig, motion, data, alias, by_name=False):
     signature, nodes = rig
     other, targets = _rig(motion, data)
-    _require(signature == other, "motion CHR differs in joint order, names, parents or binds")
-    target_map = dict(zip(targets, nodes, strict=True))
+    if by_name:
+        # independent exports of one CHR may order its nodes differently; the names are the binding
+        def keyed(sig):
+            return {row[0]: (sig[row[3]][0] if row[3] >= 0 else None, tuple(c[0] for c in row[4]),
+                             row[5], row[6]) for row in sig}
+        _require(keyed(signature) == keyed(other),
+                 "motion CHR differs in joint names, parents, chain or binds")
+        mine = {doc["nodes"][n]["name"]: n for n in nodes}
+        target_map = {t: mine[motion["nodes"][t]["name"]] for t in targets}
+    else:
+        _require(signature == other, "motion CHR differs in joint order, names, parents or binds")
+        target_map = dict(zip(targets, nodes, strict=True))
     anim = _clip(motion)
     accmap, viewmap = {}, {}
 
@@ -360,7 +402,7 @@ def _plan(pack, keys, selection):
                 _require(isinstance(native, list) and len(native) <= 1 and all(isinstance(v, str) for v in native),
                          f"{key}/{token}: ambiguous native motion alias")
                 plan.motions.append((token, ident, native[0] if native else None, m["source"], path,
-                                     by_id.get(ident) == {mref}))
+                                     by_id.get(ident) == {mref}, mref))
             plan.draws.append((variant, slot, render_key, start, len(motions)))
         plan.bindings.append((typ, idx, status, first, len(sources)))
     for mesh in models.get("meshes", {}).values():
@@ -378,8 +420,15 @@ def prepare_models(pack, keys, selection):
     tables = []
     def emit(ctype, name, rows):
         tables.append(f"static const {ctype} {name}[] = {{\n" + "".join("  {" + row + "},\n" for row in rows) + "  {0}\n};")
-    emit("FfMotionDef", "ff_motion_defs", [f"{_str(t)},{i or 0}u,{int(i is not None)},{_str(a)},{_str(s)},{_str(p)},{int(unique)}"
-                                          for t, i, a, s, p, unique in plan.motions])
+    timings = {}
+    motions = []
+    for t, i, a, s, p, unique, ref in plan.motions:
+        if ref not in timings:
+            timings[ref] = _motion_times(*_glb(pack.path(ref)))
+        duration, hit = timings[ref]
+        motions.append(f"{_str(t)},{i or 0}u,{int(i is not None)},{_str(a)},{_str(s)},{_str(p)},{int(unique)},"
+                       f"{duration:.9e}f,{hit:.9e}f")
+    emit("FfMotionDef", "ff_motion_defs", motions)
     emit("FfDrawDef", "ff_draw_defs", [f"{v},{_str(s)},{_str(p)},{a}u,{n}u" for v, s, p, a, n in plan.draws])
     emit("FfBindingDef", "ff_binding_defs", [f"{t}u,{i}u,{_str(s)},{a}u,{n}u" for t, i, s, a, n in plan.bindings])
     player = selection.get("player")

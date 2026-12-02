@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Sol Eremus · Private playtest</title>
+<link rel="icon" href="data:,">
+<style>
+*{box-sizing:border-box}html,body{margin:0;background:#14191d;color:#edf1f2;font:14px system-ui}body{height:100dvh;display:flex;flex-direction:column}
+main{position:relative;flex:1;min-height:0}
+canvas{display:block;width:100%;height:100%;outline:none}
+body:not([data-state="ready"]):not([data-state="unverified"]) canvas{visibility:hidden;pointer-events:none}
+#loading{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:24px;text-align:center;background:#14191d}
+body[data-state="ready"] #loading,body[data-state="unverified"] #loading{display:none}
+#loading h1{margin:0;font-size:18px;font-weight:600}
+#loading p{margin:0;max-width:38rem;color:#b9c3c8}
+#loading .failure{color:#ff9b8a}
+#loading button{font:inherit;padding:8px 14px;border-radius:6px;border:1px solid #5c686f;background:#1d2429;color:#edf1f2;cursor:pointer}
+#loading button:focus-visible,#controls summary:focus-visible{outline:2px solid #8fc7e8;outline-offset:2px}
+details{padding:5px 14px;border-top:1px solid #414a50}summary{cursor:pointer;width:fit-content;font-weight:600}
+dl{margin:6px 0;display:grid;grid-template-columns:max-content 1fr;gap:3px 12px;max-height:36vh;overflow:auto}dd{margin:0}dt{color:#b9c3c8}
+</style>
+</head><body data-state="booting">
+<main>
+  <canvas id="game" tabindex="-1" aria-label="Flaris game world; click to focus, then press Escape to leave the game"></canvas>
+  <section id="loading" role="status" aria-live="polite" aria-atomic="true">
+    <h1 id="loading-title">Loading Flaris…</h1>
+    <p id="loading-detail">Preparing the landscape, your character and the interface.</p>
+    <p id="loading-note" hidden>Still preparing. This page stays covered until the game itself reports that the area is ready.</p>
+    <button id="loading-continue" type="button" hidden>Show the world without the readiness signal</button>
+  </section>
+</main>
+<details id="controls"><summary>Controls</summary><dl>
+<dt>W / S, A / D</dt><dd>Run forward or back, turn. Hold Shift or press X to walk.</dd>
+<dt>Left click</dt><dd>Move to terrain. Click a monster to select it, click it again or hold to attack. Click Penya to pick it up.</dd>
+<dt>Right drag / wheel</dt><dd>Rotate and zoom the camera. Arrow keys also rotate.</dd>
+<dt>Space</dt><dd>Jump.</dd>
+<dt>Tab / Escape</dt><dd>Cycle nearby targets / clear the target.</dd>
+<dt>F1–F9</dt><dd>Use a hotbar slot.</dd>
+<dt>Action Slot / C</dt><dd>Drag bound skill icons into up to five consecutive Action Slot boxes; press C to use the queue. Right-click a slot to remove its skill.</dd>
+<dt>Enter</dt><dd>Open chat and send. When knocked out, revive at the lodestar.</dd>
+<dt>T H I Q P N M E O</dt><dd>Status, character, inventory, quest, party, navigator, map, messenger, motion.</dd>
+<dt>Shift + 1–4</dt><dd>Assign a stat point.</dd>
+<dt>F10, then Enter</dt><dd>Restart the session to enter or leave level-28 practice. Escape cancels.</dd>
+</dl></details>
+<script type="module" src="/preview.js"></script></body></html>

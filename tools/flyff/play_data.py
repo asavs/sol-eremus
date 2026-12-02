@@ -1,0 +1,589 @@
+"""Compile a bounded ordinary-ground-monster encounter from a verified US-v15 pack.
+
+Runtime rules use the v15 reference at NukeZero/Flyff-v15, 937ca24:
+WorldFile::ReadRespawn and CRespawner::Add for wave clocks, CWorldMng for
+revival destinations, CObj::GetRadius for reach, CMover::SetMotion for
+weapon offsets, and MoverAttack.cpp for neutral gear vs. native elements.
+All resource IDs, bindings and table values are resolved from the input.
+"""
+
+import re
+from copy import deepcopy
+from math import floor, isfinite
+
+from .models import typed_key
+from .world import CELLS, MAX_RADIUS, _coord, _cstring, _float, _integer, _vector
+
+MOTIONS = ("MTI_STAND", "MTI_WALK", "MTI_RUN", "MTI_ATK1", "MTI_DMG1", "MTI_DIE1")
+PLAYER_MOTIONS = MOTIONS + ("MTI_JUMP2", "MTI_JUMP3")
+SCHEMA = {
+    "Mob": {
+        "unsigned": "id item_id",
+        "const char *": "model_key name",
+        "int": "level hp str sta dex hr er armor atk_min atk_max reattack_ms xp scan "
+        "npc_atk_bp pc_def_bp pc_atk_bp npc_def_bp gold_min gold_max",
+        "float": "speed radius scale attack_range",
+    },
+    "Spawn": {"int": "spec count rgn_time seconds attack_count", "float": "x y z xmin zmin xmax zmax angle"},
+    "Job": {
+        "unsigned": "id item_id",
+        "const char *": "attack_motion",
+        "float": "hp mp fp defense block critical weapon reach speed weapon_speed hp_recovery mp_recovery fp_recovery",
+        "int": "atk_min atk_max add_skill_min add_skill_max",
+    },
+    "Skill": {
+        "unsigned": "id",
+        "const char *": "motion",
+        "int": "level rank min max fp mp cooldown_ms cast_ms refer",
+        "float": "range reach",
+    },
+    "Level": {"long long": "xp cap", "int": "points"},
+    "Player": {"unsigned": "id", "float": "speed radius"},
+}
+
+
+def _need(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def _one(rows, label):
+    matches = list(rows)
+    _need(len(matches) == 1, f"expected exactly one {label}, found {len(matches)}")
+    return matches[0]
+
+
+def _num(value):
+    _need(type(value) in (int, float) and abs(value) < 3.4e38 and isfinite(value), "invalid native float")
+    return float(value)
+
+
+def _uint(value):
+    return _integer(value, 0, 0xFFFFFFFF, "native id")
+
+
+def _count(value):
+    return _integer(value, 0, 0x7FFFFFFF, "native integer")
+
+
+def _optional_count(value):
+    return 0 if value is None else _count(value)
+
+
+def _table(pack, path, category):
+    doc = pack.tables["server", path]
+    _need(doc["category"] == category and doc["status"] == "parsed", f"missing authoritative {path}")
+    return doc["data"]
+
+
+def _row(sheet, domain, key):
+    col = "symbol" if isinstance(key, str) else "id"
+    record = _one((r for r in sheet["records"] if r["key"].get(col) == key), f"{domain} {key}")
+    ident = record["key"]
+    _need(ident["domain"] == domain, f"invalid {domain} row")
+    ident_id = _uint(ident["id"])
+    if col == "symbol":
+        _one((r for r in sheet["records"] if r["key"]["id"] == ident_id), f"{domain} ID {ident_id}")
+    fields = dict(zip(sheet["columns"], record["values"], strict=True))
+    return fields, record["references"], ident
+
+
+def _ref(fields, refs, field, domain):
+    r = refs[field]
+    _need(
+        r["domain"] == domain and r.get("symbol", r["id"]) == fields[field],
+        f"{field} disagrees with {domain} reference",
+    )
+    return _uint(r["id"])
+
+
+def _motion(binding, token):
+    m = binding["motions"].get(token)
+    _need(
+        m and m.get("asset") and m.get("source") and not m.get("ambiguous"),
+        f"{binding['symbol']}: missing native {token}",
+    )
+    return _uint(m["id"])
+
+
+def _radius(pack, models, parts, scale):
+    bounds = []
+    for part in parts:
+        mesh = _one(
+            (
+                m
+                for m in models["meshes"].values()
+                if m["sourceRoot"] == "client"
+                and m["source"].casefold() == part["source"].casefold()
+                and any(v["asset"] == part["asset"] for v in m["variants"])
+            ),
+            "bound native geometry",
+        )
+        geom = pack.json(mesh["geometry"])
+        _need(geom["source"] == mesh["source"], "geometry source mismatch")
+        box = _vector(geom, "bounds", 6)
+        _need(all(box[i] <= box[i + 3] for i in range(3)), "inverted model bounds")
+        bounds.append(box)
+    radius = scale * sum(max(b[i + 3] for b in bounds) - min(b[i] for b in bounds) for i in range(3)) / 6
+    _need(radius > 0, "empty native model bounds")
+    return radius
+
+
+def _attributes(pack):
+    code = _table(pack, "ItemUpgrade.lua", "inertLua")
+    _need(code["interpreted"] is False, "expected inert upgrade declarations")
+    values = {}
+    for decl in code["declarations"]:
+        if (decl["kind"], decl["name"]) != ("call-site", "AddAttribute"):
+            continue
+        i = decl["token"]
+        seq = code["tokens"][i : i + 12]
+        _need(
+            len(seq) == 12
+            and seq[:2] == ["AddAttribute", "("]
+            and seq[3::2] == [",", ",", ",", ",", ")"]
+            and all(re.fullmatch(r"[0-9]{1,9}", v) for v in seq[2::2]),
+            "nonliteral AddAttribute",
+        )
+        level, _, damage, defense, _ = map(int, seq[2::2])
+        _need(level not in values and level > 0, "duplicate/invalid enchant level")
+        values[level] = damage, defense
+    _need(values and sorted(values) == list(range(1, len(values) + 1)), "incomplete attribute factors")
+    return values
+
+
+def _rules(data, ident):
+    block = _one((b for b in data["blocks"] if b["owner"] == ident), "mover rules block")
+    owner = ident["symbol"]
+    _need(not any(r.get("owner") == owner for r in data["malformedBlocks"]), "malformed mover rules")
+    tokens = data["tokens"]
+    i = block["token"]
+    _need(i > 0 and tokens[i - 1 : i + 1] == [owner, "{"], "mover rules token/provenance mismatch")
+    depth, scan = 1, None
+    while depth:
+        i += 1
+        _need(i < len(tokens), "unterminated mover rules")
+        t = tokens[i]
+        if depth == 1 and t == "m_nAttackFirstRange":
+            _need(
+                scan is None
+                and i + 3 < len(tokens)
+                and tokens[i + 1] == "="
+                and tokens[i + 3] == ";"
+                and re.fullmatch(r"[0-9]{1,2}", tokens[i + 2]),
+                "nonliteral/duplicate scan range",
+            )
+            scan = _integer(int(tokens[i + 2]), 1, 10, "attack-first range")
+        depth += (t == "{") - (t == "}")
+    gold = _one(
+        (r["fields"] for r in data["records"] if r["blockPath"] == [owner] and r["op"] == "DropGold"),
+        "native gold interval",
+    )
+    _need(_count(gold["min"]) <= _count(gold["max"]), "reversed gold endpoints")
+    return scan if scan is not None else 10, gold["min"], gold["max"]
+
+
+def _regions(pack, selection, ot_region, begin, revival):
+    cat = pack.catalog("worlds")
+    entry = cat["registry"][str(_uint(selection["world_id"]))]
+    _need(
+        entry["id"] == selection["world_id"]
+        and entry["symbol"] == "WI_WORLD_MADRIGAL"
+        and selection.get("world_key", entry["worldKey"]) == entry["worldKey"],
+        "play requires registered Madrigal",
+    )
+    world = _one((w for w in cat["worlds"] if w["key"] == entry["worldKey"]), "world descriptor")
+    center = _coord(selection["tile"], "tile")
+    rad = _integer(selection["tile_radius"], 0, MAX_RADIUS, "tile_radius")
+    span = CELLS * _integer(world["descriptor"]["mpu"], 1, 256, "MPU")
+    tiles = {
+        tuple(t["tile"])
+        for t in world["tiles"]
+        if t.get("asset") and max(abs(a - b) for a, b in zip(t["tile"], center, strict=True)) <= rad
+    }
+    side = world["sidecars"][".rgn"]
+    rows = pack.json(side["asset"])
+    _need(len(rows) == side["count"], "region count mismatch")
+    marks = [r for r in rows if r["kind"] == "region" and r["type_id"] == ot_region]
+    start = _one((r for r in marks if r["index"] == begin), "Madrigal RI_BEGIN")
+    lodestar = _one(
+        (
+            r
+            for r in marks
+            if r["index"] == revival
+            and r["region_key"] == "flaris"
+            and r["target_key"] == 0
+            and r["requirements"]["chao_key"] == 0
+        ),
+        "normal Flaris revival destination",
+    )
+
+    def position(row):
+        x, y, z = _vector(row, "position", 3)
+        p = _vector(row, "position_gltf", 3)
+        _need(p == (x, y, -z), "incorrectly reflected RGN position")
+        return p
+
+    anchors = [position(r) for r in (start, lodestar)]
+    _need(
+        all((floor(x / span), floor(-z / span)) in tiles for x, _, z in anchors),
+        "start/revival outside prepared terrain",
+    )
+
+    def group(key):
+        candidates = []
+        for r in rows:
+            if r["kind"] != "respawn" or r["modelKey"] != key:
+                continue
+            _need((r["type_id"], r["index"]) == typed_key(key), "RGN modelKey disagrees with native id")
+            p = position(r)
+            l, t, h, b = (_count(n) for n in r["rect"])
+            _need(l < h and t < b, "unsupported degenerate spawn rectangle")
+            if (floor(p[0] / span), floor(-p[2] / span)) not in tiles:
+                continue
+            if not (l <= p[0] < h and t <= -p[2] < b):
+                continue
+            if any(
+                (x, z) not in tiles
+                for x in range(l // span, (h - 1) // span + 1)
+                for z in range(t // span, (b - 1) // span + 1)
+            ):
+                continue
+            if (
+                r["ai_state"],
+                r["patrol_index"],
+                r["patrol_cycle"],
+                r["day_min"],
+                r["day_max"],
+                r["hour_min"],
+                r["hour_max"],
+            ) != (2, -1, 0, 1, 30, 1, 24):
+                continue
+            dist = (p[0] - anchors[0][0]) ** 2 + (p[2] - anchors[0][2]) ** 2
+            candidates.append((dist, len(candidates), r, p, (l, -b, h, -t)))
+        _need(candidates, f"no complete ordinary ground spawn group for {key} in prepared tiles")
+        _, _, r, p, rect = min(candidates)
+        count = _integer(r["count"], 1, 4096, "spawn count")
+        return dict(
+            count=count,
+            rgn_time=_integer(r["time"], 1, 32767, "raw RGN interval"),
+            attack_count=_integer(r["attack_count"], 0, count, "active allocation"),
+            angle=_num(r["angle"]),
+            **dict(zip(("x", "y", "z"), p)),
+            **dict(zip(("xmin", "zmin", "xmax", "zmax"), rect)),
+        )
+
+    return anchors, group
+
+
+def _emit(rows, anchors):
+    lines = []
+    for label, values in rows.items():
+        types = {k: t for t, names in SCHEMA[label].items() for k in names.split()}
+        typename, var = f"Ff{label}Spec", f"ff_{label.lower()}_spec"
+        lines.append("typedef struct { " + " ".join(f"{t} {k};" for k, t in types.items()) + f" }} {typename};")
+        items = []
+        for fields in values:
+            _need(fields.keys() == types.keys(), f"incomplete {label} spec")
+            item = []
+            for k, t in types.items():
+                x = fields[k]
+                if t == "const char *":
+                    _need(isinstance(x, str) and x and "\0" not in x, "unbound string")
+                    literal = _cstring(x)
+                elif t == "long long":
+                    literal = str(_integer(x, 0, 2**63 - 1, k)) + "LL"
+                elif t == "unsigned":
+                    literal = str(_uint(x)) + "u"
+                elif t == "int":
+                    literal = str(_count(x))
+                else:
+                    literal = _float(_num(x))
+                item.append(f".{k}={literal}")
+            items.append("{" + ",".join(item) + "}")
+        if label == "Player":
+            lines.append(f"static const {typename} {var} = {items[0]};")
+        else:
+            lines.append(f"static const {typename} {var}s[] = {{\n" + ",\n".join(items) + "\n};")
+            lines.append(f"#define FF_{label.upper()}_SPEC_COUNT {len(items)}")
+    lines.append("#define FF_SPAWN_POPULATION " + str(sum(r["count"] for r in rows["Spawn"])))
+    for name, p in zip(("start", "revival"), anchors):
+        lines.append(f"static const v3 ff_play_{name} = {{" + ",".join(map(_float, p)) + "};")
+    return "\n".join(lines) + "\n"
+
+
+def prepare_play(pack, selection):
+    """Return the augmented cook selection and a private data-only C include."""
+    result = deepcopy(selection)
+    cfg = result["gameplay"]
+    _need(
+        isinstance(cfg, dict) and set(cfg) == {"movers", "sword", "knuckle"},
+        "gameplay expects movers, sword and knuckle",
+    )
+    symbols = cfg["movers"]
+    _need(
+        isinstance(symbols, list)
+        and 0 < len(symbols) <= 32
+        and all(isinstance(s, str) and re.fullmatch(r"MI_[A-Z0-9_]+", s) for s in symbols)
+        and len(set(symbols)) == len(symbols),
+        "select 1..32 distinct native mover symbols",
+    )
+    defs = _table(pack, "define.h", "definitions")["symbols"]
+    region_ids = _table(pack, "defineObj.h", "definitions")["symbols"]
+    anchors, group = _regions(pack, result, defs["OT_REGION"], region_ids["RI_BEGIN"], region_ids["RI_REVIVAL"])
+    result["focus_gltf"] = list(anchors[0])
+    mover_sheet = _table(pack, "propMover.txt", "movers")
+    item_sheet = _table(pack, "propItem.txt", "items")
+    job_table = _table(pack, "propJob.inc", "jobs")
+    skill_sheet = _table(pack, "propSkill.txt", "skills")
+    ranks = _table(pack, "propSkillAdd.csv", "skillRanks")
+    names = _table(pack, "propMover.txt.txt", "locale")["strings"]
+    rules = _table(pack, "propMoverEx.inc", "moverRules")
+    elements = _attributes(pack)
+    models = pack.catalog("models")
+    bindings = models["bindings"]
+    player_key = result["player"]
+    typ, player_id = typed_key(player_key)
+    player = bindings[player_key]
+    p, _, pid = _row(mover_sheet, "mover", player_id)
+    _need(
+        typ == defs["OT_MOVER"]
+        and pid["symbol"] == player["symbol"]
+        and player.get("modular")
+        and player["symbol"] in ("MI_MALE", "MI_FEMALE")
+        and (player["type"], player["index"]) == (typ, player_id),
+        "player must be a registered native modular player",
+    )
+    parts = []
+    for part in result.get("parts", ["Hair01", "Head01", "Upper", "Lower", "Hand", "Foot"]):
+        owner, slot = (player_key, part) if isinstance(part, str) else (part["binding"], part["slot"])
+        part_row = bindings[owner]["parts"][slot]
+        _need(
+            part_row["motionBinding"] == player_key and part_row["chrSource"] == player["chrSource"],
+            "incompatible native player part",
+        )
+        parts.append(part_row)
+    _need(parts, "select native player parts")
+    rows = {label: [] for label in SCHEMA}
+    rows["Player"].append(
+        {
+            "id": player_id,
+            "speed": 60 * _num(p["fSpeed"]),
+            "radius": _radius(pack, models, parts, _num(player["scale"])),
+        }
+    )
+    clips = result.setdefault("model_motions", {})
+    _need(isinstance(clips, dict), "model_motions must map keys to MTI lists")
+
+    def add_clips(key, required):
+        old = clips.get(key, [])
+        _need(isinstance(old, list), "selected motions must be an array")
+        all_clips = old + list(required)
+        if key == player_key:
+            _need(isinstance(result.get("motions", []), list), "player motions must be an array")
+            all_clips = result.get("motions", []) + all_clips
+        for token in all_clips:
+            _motion(bindings[key], token)
+        clips[key] = list(dict.fromkeys(all_clips))
+        if key == player_key:
+            result["motions"] = list(clips[key])
+
+    for n, symbol in enumerate(symbols):
+        m, refs, mid = _row(mover_sheet, "mover", symbol)
+        key = f"{typ}:{mid['id']}"
+        binding = bindings[key]
+        _need(
+            binding["type"] == typ
+            and binding["index"] == mid["id"]
+            and binding["symbol"] == symbol
+            and binding["status"] in ("ready", "incomplete")
+            and binding["asset"]
+            and binding["chrSource"]
+            and binding["textureVariants"].get(str(binding["textureEx"])) == binding["asset"]
+            and not binding.get("ambiguous"),
+            f"incomplete native binding for {symbol}",
+        )
+        _need(
+            (m["dwAI"], m["dwBelligerence"], m["bKillable"], m["bFlying"])
+            == ("AII_MONSTER", "BELLI_MELEE2X", 1, 0),
+            f"{symbol}: unsupported AI or mover class",
+        )
+        spawn = group(key)
+        _need(
+            m["dwClass"] not in ("RANK_GUARD", "RANK_MATERIAL", "RANK_BOSS") and m["dwClass"],
+            "unsupported spawn rank",
+        )
+        starter = symbol in {
+            f"MI_{family}{tier}" for family in ("AIBATT", "MUSHPANG", "BURUDENG") for tier in (1, 2, 3)
+        }
+        spawn["seconds"] = int(spawn["rgn_time"] * (0.5 if starter else 0.7)) // 2
+        rows["Spawn"].append(dict(spec=n, **spawn))
+        item_id = _ref(m, refs, "dwAtk1", "item")
+        item, _, iid = _row(item_sheet, "item", item_id)
+        _need(
+            iid["symbol"] == m["dwAtk1"] and item["dwAttackRange"] == "AR_SHORT", "unsupported monster attack item"
+        )
+        scan, lo, hi = _rules(rules, mid)
+        level = _count(m["wElementAtk"])
+        _integer(m["eElementType"], 0, 5, "element")
+        npc = pc = 10000
+        if m["eElementType"] != 0:
+            if level:
+                npc += elements[min(level, len(elements))][0]
+            if level > 3:
+                pc -= elements[min(level - 3, len(elements))][1]
+        atk_min = _count(m["dwAtkMin"]) + _count(item["dwAbilityMin"])
+        atk_max = _count(m["dwAtkMax"]) + _count(item["dwAbilityMax"])
+        _need(
+            atk_min <= atk_max
+            and m["dwLevel"]
+            and m["dwAddHp"]
+            and m["fSpeed"] > 0
+            and m["dwReAttackDelay"] >= 1000,
+            "invalid ordinary combat stats",
+        )
+        scale = _num(binding["scale"])
+        rows["Mob"].append(
+            {
+                "id": mid["id"],
+                "item_id": item_id,
+                "model_key": key,
+                "name": names[m["szName"]],
+                "level": m["dwLevel"],
+                "hp": m["dwAddHp"],
+                "str": m["dwStr"],
+                "sta": m["dwSta"],
+                "dex": m["dwDex"],
+                "hr": m["dwHR"],
+                "er": m["dwER"],
+                "armor": m["dwNaturealArmor"],
+                "atk_min": atk_min,
+                "atk_max": atk_max,
+                "reattack_ms": m["dwReAttackDelay"],
+                "xp": m["dwExpValue"],
+                "scan": scan,
+                "speed": 60 * _num(m["fSpeed"]),
+                "radius": _radius(pack, models, [binding], scale),
+                "scale": scale,
+                "attack_range": 2.0,
+                "npc_atk_bp": npc,
+                "pc_def_bp": npc,
+                "pc_atk_bp": pc,
+                "npc_def_bp": pc,
+                "gold_min": lo,
+                "gold_max": hi,
+            }
+        )
+        add_clips(key, MOTIONS)
+
+    available = bindings[player_key]["motions"]
+    add_clips(player_key, [t for t in PLAYER_MOTIONS if t in available])
+    for job, slot, kind, offset, skill, region in (
+        ("JOB_VAGRANT", "sword", "IK3_SWD", 200, "SI_VAG_ONE_CLEANHIT", "SRO_DIRECT"),
+        ("JOB_ASSIST", "knuckle", "IK3_KNUCKLEHAMMER", 700, "SI_ASS_KNU_BURSTCRACK", "SRO_REGION"),
+    ):
+        jrow = _one((r for r in job_table["records"] if r[0].get("symbol") == job), job)
+        j = dict(zip(job_table["columns"], jrow, strict=True))
+        weapon, wrefs, wid = _row(item_sheet, "item", cfg[slot])
+        _need(
+            j["job"]["domain"] == "job"
+            and _ref(weapon, wrefs, "dwItemJob", "job") == j["job"]["id"]
+            and weapon["dwItemJob"] == job
+            and weapon["dwItemKind3"] == kind
+            and weapon["dwAttackRange"] == "AR_SHORT"
+            and weapon["eItemType"] == "_NONE"
+            and (slot != "sword" or weapon["dwHanded"] == "HD_ONE"),
+            "incompatible player weapon",
+        )
+        attack_id = _motion(player, "MTI_ATK1") + offset
+        attack = _one(
+            (k for k, v in player["motions"].items() if v["id"] == attack_id), f"{job} combat attack slot"
+        )
+        rows["Job"].append(
+            {
+                "id": j["job"]["id"],
+                "item_id": wid["id"],
+                "hp": j["hp"],
+                "mp": j["mp"],
+                "fp": j["fp"],
+                "defense": j["defense"],
+                "block": j["block"],
+                "critical": j["critical"],
+                "weapon": j[slot],
+                "reach": 2.0,
+                "atk_min": weapon["dwAbilityMin"],
+                "atk_max": weapon["dwAbilityMax"],
+                "speed": j["attackSpeed"],
+                "weapon_speed": weapon["dwAttackSpeed"],
+                "hp_recovery": j["recoverHP"],
+                "mp_recovery": j["recoverMP"],
+                "fp_recovery": j["recoverFP"],
+                "add_skill_min": _optional_count(weapon["dwAddSkillMin"]),
+                "add_skill_max": _optional_count(weapon["dwAddSkillMax"]),
+                "attack_motion": attack,
+            }
+        )
+        s, srefs, sid = _row(skill_sheet, "skill", skill)
+        _need(
+            s["dwItemJob"] == job
+            and _ref(s, srefs, "dwItemJob", "job") == j["job"]["id"]
+            and (
+                s["dwExeTarget"],
+                s["dwUseChance"],
+                s["dwSpellRegion"],
+                s["dwReferStat1"],
+                s["dwReferTarget1"],
+                s["dwReferStat2"],
+                s["dwAttackRange"],
+            )
+            == ("EXT_MELEEATK", "WUI_TARGETINGOBJ", region, "DST_STR", "RT_ATTACK", None, "AR_SHORT"),
+            "unsupported native skill formula",
+        )
+        _need(slot != "knuckle" or s["dwLinkKind"] == kind, "skill weapon mismatch")
+        _need(
+            _count(weapon["dwLimitLevel1"]) <= (1 if slot == "sword" else s["dwReqDisLV"]),
+            "weapon exceeds loadout equip level",
+        )
+        motion_field = _one((k for k in s if k.startswith("dwUseMotion")), "skill use motion")
+        motion = s[motion_field]
+        _need(
+            _ref(s, srefs, motion_field, "motionSlot") == _motion(player, motion), "skill motion slot ID mismatch"
+        )
+        rank_key = _count(s["dwSubDefine"])
+        rank, rrefs, _ = _row(ranks, "skillRank", rank_key + 5 if rank_key < 5 else rank_key)
+        _need(
+            rank["dwSkillLvl"] == 1
+            and rank["dwName"] == skill
+            and _ref(rank, rrefs, "dwName", "skill") == sid["id"],
+            "rank does not belong to selected skill",
+        )
+        rows["Skill"].append(
+            {
+                "id": sid["id"],
+                "motion": motion,
+                "level": s["dwReqDisLV"],
+                "rank": rank["dwSkillLvl"],
+                "min": rank["dwAbilityMin"],
+                "max": rank["dwAtkAbilityMax"],
+                "fp": _optional_count(rank["dwRepFp"]),
+                "mp": _optional_count(rank["dwReqMp"]),
+                "cooldown_ms": _optional_count(rank["dwCooldown"]),
+                "cast_ms": _optional_count(rank["dwCastingTime"]),
+                "refer": s["dwReferValue1"],
+                "range": _optional_count(rank["dwSkillRange"]),
+                "reach": 2.0,
+            }
+        )
+        _need(region == "SRO_DIRECT" or rows["Skill"][-1]["range"] > 0, "missing area skill radius")
+        add_clips(player_key, [attack, motion])
+    exp = _table(pack, "expTable.inc", "experience")
+    _need(
+        exp["levelColumns"] == ["entryExp", "pxp", "statPoints", "limitExp"]
+        and len(exp["levels"]) > 2
+        and exp["levels"][:1] == [[0, 0, 0, 0]],
+        "incomplete native XP table",
+    )
+    for index, (xp, _, points, cap) in enumerate(exp["levels"]):
+        _need(index < 2 or xp > 0, "empty destination XP")
+        rows["Level"].append({"xp": xp, "points": points, "cap": cap})
+    return result, _emit(rows, anchors)

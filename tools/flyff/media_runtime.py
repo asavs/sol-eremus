@@ -9,6 +9,8 @@ import subprocess
 import wave
 from pathlib import Path
 
+from .models import _glb
+
 
 def _need(condition, message):
     if not condition:
@@ -249,11 +251,11 @@ def _window_entries(pack, cat, ui, item):
     return rows + buttons
 
 
-def _audio_key(pack, ref, refs, converted):
+def _audio_key(pack, ref, refs, converted, *, stream=False):
     original = pack.key(ref)
     ext = Path(ref).suffix.lower()
     _need(ext in {".mp3",".flac",".wav",".ogg",".opus"}, "unsupported cooked audio type")
-    if ext in {".wav",".ogg",".opus"}:
+    if stream or ext in {".wav",".ogg",".opus"}:
         path = pack.path(ref)
         try:
             with wave.open(str(path), "rb") as wav:
@@ -266,7 +268,8 @@ def _audio_key(pack, ref, refs, converted):
                 _need(ffmpeg, "ffmpeg is required to prepare this audio as PCM16 for Kaigen")
                 dest, key = _derived(pack, ["pcm16", original], ".wav")
                 run = subprocess.run([ffmpeg, "-nostdin", "-y", "-v", "error", "-xerror",
-                                      "-f", "wav" if ext == ".wav" else "ogg", "-i", str(path), "-map_metadata", "-1",
+                                      "-f", "ogg" if ext in (".opus",".ogg") else ext[1:],
+                                      "-i", str(path), "-map_metadata", "-1",
                                       "-map", "0:a:0", "-c:a", "pcm_s16le", str(dest)],
                                      capture_output=True, check=False)
                 _need(not run.returncode, f"could not decode verified audio: {ref}")
@@ -276,7 +279,94 @@ def _audio_key(pack, ref, refs, converted):
     return original
 
 
-def prepare_media(pack, selection):
+def _music_regions(pack, selection, music):
+    worlds = pack.catalog("worlds")
+    reg = _lookup(worlds["registry"], str(selection["world_id"]), "music world")
+    world, = [w for w in worlds["worlds"] if w["key"] == reg["worldKey"]]
+    def cue_id(symbol):
+        rows = [r for r in music.values() if symbol in r.get("symbols", [])]
+        _need(len(rows) == 1 and rows[0]["status"] == "bound", "unbound or ambiguous music: " + symbol)
+        return rows[0]["id"]
+    zone_ids = [cue_id("BGM_TO_FLARIS"), cue_id("BGM_FI_FLARIS")]
+    level = cue_id("BGM_IN_LEVELUP")
+    zones = []
+    for row in pack.json(world["sidecars"][".rgn"]["asset"]):
+        if row["kind"] != "region" or row.get("music") not in zone_ids:
+            continue
+        rect = row["rect"]
+        _need(len(rect) == 4 and all(type(x) is int and -2147483648 <= x < 2147483648 for x in rect)
+              and rect[0] < rect[2] and rect[1] < rect[3] and row["direct_music"] in (0,1),
+              "invalid native music region")
+        zones.append((*rect, row["music"], bool(row["direct_music"])))
+    _need(set(zone_ids) == {z[4] for z in zones}, "selected world does not contain both Flaris BGM triggers")
+    return zone_ids, zones, level
+
+
+def _combat_audio(pack, selection):
+    game = selection["gameplay"]
+    models = pack.catalog("models")["bindings"]
+    motion_sets = dict(selection.get("model_motions", {}))
+    player = selection["player"]
+    motion_sets[player] = selection.get("motions", motion_sets.get(player, []))
+    events, impacts, monsters, sfx, cache = [], {}, {}, set(), {}
+    for key, tokens in motion_sets.items():
+        binding = _lookup(models, key, "actor")
+        if binding["type"] != 5:
+            continue
+        for token in dict.fromkeys(tokens):
+            if token in ("MTI_STAND","MTI_WALK","MTI_RUN"):
+                continue
+            motion = _lookup(binding["motions"], token, "combat motion")
+            ref = motion["asset"]
+            if ref not in cache:
+                doc, _ = _glb(pack.path(ref))
+                clips = doc["extras"]["flyffRig"]["clips"]
+                _need(len(clips) == 1, "ambiguous bound combat motion")
+                cache[ref] = clips[0]
+            clip = cache[ref]
+            for a in clip["attributes"]:
+                if not (a["flags"] & 2) or a["soundId"] <= 0:
+                    continue
+                delay = a["seconds"]
+                _need(math.isfinite(delay) and 0 <= delay <= clip["durationSeconds"] + 0.001,
+                      "sound attribute outside combat motion")
+                cue = _integer(a["soundId"], 1, 0xffffffff, "animation sound ID")
+                events.append((binding["index"], token, delay, cue))
+                sfx.add(cue)
+
+    table = pack.tables["client", "propMover.txt"]["data"]
+    wanted = set(game["movers"])
+    for row in table["records"]:
+        if row["key"].get("symbol") not in wanted:
+            continue
+        wanted.remove(row["key"]["symbol"])
+        item = row["references"].get("dwAtk1")
+        _need(item and item["domain"] == "item" and type(item["id"]) is int,
+              "unresolved native monster active-hand item dwAtk1")
+        monsters[row["key"]["id"]] = item["id"]
+    _need(not wanted, f"unresolved client mover(s) for combat sound: {sorted(wanted)}")
+    table = pack.tables["client", "propItem.txt"]["data"]
+    symbols = {game["sword"], game["knuckle"]}
+    virtual_items = set(monsters.values())
+    for row in table["records"]:
+        item_id, symbol = row["key"]["id"], row["key"].get("symbol")
+        if symbol not in symbols and item_id not in virtual_items:
+            continue
+        symbols.discard(symbol)
+        virtual_items.discard(item_id)
+        field = row["values"][table["columns"].index("dwSndAttack1")]
+        if field is None or field == 0:
+            continue
+        link = row["references"].get("dwSndAttack1")
+        _need(link and link["domain"] == "sound" and type(link.get("id")) is int,
+              "unresolved active-hand impact cue")
+        impacts[item_id] = link["id"]
+        sfx.add(link["id"])
+    _need(not symbols and not virtual_items, "missing client active-hand item")
+    return events, impacts, monsters, sorted(sfx)
+
+
+def prepare_media(pack, selection, extra_textures=()):
     """Return C data and original cook refs; write native-size frame/audio derivatives in private staging."""
     cfg = selection.get("media", {})
     _need(isinstance(cfg, dict) and not (cfg.keys() - {"windows","hud","music","sfx"}), "unexpected media selection")
@@ -286,6 +376,18 @@ def prepare_media(pack, selection):
     hud = cfg.get("hud", [])
     _need(isinstance(hud, list) and len(hud) <= 1024, "invalid HUD entry list")
     textures, placements = {}, []
+    for key in extra_textures:
+        _need(isinstance(key,str) and key.endswith(".png"), "extra HUD texture must be a PNG key")
+        if key.startswith("flyff-local/"):
+            ref = key.removeprefix("flyff-local/")
+            _need(pack.key(ref) == key, "unverified extra HUD texture")
+            refs.add(ref)
+        else:
+            rel = Path(key.removeprefix("flyff-derived/"))
+            _need(key.startswith("flyff-derived/") and not rel.is_absolute() and ".." not in rel.parts and
+                  (pack.derived_root / rel).resolve().is_relative_to(pack.derived_root.resolve()) and
+                  (pack.derived_root / rel).is_file(), "unverified derived HUD texture")
+        textures.setdefault(key, len(textures))
     rows = []
     windows = cfg.get("windows", [])
     _need(isinstance(windows, list) and len(windows) <= 128, "invalid native window list")
@@ -307,7 +409,15 @@ def prepare_media(pack, selection):
     cues = []
     sfx = cfg.get("sfx", [])
     _need(isinstance(sfx, list) and len(sfx) <= 4096, "invalid SFX list")
-    for kind, ids in [("music",[cfg["music"]] if "music" in cfg else []), ("sfx",sfx)]:
+    music_ids = [cfg["music"]] if "music" in cfg else []
+    region_ids, zones, level, events, impacts, mob_items, streams = [], [], 0, [], {}, {}, []
+    if "gameplay" in selection:
+        table = _lookup(cat["cues"], cat["defaultTables"]["music"], "music table")
+        region_ids, zones, level = _music_regions(pack, selection, table["byId"])
+        events, impacts, mob_items, combat_sfx = _combat_audio(pack, selection)
+        music_ids += [i for i in [*region_ids, level] if i not in music_ids]
+        sfx = [*sfx, *(i for i in combat_sfx if i not in sfx)]
+    for kind, ids in [("music",music_ids), ("sfx",sfx)]:
         seen = set()
         for number in ids:
             _integer(number, 0, 0xffffffff, kind+" cue ID")
@@ -326,7 +436,18 @@ def prepare_media(pack, selection):
                 audio = _lookup(cat["audio"], cue.get("sourceId"), "cue audio ID")
                 ref = audio.get("asset")
                 _need(ref and cue["asset"] == ref, "cue source/asset mismatch")
-                key = _c(_audio_key(pack, ref, refs, converted))
+                stream = kind == "music" and number in region_ids
+                loader_key = _audio_key(pack, ref, refs, converted, stream=stream)
+                key = _c(loader_key)
+                if stream:
+                    cooked_wav = (pack.derived_root / loader_key.removeprefix("flyff-derived/")
+                                  if loader_key.startswith("flyff-derived/") else pack.path(ref))
+                    with wave.open(str(cooked_wav), "rb") as wav:
+                        frames, channels = wav.getnframes(), wav.getnchannels()
+                        _need(frames > 0 and channels in (1,2), "invalid BGM stream")
+                    qoa_bytes = 8 + ((frames+5119)//5120)*(8+16*channels) + ((frames+19)//20)*8*channels
+                    path = _c("cooked/" + Path(loader_key).with_suffix(".qoa").as_posix())
+                    streams.append(f"  {{{number}u,{path},{qoa_bytes}ull}},")
             cues.append(f"  {{{number}u,{'true' if kind == 'music' else 'false'},{key}}},")
     def data(name, ctype, rows, empty):
         return "\n".join([f"enum {{ FF_{name.upper()}_COUNT = {len(rows)} }};",
@@ -334,4 +455,12 @@ def prepare_media(pack, selection):
                           *(rows or [empty]), "};"])
     return "\n".join([data("textures", "const char *const", [_c(k) + "," for k in textures], "NULL"),
                       data("placements", "const FfHudPlacement", placements, "{0}"),
+                      data("zones", "const FfAudioZone", [
+                          f"  {{{x},{z},{r},{b},{i}u,{str(loop).lower()}}}," for x,z,r,b,i,loop in zones], "{0}"),
+                      data("sounds", "const FfMotionSound", [
+                          f"  {{{i}u,{_c(t)},{delay:.9e}f,{cue}u}}," for i,t,delay,cue in events], "{0}"),
+                      data("impacts", "const FfAudioPair", [f"  {{{i}u,{j}u}}," for i,j in impacts.items()], "{0}"),
+                      data("mob_items", "const FfAudioPair", [f"  {{{i}u,{j}u}}," for i,j in mob_items.items()], "{0}"),
+                      data("streams", "const FfMusicStream", streams, "{0}"),
+                      f"#define FF_LEVEL_MUSIC {level}u",
                       data("cues", "const FfCue", cues, "{0}"), ""]), refs

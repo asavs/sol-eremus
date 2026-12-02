@@ -86,9 +86,17 @@ static void flyff_tile_leave(EcsWorld *w, AssetSystem *assets, FlyffTileSlot *sl
   slot->pending_head = slot->pending_count = 0;
 }
 
+// CMover::SetIndex (Mover.cpp L8910-8911) clears m_dwMotion to -1 and then plays MTI_STAND, so a
+// DYO mover that stores no motion stands in its own MTI_STAND loop.
+static i32 flyff_tile_play(EcsWorld *w, AssetSystem *assets, FfModelInstance *object, const FlyffPlacement *p) {
+  if (p->type_id != FF_OT_MOVER || p->motion != 0xffffffffu) return ff_model_motion_id(w, assets, object, p->motion);
+  i32 result = ff_model_play(w, assets, object, "MTI_STAND", true, false);
+  if (result == 1) ff_model_speed(w, object, 1.0f);
+  return result;
+}
+
 static void flyff_tile_motion(EcsWorld *w, AssetSystem *assets, FlyffTileSlot *slot, u32 j) {
-  u32 id = slot->tile->placements[j].motion;
-  if (ff_model_motion_id(w, assets, &slot->objects[j], id) == 0) {
+  if (flyff_tile_play(w, assets, &slot->objects[j], &slot->tile->placements[j]) == 0) {
     slot->pending[(slot->pending_head + slot->pending_count) % slot->capacity] = j;
     slot->pending_count++;
   }

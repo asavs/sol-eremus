@@ -167,6 +167,11 @@ static i32 ff_model_motion_id(EcsWorld *w, AssetSystem *s, FfModelInstance *o, u
   assert(motion == 0u);
   return (++idle_attempts == 1) ? 0 : 1;
 }
+static i32 ff_model_play(EcsWorld *w, AssetSystem *s, FfModelInstance *o, const char *motion, b32 loop, b32 hold) {
+  assert(!"authored fixtures place no mover");
+  return -1;
+}
+static void ff_model_speed(EcsWorld *w, FfModelInstance *o, f32 speed) { assert(!"authored fixtures place no mover"); }
 static void ff_model_release(EcsWorld *w, AssetSystem *s, FfModelInstance *o) {
   assert(o->id); o->id = 0; removed++;
 }

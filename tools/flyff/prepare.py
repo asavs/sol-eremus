@@ -66,7 +66,8 @@ def dependencies(pack, ref):
 def write_project(pack, selection, project):
     if not isinstance(selection, dict) or selection.keys() - {
         "world_id", "world_key", "tile", "tile_radius", "focus_gltf", "player", "parts",
-        "motions", "model_motions", "idle_motion", "walk_motion", "media"
+        "motions", "model_motions", "idle_motion", "walk_motion", "media", "gameplay",
+        "guide", "applets"
     }:
         raise ValueError("unexpected selection structure or unknown field")
     pack.derived_root = project / "assets" / "flyff-derived"
@@ -76,20 +77,61 @@ def write_project(pack, selection, project):
     original.mkdir(parents=True)
     src = ROOT / "src" / "flyff"
     shutil.copyfile(HERE / "hzproject.hzt", project / "hzproject.hzt")
+    shutil.copytree(HERE / "shaders", project / "shaders")
     shutil.copyfile(src / "flyff.c.in", private.parent / "flyff.c")
-    for name in ("world.h", "models.h", "media.h"):
+    headers = ["world.h", "models.h", "media.h", "browser_ready.h"]
+    playable = "gameplay" in selection
+    tables = {}
+    hud_refs, equipment_keys, textures = set(), set(), []
+    if playable:
+        from .play_data import prepare_play
+        from .play_equipment import prepare_equipment
+        from .play_hud import prepare_play_hud
+        from .guide_applets import prepare_guide_applets
+        from .guide_npcs import prepare_guide_npcs
+        from .npcs import prepare_npcs
+        from .tutorial_data import prepare_tutorial
+        headers.extend(["navigation.h", "collision.h", "play_interact.h", "play_sim.h", "play_hud.h", "play_equipment.h",
+                        "play_controls.h", "tutorial.h", "guide.h", "guide_applets.h",
+                        "guide_npcs.h", "npcs.h", "effects.h"])
+        selection, tables["play.inc"] = prepare_play(pack, selection)
+        tables["equipment.inc"], equipment_keys = prepare_equipment(pack, selection)
+        tables["play_hud.inc"], hud_refs, textures = prepare_play_hud(pack, selection)
+        tables["applets.inc"], applet_refs, applet_textures = prepare_guide_applets(pack, selection, textures)
+        textures.extend(applet_textures)
+        tables["tutorial.inc"], tutorial_refs = prepare_tutorial(pack, textures)
+        tables["guide_npcs.inc"], npc_refs, _gates = prepare_guide_npcs(pack, selection)
+        selection, tables["npcs.inc"], town_refs, town_textures, town = prepare_npcs(pack, selection, textures)
+        textures.extend(town_textures)
+        (project / "npcs-report.json").write_text(json.dumps(town, indent=1) + "\n")
+        hud_refs |= tutorial_refs | applet_refs | npc_refs | town_refs
+    for name in headers:
         shutil.copyfile(src / name, private.parent / name)
     world, terrain, keys = prepare_world(pack, selection)
+    keys |= equipment_keys
     models, draws = prepare_models(pack, keys, selection)
-    media, pixels_sounds = prepare_media(pack, selection)
-    selected = terrain | draws | pixels_sounds
+    if playable:
+        from .effects import prepare_effects
+        tables["effects.inc"] = prepare_effects(pack, textures)
+    media, pixels_sounds = prepare_media(pack, selection, textures) if playable else prepare_media(pack, selection)
+    selected = terrain | draws | pixels_sounds | hud_refs
     children = {child for ref in selected for child in dependencies(pack, ref)}
     for ref in sorted(selected | children):
+        ref = ref.removeprefix("flyff-local/")
         target = original / ref
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(pack.path(ref), target)
     stage_models(pack, keys, selection, original)
-    for name, contents in [("world.inc", world), ("models.inc", models), ("media.inc", media)]:
+    if selection.get("guide"):
+        from .guide_art import prepare_guide, stage_guide
+        tables["guide.inc"], guide_refs = prepare_guide(pack, selection)
+        selected |= guide_refs
+        stage_guide(pack, selection, original)
+    if playable:
+        from .collision import prepare_collision
+        tables["collision.inc"], _unbaked = prepare_collision(pack, selection)
+    tables.update({"world.inc": world, "models.inc": models, "media.inc": media})
+    for name, contents in tables.items():
         (private / name).write_text(contents, encoding="utf-8")
     motions = selection.get("motions", selection.get("model_motions", {}).get(selection.get("player"), []))
     sfx = selection.get("media", {}).get("sfx", [])
@@ -101,7 +143,7 @@ def write_project(pack, selection, project):
             raise ValueError(f"{field} must identify a selected MTI token")
         return json.dumps(token)
     (private / "ready.h").write_text(
-        f"#define FF_HAS_PLAYER {int(selection.get('player') is not None)}\n"
+        f"#define FF_PLAYABLE {int(playable)}\n#define FF_HAS_PLAYER {int(selection.get('player') is not None)}\n"
         + "#define FF_WALK_MOTION " + motion("walk_motion", "MTI_WALK") + "\n"
         + "#define FF_IDLE_MOTION " + motion("idle_motion", "MTI_STAND") + "\n"
         + f"#define FF_HAS_SFX {int(bool(sfx))}\n#define FF_PREVIEW_SFX {sfx[0] if sfx else 0}u\n")
@@ -142,6 +184,7 @@ def main():
         p.add_argument("--verifier", type=Path, required=True)
         if action == "prepare":
             p.add_argument("--selection", type=Path, required=True)
+            p.add_argument("--gameplay", type=Path, help="private playable profile; leaves the sealed selection unchanged")
             p.add_argument("--allow-partial", action="store_true")
     args = parser.parse_args()
     try:
@@ -151,6 +194,10 @@ def main():
             if report["coverage"] == "partial" and not args.allow_partial:
                 raise ValueError("coverage is partial; use --allow-partial for a diagnostic scene")
             selection = json.loads(args.selection.read_text(encoding="utf8"))
+            if args.gameplay:
+                if not isinstance(selection, dict) or "gameplay" in selection:
+                    raise ValueError("gameplay profile requires a selection without an existing gameplay field")
+                selection["gameplay"] = json.loads(args.gameplay.read_text(encoding="utf8"))
             report["staged_inputs"] = prepare(pack, selection)
             report["project"] = str(STAGE / "project")
         print(json.dumps(report, sort_keys=True))
