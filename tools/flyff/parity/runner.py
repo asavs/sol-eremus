@@ -223,11 +223,21 @@ class Runner:
                 if control.startswith("keyword:"):
                     key = control.split(":", 1)[1]
                     return centre(ui["dialog_keys"][key]) if key in ui.get("dialog_keys", {}) else (None, "not_present")
+                answer = {"quest_accept": "QUEST_BEGIN_YES", "quest_complete": "QUEST_END_COMPLETE"}.get(control)
+                if answer:
+                    rects = ui.get("dialog_answers", {})
+                    return centre(rects[answer]) if answer in rects else (None, "not_present")
+                if control.startswith("quest_link:"):
+                    quest = control.split(":", 1)[1]
+                    rects = ui.get("dialog_quests", {})
+                    return centre(rects[quest]) if quest in rects else (None, "not_present")
                 return None, "not_present"
             if app == "APP_TASKBAR" and control == "menu_button":
                 return centre(ui["start_button"])
             if control == "WTBID_CLOSE":
                 return centre(ui["close"][app]) if app in ui.get("close", {}) else (None, "window_absent")
+            if name in ui.get("controls", {}):
+                return centre(ui["controls"][name])
             if app not in snap["windows"]["open"]:
                 return None, "window_absent"
             return None, "not_found"
@@ -256,8 +266,8 @@ class Runner:
     def aim(self, target):
         """Resolve a target, turning toward an NPC that is off screen, and waiting out the dialog's key timer."""
         snap = self.game.fresh()
-        if target.startswith("control:APP_DIALOG.keyword:"):
-            self.game.until(lambda s: s["ui"].get("dialog_ready", True), 5000)
+        if target.startswith("control:APP_DIALOG."):
+            self.game.until(lambda s: s["ui"].get("dialog_ready", True), 5000 * TIMEOUT_SCALE)
             snap = self.game.latest()
         point = self.resolve(target, snap)
         if point[0] is None and target.startswith("npc:"):
@@ -441,7 +451,14 @@ class Runner:
             self.trace.input(step, inp, skipped="only_if_false")
             return
         if action in ("click", "click_if_present", "double_click"):
-            point = self.aim(inp["target"])
+            target = inp["target"]
+            if target.startswith("control:APP_SKILL3.plus:"):
+                # the skill tree's plus acts on the focused skill, so the icon is clicked first
+                icon = self.aim("control:APP_SKILL3.icon:" + target.split(":", 2)[2])
+                if icon[0] is not None:
+                    self.game.click(int(icon[0]), int(icon[1]))
+                target = "control:APP_SKILL3.plus"
+            point = self.aim(target)
             if point[0] is None:
                 self.trace.input(step, inp, skipped="not_present" if action == "click_if_present" else point[1])
                 return

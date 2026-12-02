@@ -10,6 +10,7 @@ Usage: python3 tools/flyff/parity/score.py SCENARIOS_JSON REFERENCE_DIR KAIGEN_D
 import argparse
 import json
 import math
+import re
 import sys
 from collections import Counter
 from pathlib import Path
@@ -21,7 +22,9 @@ from common import MISSING  # noqa: E402
 # The user's grouping: character creation opens the Info Pang phase, and the three town errands
 # scenarios.json files under quests carry TOWN ids and belong with the town.
 PHASES = (("Info Pang", lambda s: s["phase"] in ("setup", "info_pang")),
-          ("Town", lambda s: s["phase"] == "town" or "-TOWN-" in s["id"]))
+          ("Town", lambda s: s["phase"] == "town" or "-TOWN-" in s["id"]),
+          ("Quests", lambda s: s["phase"] == "quests" and "-TOWN-" not in s["id"]),
+          ("Build", lambda s: s["phase"] in ("build", "levelling") or "-SKILL-" in s["id"]))
 
 
 class Side:
@@ -71,7 +74,7 @@ class Side:
 
 
 def canon(v):
-    return json.dumps(v, sort_keys=True)
+    return "absent" if v is MISSING else json.dumps(v, sort_keys=True)
 
 
 def show(v):
@@ -121,6 +124,11 @@ def check(c, scenario, k, o):
     ks = k.at(tag) if tag else k.end()
     os_ = o.at(tag) if tag else o.end()
     kv, ov = k.value(field, tag), o.value(field, tag)
+    if re.fullmatch(r"quests\[[^\]]+\]\.state", field):
+        # trace-schema 3.4: a quest in neither list reads as "absent"
+        kv, ov = ("absent" if v is MISSING else v for v in (kv, ov))
+    if kv is MISSING and ov is MISSING:
+        return "unscored", f"{field} in neither trace"
     if op in ("contains", "not_contains") and tag and (ks is None or os_ is None):
         # a side that took no screenshot with this tag is judged on whether the window opened at all
         for item in c["value"]:

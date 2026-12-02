@@ -4813,19 +4813,21 @@
     ]
    },
    "1": {
-    "needs": [
-     "LaunchQuest",
-     "PlaySound",
-     "Random"
+    "ops": [
+     [
+      "launchquest"
+     ]
     ]
    },
    "10": {
-    "needs": [
-     "Exit",
-     "NpcId",
-     "PlaySound",
-     "Random",
-     "Speak"
+    "ops": [
+     [
+      "speak",
+      554
+     ],
+     [
+      "exit"
+     ]
     ]
    },
    "2": {
@@ -5776,19 +5778,21 @@
     ]
    },
    "1": {
-    "needs": [
-     "LaunchQuest",
-     "PlaySound",
-     "Random"
+    "ops": [
+     [
+      "launchquest"
+     ]
     ]
    },
    "10": {
-    "needs": [
-     "Exit",
-     "NpcId",
-     "PlaySound",
-     "Random",
-     "Speak"
+    "ops": [
+     [
+      "speak",
+      554
+     ],
+     [
+      "exit"
+     ]
     ]
    },
    "2": {
@@ -5919,19 +5923,21 @@
     ]
    },
    "1": {
-    "needs": [
-     "LaunchQuest",
-     "PlaySound",
-     "Random"
+    "ops": [
+     [
+      "launchquest"
+     ]
     ]
    },
    "10": {
-    "needs": [
-     "Exit",
-     "NpcId",
-     "PlaySound",
-     "Random",
-     "Speak"
+    "ops": [
+     [
+      "speak",
+      554
+     ],
+     [
+      "exit"
+     ]
     ]
    },
    "2": {
@@ -6062,19 +6068,21 @@
     ]
    },
    "1": {
-    "needs": [
-     "LaunchQuest",
-     "PlaySound",
-     "Random"
+    "ops": [
+     [
+      "launchquest"
+     ]
     ]
    },
    "10": {
-    "needs": [
-     "Exit",
-     "NpcId",
-     "PlaySound",
-     "Random",
-     "Speak"
+    "ops": [
+     [
+      "speak",
+      554
+     ],
+     [
+      "exit"
+     ]
     ]
    },
    "2": {
@@ -6205,19 +6213,21 @@
     ]
    },
    "1": {
-    "needs": [
-     "LaunchQuest",
-     "PlaySound",
-     "Random"
+    "ops": [
+     [
+      "launchquest"
+     ]
     ]
    },
    "10": {
-    "needs": [
-     "Exit",
-     "NpcId",
-     "PlaySound",
-     "Random",
-     "Speak"
+    "ops": [
+     [
+      "speak",
+      554
+     ],
+     [
+      "exit"
+     ]
     ]
    },
    "2": {
@@ -7761,19 +7771,21 @@
     ]
    },
    "1": {
-    "needs": [
-     "LaunchQuest",
-     "PlaySound",
-     "Random"
+    "ops": [
+     [
+      "launchquest"
+     ]
     ]
    },
    "10": {
-    "needs": [
-     "Exit",
-     "NpcId",
-     "PlaySound",
-     "Random",
-     "Speak"
+    "ops": [
+     [
+      "speak",
+      626
+     ],
+     [
+      "exit"
+     ]
     ]
    },
    "2": {
