@@ -33,6 +33,7 @@ static void ff_play_start_session(FlyffRuntime *s, b32 assist) {
   ff_applets_attach(&s->applets, &s->hud);
   ff_applets_start(&s->applets);
   ff_npcs_init(&s->town);
+  ff_item_ui_start(&s->items, &s->play);
   if (!ff_coll_ready) ff_collision_init();
   ff_tutorial_start(&s->tutorial, 1, 0, assist ? 2 : 0, 0);
   log_info("Flaris: % session; % native respawn groups", fmt_cstr(assist ? "Assist training" : "Vagrant"),

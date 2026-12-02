@@ -423,22 +423,6 @@ static void ff_applet_body(const FfApplets *a, const FfMedia *m, const FfAppletV
                       (HzUIColor){232,228,216,255}, (i16)(z + 1));
     return;
   }
-  if (win->id == 1003) {
-    FfAppletRect area = ff_applet_area(a, 1003, "WIDC_INVENTORY", ff_applet_at(f, 12, 272, 218, 150));
-    i32 cols = area.w / 32, rowsmax = area.h / 32;
-    for (i32 i = 0; i < v->item_count && i < cols * rowsmax; ++i) {
-      ff_applet_pic(m, (FfAppletRect){area.x + (i % cols) * 32, area.y + (i / cols) * 32, 32, 32},
-                    v->items[i].tex, (i16)(z + 1));
-      if (v->items[i].count > 1)
-        ff_applet_label((FfAppletRect){area.x + (i % cols) * 32 + 14, area.y + (i / cols) * 32 + 16, 18, 14},
-                        str_format(&ta, "%", fmt_i32(v->items[i].count)), 11,
-                        (HzUIColor){176,176,240,255}, (i16)(z + 2));
-    }
-    if (!v->item_count)
-      ff_applet_label(ff_applet_at(area, 4, 4, area.w - 8, 16), STR_FROM_CSTR("Inventory is empty"), 12,
-                      (HzUIColor){210,200,186,255}, (i16)(z + 1));
-    return;
-  }
   if (win->id == 172) {
     FfAppletRect area = ff_applet_area(a, 172, "WIDC_TABCTRL1", ff_applet_at(f, 8, 8, 292, 274));
     for (i32 i = 0; i < v->motion_count && i < area.h / 14; ++i) {
@@ -463,12 +447,7 @@ static void ff_applet_body(const FfApplets *a, const FfMedia *m, const FfAppletV
                     (HzUIColor){210,200,186,255}, (i16)(z + 1));
     return;
   }
-  if (win->id == 396) {
-    ff_applet_label(ff_applet_at(f, 16, 230, f.w - 32, 16),
-                    STR_FROM_CSTR("Bank storage needs the game server."), 12,
-                    (HzUIColor){210,200,186,255}, (i16)(z + 1));
-    return;
-  }
+  // the inventory (1003) and the bank (396) contents are drawn by play_items.h
   if (win->id == 591) {
     ff_applet_notice(f, "Private shop trading needs the game server.", (i16)(z + 1));
     return;
@@ -517,7 +496,6 @@ void ff_applets_draw(FfApplets *a, const FfMedia *m, const FfAppletView *v, f32 
         else if (!ff_applet_strcmp(ctrl->symbol, "WIDC_LEVEL")) value = str_format(&va, "%", fmt_i32(v->level));
         else if (!ff_applet_strcmp(ctrl->symbol, "WIDC_EXP")) value = str_format(&va, "%", fmt_i64(v->xp));
         else if (!ff_applet_strcmp(ctrl->symbol, "WIDC_POINT")) value = str_format(&va, "%", fmt_i32(v->stat_points));
-        else if (!ff_applet_strncmp(ctrl->symbol, "WIDC_BANKGOLD_", 14)) value = STR_FROM_CSTR("0");
         ff_applet_label(r, value, 12, (HzUIColor){255,255,255,255}, (i16)(wz + 1));
       } else if (ctrl->kind == 3 && ctrl->tex[0] >= 0) {
         i32 state = ff_applet_inside(r, a->mouse[0], a->mouse[1]) ? 1 : 0;

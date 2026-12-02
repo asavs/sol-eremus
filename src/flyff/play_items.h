@@ -1,0 +1,587 @@
+#ifndef FLYFF_PLAY_ITEMS_H
+#define FLYFF_PLAY_ITEMS_H
+
+// The client half of the item systems: the inventory (CWndInventory, WndField.cpp), the NPC shop
+// (CWndShop and CWndConfirmBuy/Sell, WndShop.cpp), the bank and its PIN prompt (WndBank.cpp) and item
+// shortcuts on the taskbar (CWndTaskBar, WndTaskBar.cpp). Every server decision goes through items.h.
+
+enum {
+  FF_APP_CONFIRM_SELL = 114, FF_APP_CONFIRM_BANK = 256, FF_APP_SHOP = 280, FF_APP_CONFIRM_BUY = 306,
+  FF_APP_BANK = 396, FF_APP_INVENTORY = 1003, FF_ITEM_LOG = 32, FF_ITEM_CELL = 32,
+};
+enum { FF_ITEM_SRC_NONE, FF_ITEM_SRC_BAG, FF_ITEM_SRC_SHOP, FF_ITEM_SRC_BANK, FF_ITEM_SRC_EQUIP };
+
+// MAX_BUY_ITEMCOUNT (WndShop.cpp:422); charms and arrows take 9999
+#define FF_MAX_BUY_ITEMCOUNT 99
+
+static const char *const ff_parts_names[FF_PARTS_MAX] = {
+  "PARTS_HEAD", "PARTS_HAIR", "PARTS_UPPER_BODY", "PARTS_LOWER_BODY", "PARTS_HAND", "PARTS_FOOT", "PARTS_CAP",
+  "PARTS_ROBE", "PARTS_CLOAK", "PARTS_LWEAPON", "PARTS_RWEAPON", "PARTS_SHIELD", "PARTS_MASK", "PARTS_RIDE",
+  "PARTS_CAP2", "PARTS_UPPER2", "PARTS_LOWER2", "PARTS_HAND2", "PARTS_FOOT2", "PARTS_NECKLACE1", "PARTS_RING1",
+  "PARTS_RING2", "PARTS_EARRING1", "PARTS_EARRING2", "PARTS_PROPERTY", "PARTS_BULLET", "PARTS_HAT", "PARTS_CLOTH",
+  "PARTS_GLOVE", "PARTS_BOOTS", "PARTS_CLOAK2",
+};
+
+// CWndInventory::OnInitialUpdate (WndField.cpp:1544): m_InvenRect per part; the fashion set uses WIDC_CUSTOM11-19
+static const struct { i32 part; const char *control; } ff_item_equip_cells[] = {
+  {6, "WIDC_CUSTOM1"}, {2, "WIDC_CUSTOM2"}, {4, "WIDC_CUSTOM3"}, {5, "WIDC_CUSTOM4"}, {10, "WIDC_CUSTOM5"},
+  {11, "WIDC_CUSTOM6"}, {9, "WIDC_CUSTOM6"}, {25, "WIDC_CUSTOM7"}, {8, "WIDC_CUSTOM8"}, {12, "WIDC_CUSTOM9"},
+  {13, "WIDC_CUSTOM10"}, {20, "WIDC_CUSTOM11"}, {22, "WIDC_CUSTOM12"}, {19, "WIDC_CUSTOM13"}, {23, "WIDC_CUSTOM14"},
+  {21, "WIDC_CUSTOM15"}, {26, "WIDC_CUSTOM16"}, {27, "WIDC_CUSTOM17"}, {28, "WIDC_CUSTOM18"}, {29, "WIDC_CUSTOM19"},
+};
+
+typedef struct { u32 seq; CString event; u32 item; i32 count; } FfItemEvent;
+
+typedef struct {
+  FfItems items;
+  char pin[8], entry[8];
+  i32 shop_npc, shop_tab, scroll;
+  b32 typing;
+  i32 press_src, press_index;
+  f32 press_at[2];
+  f32 click_time;
+  i32 click_src, click_index;
+  i32 buy_entry, buy_count, sell_slot, sell_count;
+  u32 taskbar[9];
+  FfItemEvent log[FF_ITEM_LOG];
+  u32 log_seq;
+  f32 time;
+} FfItemUi;
+
+static void ff_item_ui_logged(void *context, CString event, u32 item, i32 count) {
+  FfItemUi *u = context;
+  FfItemEvent *e = &u->log[u->log_seq % FF_ITEM_LOG];
+  *e = (FfItemEvent){.seq = ++u->log_seq, .event = event, .item = item, .count = count};
+  const FfItemProp *p = ff_item_prop(item);
+  log_info("Flaris: item % % %", fmt_cstr(event), fmt_cstr(p ? p->symbol : "PENYA"), fmt_i32(count));
+}
+
+// a new Vagrant (S000 reference): the starter set worn and the starter bag; the PIN is the session's
+// character PIN, 1234 in every reference run (trace-schema.md character.pin)
+static void ff_item_ui_start(FfItemUi *u, FfPlay *p) {
+  *u = (FfItemUi){.shop_npc = -1, .buy_entry = -1, .sell_slot = -1, .click_src = FF_ITEM_SRC_NONE};
+  ff_items_init(&u->items, &p->penya);
+  u->items.on_change = ff_item_ui_logged;
+  u->items.change_context = u;
+  cstr_copy_bounded(u->pin, sizeof u->pin, "1234", 4);
+  static const char *const worn[] = {"II_ARM_M_VAG_SUIT01", "II_ARM_M_VAG_GAUNTLET01", "II_ARM_M_VAG_BOOTS01"};
+  for (u32 i = 0; i < ARRAY_SIZE(worn) && !p->assist; ++i) {
+    const FfItemProp *w = ff_item_prop(ff_item_id((CString)worn[i]));
+    if (w && w->parts >= 0) u->items.equip[w->parts] = (FfItemElem){w->id, 1, (i32)w->endurance};
+  }
+  const FfItemProp *weapon = ff_item_prop(p->weapon_id);
+  if (weapon && weapon->parts >= 0) u->items.equip[weapon->parts] = (FfItemElem){weapon->id, 1, (i32)weapon->endurance};
+  static const struct { const char *symbol; i32 count; } bag[] = {
+    {"II_GEN_FOO_INS_LOLLIPOP", 3}, {"II_GEN_FOO_INS_BISCUIT", 1}, {"II_SYS_BLI_TWO_TOWNBLINKWING", 5}};
+  for (u32 i = 0; i < ARRAY_SIZE(bag); ++i) {
+    const FfItemProp *b = ff_item_prop(ff_item_id((CString)bag[i].symbol));
+    if (b) ff_items_add(&u->items.bag, b->id, bag[i].count, (i32)b->endurance);
+  }
+}
+
+static FfItemsWearer ff_item_ui_wearer(FfItemUi *u, FfPlay *p) {
+  return (FfItemsWearer){.level = p->level, .job = p->assist ? FF_JOB_ASSIST : FF_JOB_VAGRANT, .sex = FF_SEX_MALE,
+                         .points = {&p->hp, &p->mp, &p->fp}, .max_points = {p->max_hp, p->max_mp, p->max_fp},
+                         .now = u->time};
+}
+
+// CMover::SetDestParamEquip for the right hand: the weapon's dwAbilityMin/Max feed the attack range
+static void ff_item_ui_stats(FfItemUi *u, FfPlay *p) {
+  u32 weapon = u->items.equip[FF_PARTS_RWEAPON].item;
+  const FfItemProp *w = ff_item_prop(weapon);
+  if (weapon == p->weapon_id) return;
+  p->weapon_id = weapon;
+  ff_play_weapon(p, w ? w->ability_min : 0, w ? w->ability_max : 0);
+}
+
+// ---------- geometry ----------
+
+static FfAppletRect ff_item_cell(FfAppletRect area, i32 i) {
+  i32 cols = MAX(1, area.w / FF_ITEM_CELL);
+  return (FfAppletRect){area.x + (i % cols) * FF_ITEM_CELL, area.y + (i / cols) * FF_ITEM_CELL, FF_ITEM_CELL, FF_ITEM_CELL};
+}
+
+static FfAppletRect ff_item_control(const FfApplets *a, i32 window, const char *symbol) {
+  FfAppletRect f;
+  if (ff_applet_find_open(a, window, &f) < 0) return (FfAppletRect){0};
+  return ff_applet_area(a, window, symbol, (FfAppletRect){0});
+}
+
+static b32 ff_item_hit(const FfApplets *a, i32 window, const char *symbol, f32 x, f32 y) {
+  return ff_applet_inside(ff_item_control(a, window, symbol), x, y);
+}
+
+static i32 ff_item_top_id(const FfApplets *a, f32 x, f32 y) {
+  i32 slot = ff_applet_top(a, x, y);
+  return slot >= 0 ? ff_applet_windows[slot].id : -1;
+}
+
+static i32 ff_item_grid_at(FfAppletRect area, f32 x, f32 y) {
+  if (!area.w || !ff_applet_inside(area, x, y)) return -1;
+  return ((i32)y - area.y) / FF_ITEM_CELL * MAX(1, area.w / FF_ITEM_CELL) + ((i32)x - area.x) / FF_ITEM_CELL;
+}
+
+static FfAppletRect ff_item_bag_area(const FfApplets *a) { return ff_item_control(a, FF_APP_INVENTORY, "WIDC_INVENTORY"); }
+
+static i32 ff_item_bag_visible(const FfApplets *a) {
+  FfAppletRect area = ff_item_bag_area(a);
+  return (area.w / FF_ITEM_CELL) * (area.h / FF_ITEM_CELL);
+}
+
+static i32 ff_item_bag_at(const FfItemUi *u, const FfApplets *a, f32 x, f32 y) {
+  FfAppletRect area = ff_item_bag_area(a);
+  i32 i = ff_item_grid_at(area, x, y);
+  if (i < 0 || i >= ff_item_bag_visible(a)) return -1;
+  i += u->scroll * MAX(1, area.w / FF_ITEM_CELL);
+  return i < (i32)u->items.bag.size ? i : -1;
+}
+
+// the part a click on the equipment pane hits; a shared cell answers with whichever part is worn
+static i32 ff_item_equip_at(const FfItemUi *u, const FfApplets *a, f32 x, f32 y) {
+  i32 hit = -1;
+  for (u32 i = 0; i < ARRAY_SIZE(ff_item_equip_cells); ++i) {
+    if (!ff_item_hit(a, FF_APP_INVENTORY, ff_item_equip_cells[i].control, x, y)) continue;
+    if (hit < 0 || u->items.equip[ff_item_equip_cells[i].part].item) hit = ff_item_equip_cells[i].part;
+  }
+  return hit;
+}
+
+// CWndShop's tab control: the item grid with four tabs along its bottom edge
+static FfAppletRect ff_item_shop_area(const FfApplets *a) {
+  FfAppletRect area = ff_item_control(a, FF_APP_SHOP, "WIDC_INVENTORY");
+  area.h = MAX(0, area.h - 22);
+  return area;
+}
+
+static FfAppletRect ff_item_shop_tab(const FfApplets *a, i32 tab) {
+  FfAppletRect area = ff_item_shop_area(a);
+  i32 w = area.w / 4;
+  return (FfAppletRect){area.x + tab * w, area.y + area.h + 2, w - 2, 18};
+}
+
+static i32 ff_item_shop_at(const FfItemUi *u, const FfApplets *a, f32 x, f32 y) {
+  FfAppletRect area = ff_item_shop_area(a);
+  i32 i = ff_item_grid_at(area, x, y);
+  if (i < 0 || u->shop_npc < 0 || i >= MAX(1, area.w / FF_ITEM_CELL) * (area.h / FF_ITEM_CELL)) return -1;
+  return ff_shop_find(ff_npcs[u->shop_npc].key, u->shop_tab, i);
+}
+
+static FfAppletRect ff_item_bank_area(const FfApplets *a) { return ff_item_control(a, FF_APP_BANK, "WIDC_BANK_0"); }
+
+static i32 ff_item_bank_at(const FfItemUi *u, const FfApplets *a, f32 x, f32 y) {
+  FfAppletRect area = ff_item_bank_area(a);
+  i32 i = ff_item_grid_at(area, x, y);
+  if (i >= MAX(1, area.w / FF_ITEM_CELL) * (area.h / FF_ITEM_CELL)) return -1;
+  return i < (i32)u->items.bank[0].size ? i : -1;
+}
+
+static FfAppletRect ff_item_task_slot(i32 i, f32 w, f32 h) {
+  FfPlayHudRect r = ff_hud_box(ff_hud_slots[0], (f32)(32 * i), 0, 32, 32);
+  if (r.anchor == UI_ATTACH_POINT_RIGHT_TOP) r.x += w;
+  if (r.anchor == UI_ATTACH_POINT_LEFT_BOTTOM) r.y += h;
+  return (FfAppletRect){(i32)r.x, (i32)r.y, (i32)r.w, (i32)r.h};
+}
+
+// ---------- commands ----------
+
+// CWndNeuz::MoveParentCenter: the count and PIN prompts open in the middle of the screen
+static void ff_item_open_centered(FfApplets *a, i32 id) {
+  i32 slot = ff_applet_slot(id);
+  if (slot < 0) return;
+  ff_applets_open(a, id);
+  a->pos[slot][0] = (f32)(i32)((a->vp[0] - (f32)ff_applet_windows[slot].w) / 2);
+  a->pos[slot][1] = (f32)(i32)((a->vp[1] - (f32)ff_applet_windows[slot].h) / 2);
+}
+
+// CWndShop::OnInitialUpdate (WndShop.cpp:809) and CWndBank::OnInitialUpdate (WndBank.cpp:111) dock beside the
+// inventory: on its left when the inventory sits right of the given threshold, else on its right
+static void ff_item_dock(FfApplets *a, i32 id, i32 threshold, i32 left) {
+  FfAppletRect inv;
+  i32 slot = ff_applet_slot(id);
+  if (slot < 0 || ff_applet_find_open(a, FF_APP_INVENTORY, &inv) < 0) return;
+  a->pos[slot][0] = (f32)(inv.x > threshold ? inv.x - left : inv.x + inv.w);
+  a->pos[slot][1] = (f32)inv.y;
+}
+
+static void ff_item_open_bank(FfApplets *a) {
+  ff_applets_open(a, FF_APP_INVENTORY);
+  ff_applets_open(a, FF_APP_BANK);
+  FfAppletRect inv;
+  if (ff_applet_find_open(a, FF_APP_INVENTORY, &inv) >= 0) ff_item_dock(a, FF_APP_BANK, (i32)(a->vp[0] / 2), (i32)(inv.w * 2.525f));
+}
+
+// MMI_TRADE (CDPSrvr::OnOpenShopWnd) opens the shop with the inventory beside it; MMI_BANKING
+// (CDPSrvr::OnOpenBankWnd, DPSrvr.cpp:3198) asks for the PIN unless it is still 0000
+static void ff_item_ui_npc(FfItemUi *u, FfApplets *a, i32 npc, u32 command) {
+  if (command == FF_MMI_TRADE) {
+    if (!ff_shop_any(ff_npcs[npc].key)) return;
+    u->shop_npc = npc;
+    u->shop_tab = 0;
+    ff_applets_open(a, FF_APP_INVENTORY);
+    ff_applets_open(a, FF_APP_SHOP);
+    i32 w = ff_applet_windows[ff_applet_slot(FF_APP_SHOP)].w;
+    ff_item_dock(a, FF_APP_SHOP, w / 2, w);
+    return;
+  }
+  if (command != FF_MMI_BANKING) return;
+  u->entry[0] = 0;
+  if (cstr_equal(u->pin, "0000")) {
+    ff_item_open_bank(a);
+    return;
+  }
+  ff_item_open_centered(a, FF_APP_CONFIRM_BANK);
+  u->typing = true;
+}
+
+// CWndConfirmBank OK -> CDPSrvr::OnConfirmBank (DPSrvr.cpp:3989): a matching PIN opens the bank and the inventory
+static void ff_item_ui_confirm_bank(FfItemUi *u, FfApplets *a, FfPlayHud *hud, const FfPlay *p) {
+  u->typing = false;
+  ff_applets_close(a, FF_APP_CONFIRM_BANK);
+  if (!cstr_equal(u->entry, u->pin)) {
+    ff_hud_message(hud, p, "The bank password does not match.");
+    return;
+  }
+  ff_item_open_bank(a);
+}
+
+static i32 ff_item_ui_buy_max(const FfItemProp *p) {
+  return p && (p->kind3 == FF_IK3_ARROW || p->kind3 == FF_IK3_BCHARM || p->kind3 == FF_IK3_RCHARM) ? 9999
+                                                                                                      : FF_MAX_BUY_ITEMCOUNT;
+}
+
+static void ff_item_ui_use(FfItemUi *u, FfPlay *p, i32 slot) {
+  if (ff_items_use(&u->items, (u32)slot, ff_item_ui_wearer(u, p))) ff_item_ui_stats(u, p);
+}
+
+static b32 ff_item_ui_trading(const FfApplets *a) {
+  return ff_applet_find_open(a, FF_APP_SHOP, NULL) >= 0 || ff_applet_find_open(a, FF_APP_BANK, NULL) >= 0;
+}
+
+static void ff_item_ui_drop(FfItemUi *u, FfApplets *a, FfPlay *p, f32 x, f32 y, f32 w, f32 h) {
+  i32 target = ff_item_top_id(a, x, y);
+  i32 src = u->press_src, index = u->press_index;
+  if (src == FF_ITEM_SRC_SHOP && target == FF_APP_INVENTORY) {
+    // CWndInventory::OnChildNotify (WndField.cpp:1756): a shop item dropped in the bag asks how many to buy
+    u->buy_entry = index;
+    u->buy_count = 1;
+    ff_item_open_centered(a, FF_APP_CONFIRM_BUY);
+    return;
+  }
+  if (src == FF_ITEM_SRC_BAG && target == FF_APP_SHOP && u->shop_npc >= 0) {
+    // CWndShop::OnChildNotify: a bag item dropped on the shop asks how many to sell, the whole stack by default
+    u->sell_slot = index;
+    u->sell_count = u->items.bag.slots[index].count;
+    ff_item_open_centered(a, FF_APP_CONFIRM_SELL);
+    return;
+  }
+  if (src == FF_ITEM_SRC_BAG && target == FF_APP_BANK && ff_item_bank_at(u, a, x, y) >= 0) {
+    ff_items_bank_put(&u->items, 0, (u32)index, u->items.bag.slots[index].count);
+    return;
+  }
+  if (src == FF_ITEM_SRC_BANK && target == FF_APP_INVENTORY) {
+    ff_items_bank_get(&u->items, 0, (u32)index, u->items.bank[0].slots[index].count);
+    return;
+  }
+  if (src == FF_ITEM_SRC_EQUIP && target == FF_APP_INVENTORY && ff_item_bag_at(u, a, x, y) >= 0) {
+    if (ff_items_take_off(&u->items, index)) ff_item_ui_stats(u, p);
+    return;
+  }
+  if (src == FF_ITEM_SRC_BAG && target == FF_APP_INVENTORY && ff_item_equip_at(u, a, x, y) >= 0) {
+    // CWndInventory::OnChildNotify (WndField.cpp:1740): bag to equipment pane is SendDoUseItem, refused while trading
+    if (!ff_item_ui_trading(a)) ff_item_ui_use(u, p, index);
+    return;
+  }
+  if (src != FF_ITEM_SRC_BAG || target >= 0) return;
+  for (i32 i = 0; i < 9; ++i)
+    if (ff_applet_inside(ff_item_task_slot(i, w, h), x, y)) {
+      // CWndTaskBar::OnDropIcon: the slot keeps a shortcut to the item; the item stays in the bag
+      u->taskbar[i] = u->items.bag.slots[index].item;
+      return;
+    }
+}
+
+static b32 ff_item_ui_click_confirm(FfItemUi *u, FfApplets *a, FfPlay *p, FfPlayHud *hud, i32 top, f32 x, f32 y) {
+  if (top == FF_APP_CONFIRM_BUY) {
+    const FfShopItem *it = u->buy_entry >= 0 ? &ff_shop_items[u->buy_entry] : NULL;
+    const FfItemProp *ip = it ? ff_item_prop(it->item) : NULL;
+    i32 cap = ff_item_ui_buy_max(ip);
+    if (ff_item_hit(a, top, "WIDC_PLUS", x, y)) u->buy_count = MIN(cap, u->buy_count + 1);
+    else if (ff_item_hit(a, top, "WIDC_MINUS", x, y)) u->buy_count = MAX(1, u->buy_count - 1);
+    else if (ff_item_hit(a, top, "WIDC_MAX", x, y)) u->buy_count = cap;
+    else if (ff_item_hit(a, top, "WIDC_CANCEL", x, y)) ff_applets_close(a, top);
+    else if (ff_item_hit(a, top, "WIDC_OK", x, y)) {
+      // CWndConfirmBuy::OnOK (WndShop.cpp:540): a total past the purse is refused before SendBuyItem
+      if (ip && (i64)u->buy_count * MAX(1, (i32)ip->cost) > *u->items.penya)
+        ff_hud_message(hud, p, "You do not have enough Penya.");
+      else if (it && !ff_items_buy(&u->items, it, u->buy_count))
+        ff_hud_message(hud, p, "There is no room in your inventory.");
+      ff_applets_close(a, top);
+    }
+    return true;
+  }
+  if (top == FF_APP_CONFIRM_SELL) {
+    if (ff_item_hit(a, top, "WIDC_OK", x, y)) {
+      ff_items_sell(&u->items, (u32)u->sell_slot, u->sell_count);
+      ff_applets_close(a, top);
+    } else if (ff_item_hit(a, top, "WIDC_CANCEL", x, y)) ff_applets_close(a, top);
+    return true;
+  }
+  if (top == FF_APP_CONFIRM_BANK) {
+    if (ff_item_hit(a, top, "WIDC_EDIT1", x, y)) u->typing = true;
+    else if (ff_item_hit(a, top, "WIDC_OK", x, y)) ff_item_ui_confirm_bank(u, a, hud, p);
+    else if (ff_item_hit(a, top, "WIDC_CANCEL", x, y)) {
+      u->typing = false;
+      ff_applets_close(a, top);
+    }
+    return true;
+  }
+  return false;
+}
+
+// left presses among a frame's input events: a slow frame can hold both halves of a double-click
+// (a touch start also arrives as a MOUSE_LEFT key down, so the two are counted apart)
+static u32 ff_item_ui_presses(const AppInputEvents *events) {
+  u32 keys = 0, touches = 0;
+  for (u32 i = 0; i < events->len; ++i) {
+    keys += events->events[i].type == INPUT_EVENT_KEYDOWN && events->events[i].key.type == MOUSE_LEFT;
+    touches += events->events[i].type == INPUT_EVENT_TOUCH_START;
+  }
+  return MAX(keys, touches);
+}
+
+// returns true when the input belonged to the item windows
+static b32 ff_item_ui_input(FfItemUi *u, FfApplets *a, FfPlay *p, FfPlayHud *hud, const InputSystem *in, f32 w, f32 h,
+                            f32 dt, u32 presses) {
+  u->time += dt;
+  hud->item_slots = 0;
+  for (i32 i = 0; i < 9; ++i) {
+    if (!u->taskbar[i]) continue;
+    hud->item_slots |= 1u << i;
+    if (!in->buttons[KEY_F1 + i].pressed_this_frame || u->typing || a->typing) continue;
+    // a taskbar item shortcut is SendDoUseItem on the first bag stack of that item
+    i32 slot = ff_items_find(&u->items.bag, u->taskbar[i]);
+    if (slot >= 0) ff_item_ui_use(u, p, slot);
+  }
+  if (ff_applet_find_open(a, FF_APP_SHOP, NULL) < 0) {
+    u->shop_npc = -1;
+    ff_applets_close(a, FF_APP_CONFIRM_BUY);
+    ff_applets_close(a, FF_APP_CONFIRM_SELL);
+  }
+  if (ff_applet_find_open(a, FF_APP_CONFIRM_BANK, NULL) < 0) u->typing = false;
+  if (u->typing) {
+    i32 n = (i32)cstr_len(u->entry);
+    for (u32 i = 0; i < in->chars_len; ++i)
+      if (in->chars[i] >= '0' && in->chars[i] <= '9' && n < 4) u->entry[n++] = (char)in->chars[i];
+    if (in->buttons[KEY_BACKSPACE].pressed_this_frame && n > 0) --n;
+    u->entry[n] = 0;
+    if (in->buttons[KEY_ENTER].pressed_this_frame) ff_item_ui_confirm_bank(u, a, hud, p);
+    else if (in->buttons[KEY_ESCAPE].pressed_this_frame) {
+      u->typing = false;
+      ff_applets_close(a, FF_APP_CONFIRM_BANK);
+    }
+  }
+  f32 x = in->mouse_pos.x, y = in->mouse_pos.y;
+  i32 top = ff_item_top_id(a, x, y);
+  if (top == FF_APP_INVENTORY && in->scroll_delta.y != 0) {
+    i32 cols = MAX(1, ff_item_bag_area(a).w / FF_ITEM_CELL);
+    i32 rows = ((i32)u->items.bag.size + cols - 1) / cols, shown = ff_item_bag_visible(a) / cols;
+    u->scroll = (i32)m_clampf((f32)u->scroll - in->scroll_delta.y, 0, (f32)MAX(0, rows - shown));
+  }
+  // a frame holding a release and the next press keeps the button down, so pressed_this_frame misses it
+  if (in->buttons[MOUSE_LEFT].pressed_this_frame || presses > 0) {
+    u->press_src = FF_ITEM_SRC_NONE;
+    u->press_at[0] = x, u->press_at[1] = y;
+    if (ff_item_ui_click_confirm(u, a, p, hud, top, x, y)) return true;
+    i32 index = -1, src = FF_ITEM_SRC_NONE;
+    if (top == FF_APP_SHOP) {
+      for (i32 t = 0; t < 4; ++t)
+        if (ff_applet_inside(ff_item_shop_tab(a, t), x, y)) u->shop_tab = t;
+      index = ff_item_shop_at(u, a, x, y), src = FF_ITEM_SRC_SHOP;
+    } else if (top == FF_APP_INVENTORY) {
+      index = ff_item_bag_at(u, a, x, y), src = FF_ITEM_SRC_BAG;
+      if (index >= 0 && !u->items.bag.slots[index].item) index = -1;
+      if (index < 0) {
+        index = ff_item_equip_at(u, a, x, y), src = FF_ITEM_SRC_EQUIP;
+        if (index >= 0 && !u->items.equip[index].item) index = -1;
+      }
+    } else if (top == FF_APP_BANK) {
+      index = ff_item_bank_at(u, a, x, y), src = FF_ITEM_SRC_BANK;
+      if (index >= 0 && !u->items.bank[0].slots[index].item) index = -1;
+    }
+    if (index < 0) return top >= 0;
+    b32 twice = presses >= 2 || (u->click_src == src && u->click_index == index && u->time - u->click_time < 0.5f);
+    u->click_src = twice ? FF_ITEM_SRC_NONE : src;
+    u->click_index = index;
+    u->click_time = u->time;
+    if (twice && src == FF_ITEM_SRC_EQUIP) {
+      // CWndInventory::OnLButtonDblClk (WndField.cpp:2742) -> SendDoEquip(item, part)
+      if (ff_items_take_off(&u->items, index)) ff_item_ui_stats(u, p);
+      return true;
+    }
+    if (twice && src == FF_ITEM_SRC_BAG) {
+      // a bag double-click is SendDoUseItem(item, -1); the inventory refuses item use while trading
+      if (!ff_item_ui_trading(a)) ff_item_ui_use(u, p, index);
+      return true;
+    }
+    u->press_src = src;
+    u->press_index = index;
+    return true;
+  }
+  if (in->buttons[MOUSE_LEFT].released_this_frame && u->press_src != FF_ITEM_SRC_NONE) {
+    f32 dx = x - u->press_at[0], dy = y - u->press_at[1];
+    if (dx * dx + dy * dy > 16) ff_item_ui_drop(u, a, p, x, y, w, h);
+    u->press_src = FF_ITEM_SRC_NONE;
+    return true;
+  }
+  return u->press_src != FF_ITEM_SRC_NONE || u->typing;
+}
+
+// ---------- draw ----------
+
+static i16 ff_item_window_z(const FfApplets *a, i32 id) {
+  i32 slot = ff_applet_slot(id);
+  for (i32 i = 0; i < a->depth; ++i)
+    if (a->order[i] == slot) return (i16)(FF_APPLET_Z + 2 + i * 4 + 3);
+  return (i16)FF_APPLET_Z;
+}
+
+static void ff_item_box(FfAppletRect r, HzUIColor color, i16 z) {
+  if (r.w <= 0 || r.h <= 0) return;
+  HzUIElementDesc d = ff_applet_el(r, z);
+  d.background_color = color;
+  ui_element_of(&d) {}
+}
+
+static void ff_item_draw_elem(FfAppletRect r, const FfItemElem *e, b32 hover, i16 z) {
+  Allocator ta = FF_APPLET_ALLOC();
+  ff_item_box((FfAppletRect){r.x + 1, r.y + 1, r.w - 2, r.h - 2},
+              hover ? (HzUIColor){92,84,64,200} : (HzUIColor){24,22,30,170}, z);
+  if (!e || !e->item) return;
+  const FfItemProp *p = ff_item_prop(e->item);
+  const char *tail = p ? p->symbol : "?";
+  for (const char *c = tail; *c; ++c)
+    if (*c == '_') tail = c + 1;
+  ff_applet_label((FfAppletRect){r.x + 2, r.y + 2, r.w - 4, 12}, cstr_to_str(tail), 9, (HzUIColor){236,226,190,255},
+                  (i16)(z + 1));
+  if (e->count > 1)
+    ff_applet_label((FfAppletRect){r.x + 14, r.y + 18, r.w - 14, 13}, str_format(&ta, "%", fmt_i32(e->count)), 11,
+                    (HzUIColor){176,176,240,255}, (i16)(z + 1));
+}
+
+static void ff_item_button(const FfApplets *a, i32 window, const char *symbol, const char *caption, i16 z) {
+  FfAppletRect r = ff_item_control(a, window, symbol);
+  const FfAppletControl *c = ff_applet_control(window, symbol);
+  if (!r.w || (c && c->tex[0] >= 0)) return;
+  b32 hover = ff_applet_inside(r, a->mouse[0], a->mouse[1]);
+  ff_item_box(r, hover ? (HzUIColor){120,104,70,230} : (HzUIColor){62,56,46,230}, z);
+  ff_applet_label((FfAppletRect){r.x + 4, r.y, r.w - 6, r.h}, cstr_to_str(caption), 11, (HzUIColor){255,255,255,255},
+                  (i16)(z + 1));
+}
+
+static void ff_item_ui_draw(const FfItemUi *u, const FfApplets *a, f32 w, f32 h) {
+  Allocator ta = FF_APPLET_ALLOC();
+  f32 mx = a->mouse[0], my = a->mouse[1];
+  HzUIColor text = {232,228,216,255};
+  if (ff_applet_find_open(a, FF_APP_INVENTORY, NULL) >= 0) {
+    i16 z = ff_item_window_z(a, FF_APP_INVENTORY);
+    FfAppletRect area = ff_item_bag_area(a);
+    i32 shown = ff_item_bag_visible(a), first = u->scroll * MAX(1, area.w / FF_ITEM_CELL);
+    for (i32 i = 0; i < shown && first + i < (i32)u->items.bag.size; ++i) {
+      FfAppletRect r = ff_item_cell(area, i);
+      ff_item_draw_elem(r, &u->items.bag.slots[first + i], ff_applet_inside(r, mx, my), z);
+    }
+    for (u32 i = 0; i < ARRAY_SIZE(ff_item_equip_cells); ++i) {
+      FfAppletRect r = ff_item_control(a, FF_APP_INVENTORY, ff_item_equip_cells[i].control);
+      i32 part = ff_item_equip_cells[i].part;
+      if (!r.w || (part == FF_PARTS_LWEAPON && !u->items.equip[part].item)) continue;
+      ff_item_draw_elem(r, &u->items.equip[part], ff_applet_inside(r, mx, my), z);
+    }
+  }
+  if (ff_applet_find_open(a, FF_APP_SHOP, NULL) >= 0 && u->shop_npc >= 0) {
+    i16 z = ff_item_window_z(a, FF_APP_SHOP);
+    FfAppletRect area = ff_item_shop_area(a);
+    i32 hover = ff_item_shop_at(u, a, mx, my), cells = MAX(1, area.w / FF_ITEM_CELL) * (area.h / FF_ITEM_CELL);
+    for (i32 i = 0; i < cells; ++i) {
+      i32 at = ff_shop_find(ff_npcs[u->shop_npc].key, u->shop_tab, i);
+      if (at < 0) break;
+      FfItemElem e = {ff_shop_items[at].item, ff_shop_items[at].count, 0};
+      ff_item_draw_elem(ff_item_cell(area, i), &e, hover == at, z);
+    }
+    for (i32 t = 0; t < 4; ++t) {
+      FfAppletRect r = ff_item_shop_tab(a, t);
+      ff_item_box(r, t == u->shop_tab ? (HzUIColor){120,104,70,230} : (HzUIColor){50,46,40,220}, z);
+      ff_applet_label((FfAppletRect){r.x + 6, r.y, r.w - 8, r.h}, str_format(&ta, "%", fmt_i32(t + 1)), 11, text,
+                      (i16)(z + 1));
+    }
+    const FfItemProp *p = hover >= 0 ? ff_item_prop(ff_shop_items[hover].item) : NULL;
+    FfAppletRect cost = ff_item_control(a, FF_APP_SHOP, "WIDC_COST");
+    if (p) ff_applet_label(cost, str_format(&ta, "%", fmt_u32(p->cost)), 12, text, (i16)(z + 1));
+  }
+  if (ff_applet_find_open(a, FF_APP_BANK, NULL) >= 0) {
+    i16 z = ff_item_window_z(a, FF_APP_BANK);
+    FfAppletRect area = ff_item_bank_area(a);
+    i32 shown = MAX(1, area.w / FF_ITEM_CELL) * (area.h / FF_ITEM_CELL);
+    for (i32 i = 0; i < shown && i < (i32)u->items.bank[0].size; ++i) {
+      FfAppletRect r = ff_item_cell(area, i);
+      ff_item_draw_elem(r, &u->items.bank[0].slots[i], ff_applet_inside(r, mx, my), z);
+    }
+    for (i32 b = 0; b < FF_BANK_SLOTS; ++b) {
+      Allocator va = FF_APPLET_ALLOC();
+      String id = str_format(&va, "WIDC_BANKGOLD_%", fmt_i32(b));
+      ff_applet_label(ff_item_control(a, FF_APP_BANK, id.value), str_format(&ta, "%", fmt_i32(u->items.bank_penya[b])), 12,
+                      text, (i16)(z + 1));
+    }
+  }
+  if (ff_applet_find_open(a, FF_APP_CONFIRM_BUY, NULL) >= 0 && u->buy_entry >= 0) {
+    i16 z = ff_item_window_z(a, FF_APP_CONFIRM_BUY);
+    const FfItemProp *p = ff_item_prop(ff_shop_items[u->buy_entry].item);
+    ff_applet_label(ff_item_control(a, FF_APP_CONFIRM_BUY, "WIDC_STATIC"), cstr_to_str(p ? p->symbol : ""), 12, text, z);
+    ff_applet_label(ff_item_control(a, FF_APP_CONFIRM_BUY, "WIDC_CONTROL2"), str_format(&ta, "%", fmt_i32(u->buy_count)),
+                    12, text, z);
+    ff_applet_label(ff_item_control(a, FF_APP_CONFIRM_BUY, "WIDC_STATIC2"),
+                    str_format(&ta, "%", fmt_i64((i64)u->buy_count * (p ? MAX(1, (i64)p->cost) : 0))), 12, text, z);
+    ff_item_button(a, FF_APP_CONFIRM_BUY, "WIDC_PLUS", "+", z);
+    ff_item_button(a, FF_APP_CONFIRM_BUY, "WIDC_MINUS", "-", z);
+    ff_item_button(a, FF_APP_CONFIRM_BUY, "WIDC_MAX", "Max", z);
+    ff_item_button(a, FF_APP_CONFIRM_BUY, "WIDC_OK", "OK", z);
+    ff_item_button(a, FF_APP_CONFIRM_BUY, "WIDC_CANCEL", "Cancel", z);
+  }
+  if (ff_applet_find_open(a, FF_APP_CONFIRM_SELL, NULL) >= 0 && u->sell_slot >= 0) {
+    i16 z = ff_item_window_z(a, FF_APP_CONFIRM_SELL);
+    const FfItemProp *p = ff_item_prop(u->items.bag.slots[u->sell_slot].item);
+    ff_applet_label(ff_item_control(a, FF_APP_CONFIRM_SELL, "WIDC_STATIC"), cstr_to_str(p ? p->symbol : ""), 12, text, z);
+    ff_applet_label(ff_item_control(a, FF_APP_CONFIRM_SELL, "WIDC_EDITSELL"), str_format(&ta, "%", fmt_i32(u->sell_count)),
+                    12, text, z);
+    ff_applet_label(ff_item_control(a, FF_APP_CONFIRM_SELL, "WIDC_STATIC2"),
+                    str_format(&ta, "%", fmt_i32(u->sell_count * MAX(1, p ? (i32)(p->cost / 4) : 0))), 12, text, z);
+    ff_item_button(a, FF_APP_CONFIRM_SELL, "WIDC_OK", "OK", z);
+    ff_item_button(a, FF_APP_CONFIRM_SELL, "WIDC_CANCEL", "Cancel", z);
+  }
+  if (ff_applet_find_open(a, FF_APP_CONFIRM_BANK, NULL) >= 0) {
+    i16 z = ff_item_window_z(a, FF_APP_CONFIRM_BANK);
+    i32 n = (i32)cstr_len(u->entry);
+    FfAppletRect edit = ff_item_control(a, FF_APP_CONFIRM_BANK, "WIDC_EDIT1");
+    ff_item_box(edit, u->typing ? (HzUIColor){40,40,60,230} : (HzUIColor){24,22,30,200}, z);
+    ff_applet_label((FfAppletRect){edit.x + 4, edit.y, edit.w - 6, edit.h},
+                    str_format(&ta, "%%", fmt_cstr(&"****"[4 - MIN(4, n)]), fmt_cstr(u->typing ? "_" : "")), 12, text,
+                    (i16)(z + 1));
+    ff_item_button(a, FF_APP_CONFIRM_BANK, "WIDC_OK", "OK", z);
+    ff_item_button(a, FF_APP_CONFIRM_BANK, "WIDC_CANCEL", "Cancel", z);
+  }
+  for (i32 i = 0; i < 9; ++i) {
+    if (!u->taskbar[i]) continue;
+    FfItemElem e = {u->taskbar[i], ff_items_count(&u->items.bag, u->taskbar[i]), 0};
+    ff_item_draw_elem(ff_item_task_slot(i, w, h), &e, false, (i16)(FF_APPLET_Z - 10));
+  }
+  if (u->press_src == FF_ITEM_SRC_NONE) return;
+  f32 dx = mx - u->press_at[0], dy = my - u->press_at[1];
+  if (dx * dx + dy * dy <= 16) return;
+  FfItemElem e = {0};
+  if (u->press_src == FF_ITEM_SRC_BAG) e = u->items.bag.slots[u->press_index];
+  if (u->press_src == FF_ITEM_SRC_BANK) e = u->items.bank[0].slots[u->press_index];
+  if (u->press_src == FF_ITEM_SRC_EQUIP) e = u->items.equip[u->press_index];
+  if (u->press_src == FF_ITEM_SRC_SHOP) e = (FfItemElem){ff_shop_items[u->press_index].item, 1, 0};
+  ff_item_draw_elem((FfAppletRect){(i32)mx - 16, (i32)my - 16, 32, 32}, &e, true, (i16)(FF_APPLET_Z + 380));
+}
+
+#endif

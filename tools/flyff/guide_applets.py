@@ -25,13 +25,18 @@ APPLETS = [
     ("APP_MESSENGER_EX", "E"),
     ("APP_MAP", "M"),
     ("APP_COMMON_BANK", None),
+    ("APP_SHOPEX", None),
+    ("APP_CONFIRM_BUYEX", None),
+    ("APP_CONFIRM_SELL", None),
+    ("APP_CONFIRM_BANK", None),
     ("APP_COMMUNICATION_CHAT", None),
 ]
 
 VALUES = {"WIDC_GOLD_NUM", "WIDC_LEVEL", "WIDC_EXP", "WIDC_POINT", "WIDC_NAME",
           "WIDC_BANKGOLD_0", "WIDC_BANKGOLD_1", "WIDC_BANKGOLD_2"}
 AREAS = {"WIDC_INVENTORY", "WIDC_CUSTOM1", "WIDC_TABCTRL1", "WIDC_QUEST_LIST_TABCTRL",
-         "WIDC_BANK_0", "WIDC_BANK_1", "WIDC_BANK_3", "WIDC_EDIT", "WIDC_HEAD"}
+         "WIDC_BANK_0", "WIDC_BANK_1", "WIDC_BANK_3", "WIDC_EDIT", "WIDC_HEAD", "WIDC_EDIT1", "WIDC_CONTROL2",
+         "WIDC_EDITSELL"}
 MENU_IDS = [577, 1000, 764, 1003, 591, 859, 172, 228]
 WORLD_MAP_PLATE = "client:Theme/English/Entire Continents.tga"
 
@@ -57,7 +62,7 @@ def _kind(ctrl):
         return 6
     if symbol in ("WIDC_HEAD", "WIDC_EDIT") or type_symbol == "WTYPE_EDITCTRL":
         return 2
-    if symbol in AREAS:
+    if symbol in AREAS or type_symbol == "WTYPE_CUSTOM":
         return 5
     if symbol in VALUES and type_symbol == "WTYPE_STATIC":
         return 1
