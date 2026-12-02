@@ -17,6 +17,7 @@ import math
 import os
 import re
 import shutil
+import subprocess
 import sys
 import time
 import uuid
@@ -172,8 +173,8 @@ class Trace:
 
 
 class Runner:
-    def __init__(self, game, trace, shots, scenario):
-        self.game, self.trace, self.shots, self.scenario = game, trace, shots, scenario
+    def __init__(self, game, trace, shots, scenario, router=None):
+        self.game, self.trace, self.shots, self.scenario, self.router = game, trace, shots, scenario, router
 
     # ---------- target resolution ----------
 
@@ -239,12 +240,40 @@ class Runner:
 
     # ---------- actions ----------
 
+    def route(self, tx, tz, stop):
+        """Corner waypoints around static collision from route.c, or the target alone when there is no router."""
+        if not self.router:
+            return [(tx, tz)]
+        p = self.game.fresh()["player"]["pos"]
+        try:
+            out = subprocess.run([self.router, str(p["x"]), str(p["z"]), str(tx), str(tz), str(stop * 0.8)],
+                                 capture_output=True, text=True, timeout=120).stdout.split()
+        except subprocess.TimeoutExpired:
+            return [(tx, tz)]
+        if not out or out[0] == "no":
+            return [(tx, tz)]
+        points = [(float(out[i]), float(out[i + 1])) for i in range(0, len(out), 2)]
+        return points[:-1] + [(tx, tz)]
+
     def walk_to(self, step, inp):
-        """Free-move ground clicks toward (x, z) until within stop_within_m, as the scenario's method says."""
+        """Free-move ground clicks toward (x, z) until within stop_within_m, as the scenario's method says,
+        along corners that clear the town's walls and fences."""
         tx, tz, stop = inp["x"], inp["z"], inp.get("stop_within_m", 3.0)
-        self.trace.input(step, inp, resolved=[tx, tz])
+        points = self.route(tx, tz, stop)
+        self.trace.input(step, inp, resolved=[tx, tz], harness="route " + " ".join(f"{x:.1f},{z:.1f}" for x, z in points)
+                         if len(points) > 1 else None)
+        deadline = time.monotonic() + 600
+        for i, (x, z) in enumerate(points):
+            last = i == len(points) - 1
+            if not self.approach(step, inp, x, z, stop if last else 1.5, deadline) and last:
+                return False
+        return True
+
+    def approach(self, step, inp, tx, tz, stop, deadline):
         stuck = 0
         for attempt in range(40):
+            if time.monotonic() > deadline:
+                return False
             snap = self.game.fresh()
             p = snap["player"]["pos"]
             dx, dz = tx - p["x"], tz - p["z"]
@@ -420,6 +449,7 @@ def main():
     ap.add_argument("--only", action="append", default=[])
     ap.add_argument("--from", dest="start")
     ap.add_argument("--run-id", default=None)
+    ap.add_argument("--route", help="compiled tools/flyff/parity/route.c for walks around static collision")
     args = ap.parse_args()
 
     doc = json.loads(args.scenarios.read_text())
@@ -467,7 +497,7 @@ def main():
             game.listener = trace.snapshot
             started = time.monotonic()
             try:
-                Runner(game, trace, shots, scenario).play()
+                Runner(game, trace, shots, scenario, args.route).play()
                 print(f"{sid} played in {time.monotonic() - started:.0f} s", flush=True)
             except Exception as error:  # a broken scenario still leaves its trace; the next one runs on
                 trace.event("harness_error", {"error": type(error).__name__})
