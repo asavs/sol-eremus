@@ -17,7 +17,7 @@ ORIGINAL_UNCAPTURED = ["player.exp_pct", "player.attack_range", "player.defense"
                        "guide.model_clip", "sound.played", "drops.count"]
 # Kaigen state its telemetry does not report yet. These are written as null and listed in the header, and
 # the scorer reports a check on them as unscored on the Kaigen side rather than passing it.
-KAIGEN_UNWIRED = ["equipment", "equipment_hitpoint", "skills", "taskbar.slots", "taskbar.action_slot", "target",
+KAIGEN_UNWIRED = ["skills", "taskbar.action_slot", "target",
                   "spawn.live", "kills", "drops", "damage_dealt", "damage_taken"]
 
 MISSING = object()
@@ -87,13 +87,14 @@ def state_from_snapshot(snap, checkpoint=False):
     return {
         "checkpoint": checkpoint,
         "player": player,
-        "inventory": {"bag": {}, "slots": []},
-        "equipment": None,
-        "equipment_hitpoint": None,
-        "bank": {"items": {}, "penya": None},
+        "inventory": snap.get("inventory", {"bag": {}, "slots": []}),
+        "equipment": snap["equipment"]["parts"] if "equipment" in snap else None,
+        "equipment_hitpoint": snap["equipment"]["hitpoint"] if "equipment" in snap else None,
+        "bank": {"items": snap["bank"]["items"], "penya": snap["bank"]["penya"]} if "bank" in snap else
+                {"items": {}, "penya": None},
         "skills": None,
         "skills.usable": None,
-        "taskbar": {"slots": None, "action_slot": None, "action_points": None},
+        "taskbar": {"slots": (snap.get("taskbar") or {}).get("slots"), "action_slot": None, "action_points": None},
         "quests": {},
         "quests.active": [],
         "quests.completed": [],
@@ -109,7 +110,8 @@ def state_from_snapshot(snap, checkpoint=False):
         "npc": {"menu_items": dialog.pop("menu_items"), "nearby": sorted(dialog.pop("present"))},
         "dialog": {"npc": dialog["npc"], "say_ids": dialog["say_ids"], "speak_ids": dialog["speak_ids"],
                    "offered_quests": None, "keys_shown": dialog["keys_shown"]},
-        "shop": {"npc": None, "tabs": {}, "prices": None},
+        "shop": {"npc": snap["shop"]["npc"], "tabs": snap["shop"]["tabs"], "prices": snap.get("shop_prices")}
+                if "shop" in snap else {"npc": None, "tabs": {}, "prices": None},
         "guide": guide,
         "sound": {"played": None},
     }
@@ -142,6 +144,9 @@ def events_between(before, after):
         out.append(("modify_status", spent))
     if after["player"]["penya"] != before["player"]["penya"]:
         out.append(("penya", {"delta": after["player"]["penya"] - before["player"]["penya"]}))
+    seen = max((e[0] for e in before.get("item_events", [])), default=0)
+    out += [(name, {"item": item, "count": count}) for seq, name, item, count in after.get("item_events", [])
+            if seq > seen and name != "penya"]
     return out
 
 
