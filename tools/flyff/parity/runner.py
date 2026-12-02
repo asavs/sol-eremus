@@ -35,6 +35,9 @@ KEYS = {"VK_ESCAPE": "Escape", "VK_RETURN": "Enter", "VK_BACK": "Backspace", "VK
 # The headless build runs near one frame a second, so a press has to outlast a frame to be seen.
 CLICK_HOLD_MS, KEY_HOLD_MS = 1200, 1500
 TIMEOUT_SCALE, MIN_TIMEOUT_MS = 5, 15000
+GPU = {"swiftshader": ["--enable-features=Vulkan", "--use-vulkan=swiftshader", "--use-angle=swiftshader",
+                       "--enable-unsafe-swiftshader"],
+       "metal": ["--headless=new", "--enable-features=Vulkan,WebGPU", "--use-angle=metal"]}
 
 
 def selected(scenarios, phases, only, start):
@@ -559,6 +562,8 @@ def main():
     ap.add_argument("--from", dest="start")
     ap.add_argument("--run-id", default=None)
     ap.add_argument("--route", help="compiled tools/flyff/parity/route.c for walks around static collision")
+    ap.add_argument("--gpu", choices=sorted(GPU), default="metal" if sys.platform == "darwin" else "swiftshader",
+                    help="metal: headless Chromium on the Mac GPU, never a visible window; swiftshader: software")
     args = ap.parse_args()
 
     doc = json.loads(args.scenarios.read_text())
@@ -567,7 +572,7 @@ def main():
     os.umask(0o077)
     args.output.mkdir(parents=True, exist_ok=True)
     header = {"schema": common.SCHEMA, "scenarios_sha256": common.sha256_file(args.scenarios), "run_id": run_id,
-              "build": {"client": f"Kaigen {args.build} (web, Chromium swiftshader)", "server": f"Kaigen {args.build} (in-client simulation)",
+              "build": {"client": f"Kaigen {args.build} (web, Chromium {args.gpu})", "server": f"Kaigen {args.build} (in-client simulation)",
                         "data_manifest_sha256": None},
               "account_authority": None, "character": None,
               "client": {"resolution": None, "windowed": True, "interface_mode": None, "fresh_option_file": None,
@@ -578,10 +583,9 @@ def main():
 
     with sync_playwright() as pw:
         browser = pw.chromium.launch(
-            executable_path=os.environ.get("CHROMIUM_PATH") or shutil.which("chromium"),
-            args=["--enable-unsafe-webgpu", "--ignore-gpu-blocklist", "--enable-features=Vulkan",
-                  "--use-vulkan=swiftshader", "--use-angle=swiftshader", "--enable-unsafe-swiftshader",
-                  "--disable-gpu-watchdog", "--autoplay-policy=document-user-activation-required"])
+            headless=True, executable_path=os.environ.get("CHROMIUM_PATH") or shutil.which("chromium"),
+            args=GPU[args.gpu] + ["--enable-unsafe-webgpu", "--ignore-gpu-blocklist", "--disable-gpu-watchdog",
+                                  "--autoplay-policy=document-user-activation-required"])
         page = browser.new_page(viewport={"width": 1024, "height": 768}, device_scale_factor=1)
         game = Game(page)
         page.goto(args.url, wait_until="domcontentloaded", timeout=120000)

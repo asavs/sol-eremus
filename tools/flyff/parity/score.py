@@ -242,11 +242,13 @@ def main():
     ap.add_argument("kaigen", type=Path)
     ap.add_argument("--out", type=Path)
     ap.add_argument("--build", default="")
+    ap.add_argument("--traced-only", action="store_true", help="score only scenarios with a Kaigen trace (a subset run)")
     args = ap.parse_args()
     doc = json.loads(args.scenarios.read_text())
     lines, totals = [], []
     for title, member in PHASES:
-        rows = [s for s in doc["scenarios"] if member(s) and newest(args.reference, s["id"], "original")]
+        rows = [s for s in doc["scenarios"] if member(s) and newest(args.reference, s["id"], "original")
+                and not (args.traced_only and not newest(args.kaigen, s["id"], "kaigen"))]
         rows.sort(key=lambda s: s["order"])
         counts = Counter()
         lines += [f"## {title}", ""]
