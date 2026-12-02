@@ -13,6 +13,8 @@ translates are the NpcScriptHelper.cpp bodies:
   AddKey(w[, k[, p]])  -> Functions::AddKey(word, key or "", p)           (L3150-3174)
   RemoveKey(k), RemoveAllKey(), Exit(), LaunchQuest()                     (L3193-3409)
   SetScriptTimer, EndSay, SayName, SpeakName do nothing in the DLL        (L2887-2915, L3144)
+  switch (Random(n)) { case i: PlaySound(s); break; ... } only picks a voice clip for the client (L2915,
+  L3271), so it is dropped: the web build plays no NPC voices
 
 A body with control flow, assignments or any other call reads server state (quests, level,
 inventory, events) and is recorded with the calls it needs instead of being run.
@@ -25,6 +27,7 @@ from pathlib import Path
 
 SOURCE = "NukeZero/Flyff-v15 937ca24f966410e13a1a8f8330261b49d5751c51"
 NOOPS = {"SetScriptTimer", "EndSay", "SayName", "SpeakName"}
+VOICE = re.compile(r"switch\s*\(\s*Random\s*\(\s*\d+\s*\)\s*\)\s*\{(?:\s*case\s+\d+\s*:\s*PlaySound\s*\(\s*\d+\s*\)\s*;\s*break\s*;)*\s*\}")
 FLOW = re.compile(r"\b(if|else|for|while|switch|return|case|goto)\b|[^=!<>]=[^=]")
 
 
@@ -89,6 +92,7 @@ def translate(script_cpp, helper_cpp, prefixes):
         if not name.startswith(prefixes) or f"{name}_{key}" not in registered:
             continue
         entry = None
+        body = VOICE.sub("", body)
         if not FLOW.search(body):
             ops = []
             for stmt in (s.strip() for s in body.split(";")):

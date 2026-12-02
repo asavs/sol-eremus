@@ -17,7 +17,7 @@ ORIGINAL_UNCAPTURED = ["player.exp_pct", "player.attack_range", "player.defense"
                        "guide.model_clip", "sound.played", "drops.count"]
 # Kaigen state its telemetry does not report yet. These are written as null and listed in the header, and
 # the scorer reports a check on them as unscored on the Kaigen side rather than passing it.
-KAIGEN_UNWIRED = ["equipment", "equipment_hitpoint", "skills", "taskbar.slots", "taskbar.action_slot", "target",
+KAIGEN_UNWIRED = ["equipment", "equipment_hitpoint", "taskbar.slots", "taskbar.action_slot", "target",
                   "spawn.live", "kills", "drops", "damage_dealt", "damage_taken"]
 
 MISSING = object()
@@ -84,6 +84,9 @@ def state_from_snapshot(snap, checkpoint=False):
     guide["model_clip"] = None
     windows = snap["windows"]
     dialog = dict(snap["dialog"])
+    quests = snap.get("quests") or {"quests": {}, "completed": []}
+    # a completed quest reads as state "completed" with no kill counters, as the original traces write it
+    states = dict(quests["quests"], **{c: {"state": "completed", "kills": None} for c in quests["completed"]})
     return {
         "checkpoint": checkpoint,
         "player": player,
@@ -91,12 +94,12 @@ def state_from_snapshot(snap, checkpoint=False):
         "equipment": None,
         "equipment_hitpoint": None,
         "bank": {"items": {}, "penya": None},
-        "skills": None,
+        "skills": snap.get("skills"),
         "skills.usable": None,
         "taskbar": {"slots": None, "action_slot": None, "action_points": None},
-        "quests": {},
-        "quests.active": [],
-        "quests.completed": [],
+        "quests": states,
+        "quests.active": sorted(quests["quests"]),
+        "quests.completed": sorted(quests["completed"]),
         "target": None,
         "spawn": {"live": None},
         "kills": None,
