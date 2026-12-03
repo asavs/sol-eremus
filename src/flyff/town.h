@@ -367,6 +367,16 @@ static void ff_town_gain(FfCharacter *c, FfProgress *g, FfFeed *f, i64 amount) {
   if (!ff_town_next_xp(c)) g->xp = 0;
 }
 
+// the right hand as a weapon the port resolves: the converter lists each one sharing the Vagrant row's sword factor,
+// speed, reach and skill bonus (play_data.py, MoverAttack.cpp:69-85, 371-380, 424-446); any other hand, an empty one
+// included, is refused rather than swung as a sword
+static b32 ff_town_hand(const FfItems *items) {
+  u32 item = items->equip[FF_PARTS_RWEAPON].item;
+  for (u32 i = 0; item && i < FF_HAND_SPEC_COUNT; ++i)
+    if (ff_hand_specs[i].job == 0 && ff_hand_specs[i].item == item) return true;
+  return false;
+}
+
 // the numbers the combat formulas read: the character's stats with its gear, as ff_item_ui_stats gives the sim
 static FfFighter ff_town_fighter(const FfCharacter *c, const FfProgress *g, const FfItems *items) {
   FfItemsBonus b = ff_items_bonus(items);
@@ -827,6 +837,7 @@ static u32 ff_town_attack(FfTownCtx *x, u32 slot, u32 serial, u32 skill) {
   // a dead mover is in an action state, which refuses OBJMSG_ATKn (ActionMoverMsg.cpp:600-601); reach is the full 3D
   // distance (Obj.cpp:794-815)
   if (c->hp <= 0) return FF_TID_INVALID;
+  if (!ff_town_hand(&x->items)) return FF_TID_HAND;
   v3 at = x->p.body->pos;
   if (!ff_combat_reach(at, m->pos, k ? k->reach : ff_job_specs[0].reach, ff_player_spec.radius, ff_mob_specs[m->spec].radius))
     return FF_TID_RANGE;
@@ -847,6 +858,8 @@ static u32 ff_town_attack(FfTownCtx *x, u32 slot, u32 serial, u32 skill) {
   }
   ff_town_swing_begin(t, at, m->pos, clip, k ? 1 : ff_combat_attack_speed(&f), k != NULL);
   t->target = slot, t->serial = serial, t->skill = learned, t->combo = 0;
+  // the attacker's m_nAtkCnt = 1 on OBJMSG_ATK (ActionMoverMsg.cpp:685): IsAttackMode for ten seconds (Mover.cpp:9227-9233)
+  x->p.avatar->attack_mode = x->now + 10;
   return 0;
 }
 
@@ -881,7 +894,7 @@ static void ff_town_fight(FfTownCtx *x, const FfInput *in) {
   const i32 chain_level[3] = {2, 8, 12};
   const FfMob *m = ff_town_live(x, t->target, t->serial);
   if (t->skill || !(in->keys & FF_KEY_CHAIN) || (t->flags & FF_STRIDE_SWING) || t->combo >= 3 ||
-      x->p.character->level < chain_level[t->combo] || !m)
+      x->p.character->level < chain_level[t->combo] || !m || !ff_town_hand(&x->items))
     return;
   const FfJobSpec *j = &ff_job_specs[0];
   const char *combo[3] = {j->attack2_motion, j->attack3_motion, j->attack4_motion};
@@ -890,6 +903,7 @@ static void ff_town_fight(FfTownCtx *x, const FfInput *in) {
   FfFighter f = ff_town_fighter(x->p.character, x->p.progress, &x->items);
   ff_town_swing_begin(t, x->p.body->pos, m->pos, clip, ff_combat_attack_speed(&f), false);
   ++t->combo;
+  a->attack_mode = x->now + 10;
   FfSwing w = ff_town_swing_of(t);
   ff_swing_hit(&w, ff_town_contact, t);
   ff_swing_advance(&w);
@@ -1245,6 +1259,10 @@ ecs_system(ff_town_resolve, EcsInOut(FfMob), EcsInOut(FfMobEnemies), EcsResInOut
       // the damage is what the mob had left at most before it is anyone's share (AttackArbiter.cpp:687-698), so the
       // enemies' record and its total are the HP the hits took (OnAttacked :212-224, AddEnemy MoverAttack.cpp:1689)
       i32 damage = MIN(ff_town_swing(f, h, &ff_mob_specs[m->spec]), m->hp);
+      // every resolved swing is an outcome the viewers see, a miss or a block to nothing included (ATTACK_INFO flags)
+      const FfAvatar *who = ecs_component_get(it->world, h->avatar, FfAvatar);
+      u32 at = m->strike_seq++ % FF_MOB_STRIKES;
+      m->strike_avatar[at] = who ? who->slot + 1 : 0, m->strike_damage[at] = damage, m->strike_flags[at] = h->fighter.flags;
       if (!damage) continue;
       if (e->serial != m->serial) *e = (FfMobEnemies){.serial = m->serial};
       u32 n = 0;

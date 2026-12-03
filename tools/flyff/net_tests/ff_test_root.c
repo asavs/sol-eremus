@@ -36,4 +36,5 @@ void test_app_register(void) {
   REGISTER_TEST_MULTICORE(test_ff_town_overkill);
   REGISTER_TEST_MULTICORE(test_ff_town_marker_refusal);
   REGISTER_TEST_MULTICORE(test_ff_town_drop_rows);
+  REGISTER_TEST_MULTICORE(test_ff_town_hits);
 }

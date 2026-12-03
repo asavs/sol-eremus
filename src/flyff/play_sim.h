@@ -17,6 +17,7 @@ typedef struct {
   f32 heading, motion_end, attack_ready, impact_at, pause_until, return_start;
   b32 aggressive, moving, pending, swinging, restart;
   u32 impacts_seen; // remote: the server's hit count last animated
+  u32 strikes_seen; // remote: the server's strike sequence last played
 } FfPlayMob;
 
 typedef struct FfPlayCoin {

@@ -13,7 +13,13 @@ typedef struct FfFighter {
   b32 assist;
   u32 seed;     // xRand's g_next (xUtil.h:14-23): the caller keeps one stream advancing across swings
   b32 critical; // AF_CRITICAL: the last basic hit rolled a critical (MoverAttack.cpp:1355-1357)
+  u32 flags;    // the last hit's ATTACK_INFO::dwAtkFlags (ActionMover.h:27-45)
 } FfFighter;
+
+enum {
+  FF_AF_GENERIC = 0x1, FF_AF_MISS = 0x2, FF_AF_MELEESKILL = 0x10, FF_AF_CRITICAL = 0xc0, FF_AF_BLOCKING = 0x1000,
+  FF_AF_FLYING = 0x10000000,
+};
 
 static u32 ff_fighter_roll(FfFighter *s, u32 bound) {
   s->seed = s->seed * 1103515245u + 12345u;
@@ -68,7 +74,8 @@ static i32 ff_combat_basic(FfFighter *s, const FfMobSpec *m, b32 npc) {
   i32 h = npc ? m->hr : dex, e = npc ? dex/2 : m->er;
   f32 chance = npc ? (1.5f*h/(h+e))*2*(.5f*la/(la+.3f*ld))*100
                    : (1.6f*h/(h+e))*1.5f*(1.2f*la/(la+ld))*100;
-  if ((i32)ff_fighter_roll(s,100) >= (i32)m_clampf(chance,20,96)) return 0;
+  s->flags = FF_AF_GENERIC;
+  if ((i32)ff_fighter_roll(s,100) >= (i32)m_clampf(chance,20,96)) return s->flags = FF_AF_MISS, 0;
   i32 stat = (i32)((ff_fighter_stat(s,0)-(s->assist ? 10 : 12))*j->weapon + s->level*(s->assist ? 1.2f : 1.1f));
   i32 lo = npc ? m->atk_min : 2*s->weapon_min+stat, hi = npc ? m->atk_max : 2*s->weapon_max+stat;
   i32 crit = npc ? m->dex/10 : (i32)((dex/10)*j->critical);
@@ -76,7 +83,9 @@ static i32 ff_combat_basic(FfFighter *s, const FfMobSpec *m, b32 npc) {
   if (s->critical) {
     lo = (i32)(lo*(la<=ld ? 1.1f : npc ? 1.4f : 1.2f));
     hi = (i32)(hi*(la<=ld ? 1.4f : npc ? 1.8f : 2.f));
-    ff_fighter_roll(s,100);
+    s->flags |= FF_AF_CRITICAL;
+    // bFlyByAttack: xRandom(100) < 15 against a mob that CanFlyByAttack, never a player (MoverAttack.cpp:1385-1392)
+    if ((i32)ff_fighter_roll(s,100) < 15 && !npc) s->flags |= FF_AF_FLYING;
   }
   i32 bp = npc ? m->npc_atk_bp : m->pc_atk_bp;
   i32 power = ff_combat_scaled(lo + (hi>lo ? (i32)ff_fighter_roll(s,(u32)(hi-lo)) : 0),bp);
@@ -88,12 +97,15 @@ static i32 ff_combat_basic(FfFighter *s, const FfMobSpec *m, b32 npc) {
   i32 d = MAX(0,power-ff_combat_scaled(MAX(0,core),bp));
   if (d > 0) {
     i32 roll = (i32)ff_fighter_roll(s,npc ? 80 : 100);
-    if (roll >= (npc ? 75 : 95)) d /= 10;
+    // GetBlockFactor below 1 marks AF_BLOCKING (PostCalcGeneric, MoverAttack.cpp:1428-1436)
+    if (roll >= (npc ? 75 : 95)) d /= 10, s->flags |= FF_AF_BLOCKING;
     else if (roll>5 && npc) {
       f32 diff = ld/((ld+la)*15.f)+m_minf(10,(dex+m->dex+2)*(dex-m->dex)/800.f);
-      if (roll < (i32)(dex/8.f*j->block+m_maxf(0,diff))) d=0;
-    } else if (roll>5 && (m->er-ld)/2>roll) d /= 5;
+      if (roll < (i32)(dex/8.f*j->block+m_maxf(0,diff))) d=0, s->flags |= FF_AF_BLOCKING;
+    } else if (roll>5 && (m->er-ld)/2>roll) d /= 5, s->flags |= FF_AF_BLOCKING;
   }
+  // no damage takes the critical and flying flags back (:1451-1455)
+  if (!d) s->flags &= ~(u32)(FF_AF_CRITICAL | FF_AF_FLYING);
   return ff_combat_final(npc ? MAX(d,power/10) : d,ld-la);
 }
 
@@ -117,6 +129,7 @@ static i32 ff_combat_skill_damage(FfFighter *s, const FfSkillSpec *skill, i32 le
   i32 lo = ((s->weapon_min+5*(k->min+j->add_skill_min)+ref-20)*(16+k->rank))/13;
   i32 hi = ((s->weapon_max+5*(k->max+j->add_skill_max)+ref-20)*(16+k->rank))/13;
   i32 power = lo+(i32)ff_fighter_roll(s,(u32)MAX(1,hi-lo+1));
+  s->flags = FF_AF_MELEESKILL;
   return ff_combat_final(MAX(0,power-(i32)(m->armor/7.f+1)),m->level-s->level);
 }
 

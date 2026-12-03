@@ -80,16 +80,22 @@ static void ff_town_mobs_client(FlyffRuntime *s) {
         pm->serial = m->serial;
         pm->state = m->state == FF_TOWN_MOB_CORPSE ? FF_MOB_CORPSE : FF_MOB_IDLE;
         pm->pos = pm->home = pm->destination = pm->damage_anchor = pos;
-        pm->hp = m->hp, pm->max_hp = m->max_hp, pm->impacts_seen = m->hits;
+        pm->hp = m->hp, pm->max_hp = m->max_hp, pm->impacts_seen = m->hits, pm->strikes_seen = m->strike_seq;
         pm->motion = NULL, pm->restart = true, pm->moving = pm->pending = pm->swinging = false;
         continue;
       }
       pm->pos = pos;
       pm->hp = m->hp;
-      if (m->hits != pm->impacts_seen && m->state == FF_TOWN_MOB_ALIVE) {
-        ff_play_mob_motion(p, pm, "MTI_DMG1");
-        ff_play_emit(p, pm->spec->id, FF_CUE_HIT, pm->motion, ff_player_spec.id);
+      // each strike the server resolved since the last snapshot, oldest first: a landed one plays the damage motion
+      // unless it was the killing blow; a miss or a block to nothing plays nothing
+      u32 from = m->strike_seq - pm->strikes_seen > FF_MOB_STRIKES ? m->strike_seq - FF_MOB_STRIKES : pm->strikes_seen;
+      for (u32 q = from; q != m->strike_seq; ++q) {
+        u32 at = q % FF_MOB_STRIKES;
+        if (m->strike_damage[at] <= 0) continue;
+        if (m->state == FF_TOWN_MOB_ALIVE) ff_play_mob_motion(p, pm, "MTI_DMG1");
+        ff_play_emit(p, pm->spec->id, FF_CUE_HIT, m->state == FF_TOWN_MOB_ALIVE ? pm->motion : NULL, ff_player_spec.id);
       }
+      pm->strikes_seen = m->strike_seq;
       pm->impacts_seen = m->hits;
       if (m->state == FF_TOWN_MOB_CORPSE && pm->state != FF_MOB_CORPSE) {
         pm->state = FF_MOB_CORPSE;
@@ -112,6 +118,7 @@ static void ff_town_refused(FlyffRuntime *s, u32 tid, i32 op) {
                  : tid == FF_TID_QUEST_NOSPACE ? ff_quest_text.no_space
                  : tid == FF_TID_BANK_PIN      ? "The bank password does not match."
                  : tid == FF_TID_PRIORITY      ? "Another player has priority on this item."
+                 : tid == FF_TID_HAND          ? "This weapon cannot attack yet."
                                                : NULL;
   if (text) ff_hud_message(&s->hud, &s->play, text);
 }

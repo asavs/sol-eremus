@@ -2073,3 +2073,85 @@ void test_ff_town_drop_rows(void) {
   }
   lane_sync();
 }
+
+// review r3 item 4: GetHitPower and PostCalcGeneric's outcome for a Long Sword at level 1 on a Small Aibatt against
+// words of the retail generator computed apart from the port; the hand the server resolves; every swing's outcome
+// replicated as the server decided it, misses included; attack mode from the attacker's own swing
+void test_ff_town_hits(void) {
+  local_shared FtSim *s;
+  local_shared i32 mob, hp;
+  local_shared u32 serial;
+  local_shared v3 at;
+  if (is_main_thread()) {
+    struct { u32 seed; i32 damage; u32 flags, after; } want[] = {
+      {1, 32, FF_AF_GENERIC, 3295386429u},
+      {11, 3, FF_AF_GENERIC | FF_AF_BLOCKING, 279744999u},
+      {12, 0, FF_AF_MISS, 357293397u},
+      {58, 41, FF_AF_GENERIC | FF_AF_CRITICAL, 1882518727u},
+      {2530, 50, FF_AF_GENERIC | FF_AF_CRITICAL | FF_AF_FLYING, 3180757455u},
+    };
+    for (u32 v = 0; v < ARRAY_SIZE(want); ++v) {
+      FfFighter f = {.level = 1, .strength = 15, .stamina = 15, .dexterity = 15, .intelligence = 15, .weapon_min = 12,
+                     .weapon_max = 14, .seed = want[v].seed};
+      i32 d = ff_combat_basic(&f, &ff_mob_specs[0], false);
+      test_check_true(d == want[v].damage && f.flags == want[v].flags && f.seed == want[v].after);
+    }
+    s = ft_create(NULL);
+    ft_client_open(s, 0, 5401u, 0x5401ull);
+  }
+  lane_sync();
+  ft_run(s, 60);
+  if (is_main_thread()) {
+    mob = ft_mob(s, 0, ff_play_start);
+    test_check_true(mob >= 0);
+    serial = ft_mob_get(s->sw, (u32)mob)->serial, at = ft_mob_get(s->sw, (u32)mob)->pos;
+  }
+  lane_sync();
+  ft_walk(s, 0, v3_add(at, (v3){1.0f, 0.0f, 0.0f}));
+  for (u32 hand = 0; hand < 2; ++hand) {
+    if (is_main_thread()) {
+      FfGear *g = ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfGear);
+      g->item[FF_PARTS_RWEAPON] = hand ? ff_item_id("II_WEA_AXE_LUDA") : 0, g->count[FF_PARTS_RWEAPON] = hand ? 1 : 0;
+    }
+    lane_sync();
+    ft_ask(s, 0, FF_REQ_ATTACK, (u32)mob, serial, 0, 0);
+    if (is_main_thread()) {
+      test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_HAND);
+      test_check_true(!(FT_SERVER(s, 0, FfStride)->flags & FF_STRIDE_SWING) && ft_mob_get(s->sw, (u32)mob)->strike_seq == 0);
+    }
+    lane_sync();
+  }
+  if (is_main_thread()) {
+    FfGear *g = ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfGear);
+    g->item[FF_PARTS_RWEAPON] = ff_item_id("II_WEA_SWO_LONG"), g->count[FF_PARTS_RWEAPON] = 1;
+    FfCharacter *c = ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfCharacter);
+    hp = c->hp = c->max_hp / 2;
+  }
+  lane_sync();
+  ft_kill(s, 0, mob, serial);
+  ft_run(s, 30);
+  if (is_main_thread()) {
+    const FfMob *m = ft_mob_get(s->sw, (u32)mob), *seen = ft_mob_get(s->c[0].w, (u32)mob);
+    test_check_true(m->state == FF_TOWN_MOB_CORPSE && seen && seen->strike_seq == m->strike_seq && m->strike_seq > 0);
+    i32 total = 0;
+    u32 landed = 0;
+    for (u32 q = m->strike_seq > FF_MOB_STRIKES ? m->strike_seq - FF_MOB_STRIKES : 0; q < m->strike_seq; ++q) {
+      u32 i = q % FF_MOB_STRIKES;
+      test_check_true(seen->strike_damage[i] == m->strike_damage[i] && seen->strike_flags[i] == m->strike_flags[i]);
+      test_check_true(m->strike_avatar[i] == FT_SERVER(s, 0, FfAvatar)->slot + 1);
+      test_check_true((m->strike_flags[i] & FF_AF_MISS) ? m->strike_damage[i] == 0 : (m->strike_flags[i] & FF_AF_GENERIC) != 0);
+      total += m->strike_damage[i], landed += m->strike_damage[i] > 0;
+    }
+    // every hit the mob took is a strike: with all of them still in the ring they sum to its HP
+    if (m->strike_seq <= FF_MOB_STRIKES) test_check_true(total == m->max_hp && landed == m->hits);
+    // the fight began under ten seconds ago: no standing recovery since (Mover.cpp:8384-8405)
+    test_check_true(FT_SERVER(s, 0, FfCharacter)->hp == hp);
+  }
+  lane_sync();
+  ft_run(s, 60 * 14);
+  if (is_main_thread()) {
+    test_check_true(FT_SERVER(s, 0, FfCharacter)->hp > hp);
+    ft_destroy(s);
+  }
+  lane_sync();
+}

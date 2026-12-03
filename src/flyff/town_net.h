@@ -75,6 +75,7 @@ enum {
   FF_TID_BANK_PIN,          // AddconfirmBankPass(0): the bank password does not match
   FF_TID_BANK_CLOSED,       // a bank request with no bank open at that banker
   FF_TID_PRIORITY,          // TID_GAME_PRIORITYITEMPER: IsLoot refused the item to this character
+  FF_TID_HAND,              // the hand holds no weapon this port resolves (ff_hand_specs)
 };
 
 // a connection before it plays: it names its key, the server binds it to a character or says why not
@@ -281,6 +282,7 @@ typedef struct FfAvatar {
 
 // a spawn region's mob: the server owns its life; every viewer animates what changes
 enum { FF_TOWN_MOB_EMPTY, FF_TOWN_MOB_ALIVE, FF_TOWN_MOB_CORPSE };
+#define FF_MOB_STRIKES 8
 ECS_COMPONENT_TYPEDEF(FfMob);
 HZ_REFLECT()
 NET_COMPONENT()
@@ -290,6 +292,11 @@ typedef struct FfMob {
   i32 hp, max_hp;
   u32 hits;  // landed hits so far: a viewer plays the damage motion when it moves
   f32 died;  // server seconds of its death, for the corpse
+  // the newest swings resolved on it, misses included, by sequence: strike[seq % FF_MOB_STRIKES]
+  u32 strike_seq;
+  u32 strike_avatar[FF_MOB_STRIKES]; // the swinging avatar's roster slot + 1
+  i32 strike_damage[FF_MOB_STRIKES]; // the HP it took, after the cap to what was left
+  u32 strike_flags[FF_MOB_STRIKES];  // FF_AF_*
 } FfMob;
 
 NET_GHOST(.mode = NET_GHOST_OWNER_PREDICTED, .input = FfInput, .position = body.pos)

@@ -41,6 +41,7 @@ SCHEMA = {
     },
     "SkillRank": {"unsigned": "skill", "int": "rank min max fp mp"},
     "MobDrop": {"unsigned": "item probability", "int": "spec count counted"},
+    "Hand": {"unsigned": "item", "int": "job"},
     "Level": {"long long": "xp cap", "int": "points"},
     "Player": {"unsigned": "id", "float": "speed radius"},
 }
@@ -644,6 +645,14 @@ def prepare_play(pack, selection):
                 "attack4_motion": combo[3],
             }
         )
+        # every weapon of this kind the job wields with the same factor, speed, range and skill bonus resolves as this
+        # row (GetWeaponATK, GetAttackSpeed, GetMeleeSkillPower: MoverAttack.cpp:371-380, 156-189, 1514-1518)
+        same = ("dwItemJob", "dwItemKind3", "dwAttackRange", "eItemType", "dwHanded", "dwAttackSpeed", "dwAddSkillMin",
+                "dwAddSkillMax", "dwWeaponType")
+        for record in item_sheet["records"]:
+            other = dict(zip(item_sheet["columns"], record["values"], strict=True))
+            if all(other[k] == weapon[k] for k in same):
+                rows["Hand"].append({"job": len(rows["Job"]) - 1, "item": _uint(record["key"]["id"])})
         s, srefs, sid = _row(skill_sheet, "skill", skill)
         _need(
             s["dwItemJob"] == job
