@@ -197,9 +197,20 @@ class PlayerMotionTests(unittest.TestCase):
         self.assertEqual((self.v["dest_kept_refused_back"], self.v["dest_kept_refused_forward"]), (1, 1))
         self.assertEqual((self.v["dest_after_back"], self.v["back_move"]), (0, 2))
 
-    def test_click_on_own_position_does_not_stay_active(self):
-        self.assertEqual((self.v["dest_on_spot"], self.v["dest_on_spot_moving"]), (0, 0))
-        self.assertEqual((self.v["dest_on_spot_x"], self.v["dest_on_spot_z"]), (3, 4))
+    def test_click_on_own_position_runs_one_step_then_arrives(self):
+        # no same-spot shortcut (MoverMove.cpp:360-389): the zero offset turns to GetDegree's 90 and runs, and the
+        # next step has crossed x with the destination behind
+        self.assertEqual((self.v["dest_on_spot"], self.v["dest_on_spot_moving"]), (1, 1))
+        self.assertEqual(self.v["dest_on_spot_angle"], 90)
+        self.assertEqual(self.v["dest_on_spot_arrived"], 0)
+        self.assertAlmostEqual(self.v["dest_on_spot_x"], 3.1, places=5)
+        self.assertEqual(self.v["dest_on_spot_z"], 4)
+
+    def test_turnmove_uses_getdegree_whole_degrees(self):
+        # acos of the normalized dot, mirrored to -x, truncated (Obj.h:287-303, MoverMove.cpp:445-446)
+        self.assertEqual(self.v["degree_diagonal"], 45)
+        west = math.degrees(math.acos(f32(0.01 / math.hypot(10, 0.01))))
+        self.assertEqual(self.v["degree_west"], int(f32(360 - west)))
 
     def test_landing_on_a_sliding_face_takes_the_slide_point(self):
         # ActionMoverCollision.cpp:331-347: a slide point replaces the position and m_bGround becomes 2, which keeps
@@ -241,6 +252,8 @@ class PlayerMotionTests(unittest.TestCase):
         self.assertEqual(self.v["wheel_one"], 6.5)
         self.assertEqual(self.v["wheel_max"], 7)
         self.assertEqual(self.v["wheel_min"], -1.5)
+        # the host applies each wheel message in order, so +1 then -1 at 7 ends at 6.5, not the summed 7
+        self.assertEqual(self.v["wheel_in_out_at_max"], 6.5)
         self.assertEqual(self.v["pageup_from_min"], 0)
         self.assertAlmostEqual(self.v["pagedown_5"], 3.0, places=5)
         self.assertEqual(self.v["pagedown_max"], 7)

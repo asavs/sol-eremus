@@ -272,10 +272,18 @@ int main(void) {
   m = ff_motion_start((v3){3, 0, 4}, 0);
   ff_motion_set_dest(&m, m.pos);
   ff_motion_step(&m, (FfMotionInput){0}, SPEED, &w);
-  printf("dest_on_spot %d\ndest_on_spot_moving %d\n", m.has_dest, m.move);
-  ff_motion_set_dest(&m, m.pos);
+  printf("dest_on_spot %d\ndest_on_spot_moving %d\ndest_on_spot_angle %.6f\n", m.has_dest, m.move, m.angle);
   for (i32 i = 0; i < 5; ++i) ff_motion_step(&m, (FfMotionInput){0}, SPEED, &w);
-  printf("dest_on_spot_x %.6f\ndest_on_spot_z %.6f\n", m.pos.x, m.pos.z);
+  printf("dest_on_spot_arrived %d\ndest_on_spot_x %.6f\ndest_on_spot_z %.6f\n", m.has_dest, m.pos.x, m.pos.z);
+  // GetDegree's whole degrees: a destination 1 m to +x and 1 m to +z, and one just short of due -x
+  m = ff_motion_start((v3){0}, 0);
+  ff_motion_set_dest(&m, (v3){1, 0, 1});
+  ff_motion_step(&m, (FfMotionInput){0}, SPEED, &w);
+  f32 diagonal = m.angle;
+  m = ff_motion_start((v3){0}, 0);
+  ff_motion_set_dest(&m, (v3){-10, 0, 0.01f});
+  ff_motion_step(&m, (FfMotionInput){0}, SPEED, &w);
+  printf("degree_diagonal %.6f\ndegree_west %.6f\n", diagonal, m.angle);
 
   m = ff_motion_start((v3){0, 0.1f, 0}, 0);
   m.ground = 0;
@@ -368,6 +376,12 @@ int main(void) {
   printf("wheel_max %.6f\n", c.zoom);
   ff_camera_wheel(&c, -40);
   printf("wheel_min %.6f\n", c.zoom);
+  // one notch in then one out at the far limit, as two messages: the first clamps, so the pair ends 0.5 closer
+  FfCamera far = ff_camera_start();
+  far.zoom = 7;
+  ff_camera_wheel(&far, 1);
+  ff_camera_wheel(&far, -1);
+  printf("wheel_in_out_at_max %.6f\n", far.zoom);
   ff_camera_keys(&c, (FfCameraKeys){.page_up = true});
   printf("pageup_from_min %.6f\n", c.zoom);
   for (i32 i = 0; i < 5; ++i) ff_camera_keys(&c, (FfCameraKeys){.page_down = true});

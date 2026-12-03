@@ -78,11 +78,12 @@ static FfMotion ff_motion_start(v3 pos, f32 heading) {
   return (FfMotion){.pos = pos, .angle = ff_motion_angle(heading * (180.0f / M_PI)), .ground = 1};
 }
 
-// CMover::SetDestPos records which side of the destination the mover starts on (MoverMsg.cpp:98-101)
+// CMover::SetDestPos records which side of the destination the mover starts on (MoverMsg.cpp:98-101), compared in
+// the native z, which is ours negated, so equality falls on the same side as the source
 static void ff_motion_set_dest(FfMotion *m, v3 dest) {
   m->dest = dest;
   m->dest_x = m->pos.x - dest.x > 0;
-  m->dest_z = m->pos.z - dest.z > 0;
+  m->dest_z = dest.z - m->pos.z > 0;
   m->has_dest = true;
 }
 
@@ -91,15 +92,18 @@ static void ff_motion_set_dest(FfMotion *m, v3 dest) {
 static void ff_motion_follow(FfMotion *m) {
   f32 dx = m->pos.x - m->dest.x, dz = m->pos.z - m->dest.z;
   f32 heading = ff_motion_heading(m);
-  // a click on the spot it stands on has no direction to run, so it arrives at once
-  if ((dx == 0 && dz == 0) ||
-      (((dx > 0) != m->dest_x || (dz > 0) != m->dest_z) && dx * m_sinf(heading) + dz * m_cosf(heading) > 0)) {
+  if (((dx > 0) != m->dest_x || (m->dest.z - m->pos.z > 0) != m->dest_z) &&
+      dx * m_sinf(heading) + dz * m_cosf(heading) > 0) {
     m->has_dest = false;
     m->move = FF_MOVE_STAND;
     return;
   }
-  f32 degrees = m_atan2f(-dx, -dz) * (180.0f / M_PI);
-  m->angle = ff_motion_angle((f32)(i32)(degrees < 0 ? degrees + 360 : degrees));
+  // GetDegree (Obj.h:287-303): the normalized offset's dot with the zero heading, acos in degrees, mirrored when the
+  // offset points to -x; a zero offset normalizes to zero and gives 90, so a click on the spot runs a step first
+  f32 len = m_sqrtf(dx * dx + dz * dz);
+  f32 degrees = m_acosf(len > 0 ? -dz / len : 0) * (180.0f / M_PI);
+  if (len > 0 && -dx / len < 0) degrees = 360.0f - degrees;
+  m->angle = ff_motion_angle((f32)(i32)degrees);
   m->turn = 0;
   if (m->jump == FF_JUMP_NONE) m->move = FF_MOVE_FORWARD;
 }
