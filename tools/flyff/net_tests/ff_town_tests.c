@@ -1645,7 +1645,8 @@ void test_ff_town_kill_rewards(void) {
       const FfGround *g = ecs_iter_get_component(&it, FfGround, 0);
       for (i32 i = 0; i < it.count; i++) {
         if (g[i].serial && !g[i].item && g[i].owner == ft_avatar(s, 0) && m_absf(g[i].pos.x - at.x) <= 1.0f) penya = &g[i];
-        if (g[i].serial && g[i].item == item) quest = &g[i];
+        // the Twinklestone is also an ordinary Small Aibatt drop, so the held one is the quest item
+        if (g[i].serial && g[i].item == item && g[i].holder) quest = &g[i];
       }
     }
     test_check_true(penya != NULL && quest != NULL);
