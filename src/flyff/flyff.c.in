@@ -81,6 +81,7 @@ typedef struct {
   b32 navigating, walk_mode;
   FfMotion motion;
   FfCamera cam;
+  v3 eye;
   f32 motion_clock;
   u32 player_seq;
   f32 report_clock, parity_clock;
@@ -178,7 +179,9 @@ HZ_APP_API void app_init(AppMemory *memory) {
   s->camera.far_plane = 1400;
   ff_media_init(&s->media, &s->allocator, s->assets);
 #if FF_PLAYABLE
-  s->cam = ff_camera_start();
+  s->camera.fov = FF_CAMERA_FOV;
+  s->camera.near_plane = FF_CAMERA_NEAR;
+  s->camera.far_plane = FF_CAMERA_FAR;
   ff_play_start_session(s, false);
 #endif
   log_info("FlyFF local: prepared scene loaded; requesting selected world assets");
@@ -398,15 +401,15 @@ static void scene_step(FlyffRuntime *s, AppMemory *memory) {
   s->pitch = ff_camera_pitch(&s->cam) * (M_PI / 180.0f);
   s->distance = ff_camera_distance(&s->cam);
   v3 at = ff_camera_target(s->focus);
-  s->camera.pos = ff_camera_eye(&s->cam, s->focus);
+  s->camera.pos = s->eye;
 #else
   v3 at = v3_add(s->focus, (v3){0,1.5f,0});
   v3 back = {-m_sinf(s->yaw)*m_cosf(s->pitch), m_sinf(s->pitch), -m_cosf(s->yaw)*m_cosf(s->pitch)};
   s->camera.pos = v3_add(at, v3_scale(back,s->distance));
-#endif
   f32 ground_y;
   if (flyff_world_height(s->camera.pos.x,s->camera.pos.z,&ground_y))
     s->camera.pos.y = m_maxf(ground_y + 0.4f,s->camera.pos.y);
+#endif
   camera_look_at(&s->camera, at);
   camera_update(&s->camera, memory->canvas_width, memory->canvas_height);
 #if FF_PLAYABLE

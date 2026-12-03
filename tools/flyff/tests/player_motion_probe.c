@@ -8,6 +8,8 @@ typedef struct {
   v3 knee, probe;
   b32 slope;
   v3 slope_at;
+  b32 obstacle;
+  f32 obstacle_z;
 } Flat;
 
 // a wall across +z at wall_z that the knee-height probe may not cross; records what the mover asked
@@ -34,9 +36,17 @@ static u32 attribute(void *context, f32 x, f32 z) {
   return x >= ((Flat *)context)->wall_x ? FF_ATTR_NOWALK : FF_ATTR_NONE;
 }
 
+// a static object filling the plane z = obstacle_z
+static b32 line(void *context, v3 from, v3 to, f32 *t) {
+  Flat *flat = context;
+  if (!flat->obstacle || to.z == from.z) return false;
+  *t = (flat->obstacle_z - from.z) / (to.z - from.z);
+  return *t >= 0 && *t < 1;
+}
+
 static FfMotionWorld world(Flat *flat) {
   return (FfMotionWorld){.context = flat, .slide = slide, .height = height, .attribute = attribute,
-                         .land_slide = land_slide};
+                         .land_slide = land_slide, .line = line};
 }
 
 #define SPEED 0.1f
@@ -268,12 +278,68 @@ int main(void) {
   ff_camera_drag(&c, 0, -5000);
   printf("drag_roty_min %.6f\n", c.roty);
   c = ff_camera_start();
-  ff_camera_frame(&c, 0);
+  ff_camera_frame(&c, 0, 4);
   printf("cam_first_eye_z %.6f\n", ff_camera_eye(&c, (v3){0}).z);
-  for (i32 i = 0; i < 200; ++i) ff_camera_frame(&c, 0);
+  for (i32 i = 0; i < 200; ++i) ff_camera_frame(&c, 0, 4);
   v3 eye = ff_camera_eye(&c, (v3){0});
   printf("cam_eye_y %.6f\ncam_eye_z %.6f\ncam_target_y %.6f\n", eye.y, eye.z, ff_camera_target((v3){0}).y);
-  ff_camera_frame(&c, 90);
+  ff_camera_frame(&c, 90, 4);
   printf("cam_ease_x %.6f\n", ff_camera_eye(&c, (v3){0}).x);
+
+  c = ff_camera_start();
+  ff_camera_lock(&c, 90);
+  ff_camera_frame(&c, 90, 15);
+  printf("login_locked %d\nlogin_offset_x %.6f\nlogin_offset_y %.6f\n", c.locked, c.offset.x, c.offset.y);
+  for (i32 i = 0; i < 300; ++i) ff_camera_frame(&c, 90, 4);
+  v3 settled = c.offset;
+  for (i32 i = 0; i < 300; ++i) ff_camera_frame(&c, 180, 4);
+  printf("locked_settled_x %.6f\nlocked_click_turn_moved %.6f\n", settled.x, v3_length(v3_sub(c.offset, settled)));
+  ff_camera_drag(&c, 100, 0);
+  f32 orbit = c.rotx;
+  ff_camera_recentre(&c, 180, true, true);
+  f32 held_right = c.rotx;
+  ff_camera_recentre(&c, 180, false, false);
+  f32 no_keys = c.rotx;
+  ff_camera_recentre(&c, 180, false, true);
+  for (i32 i = 0; i < 300; ++i) ff_camera_frame(&c, 180, 4);
+  printf("orbit_rotx %.6f\nrecentre_held_right %.6f\nrecentre_no_keys %.6f\nrecentre_rotx %.6f\n"
+         "recentred_x %.6f\nrecentred_z %.6f\n", orbit, held_right, no_keys, c.rotx, c.offset.x, c.offset.z);
+
+  c = ff_camera_start();
+  ff_camera_lock(&c, 0);
+  for (i32 i = 0; i < 300; ++i) ff_camera_frame(&c, 0, 4);
+  flat.ground = 0;
+  v3 clear = ff_camera_view(&c, (v3){0}, &w);
+  flat.obstacle = true;
+  flat.obstacle_z = -5;
+  v3 blocked = ff_camera_view(&c, (v3){0}, &w);
+  printf("clear_eye_z %.6f\nblocked_eye_z %.6f\nblocked_length %.6f\n", clear.z, blocked.z, c.length);
+  flat.obstacle = false;
+  f32 full = v3_length(v3_sub(ff_camera_eye(&c, (v3){0}), ff_camera_target((v3){0})));
+  i32 recover_steps = 0;
+  f32 first_back = 0;
+  v3 back;
+  do {
+    back = ff_camera_view(&c, (v3){0}, &w);
+    if (!recover_steps) first_back = v3_length(v3_sub(back, ff_camera_target((v3){0})));
+    ++recover_steps;
+  } while (c.recovering && recover_steps < 200);
+  printf("clear_length %.6f\nrecover_first %.6f\nrecover_steps %d\nrecovered_eye_z %.6f\n", full, first_back,
+         recover_steps, back.z);
+  flat.ground = 5;
+  v3 buried = ff_camera_view(&c, (v3){0, 5, 0}, &w);
+  flat.ground = 8;
+  v3 hill = ff_camera_view(&c, (v3){0, 5, 0}, &w);
+  printf("terrain_clear_eye_y %.6f\nterrain_hit_eye_y %.6f\nterrain_hit_crashed %d\n", buried.y, hill.y, c.crashed);
+  flat.ground = 0;
+
+  v3 from = {0, 10, 10}, at = {0, 1, 0};
+  v3 fwd = v3_normalize(v3_sub(at, from));
+  v3 centre = ff_camera_pick_ray(from, at, 1600, 900, 800, 450);
+  v3 top = ff_camera_pick_ray(from, at, 1600, 900, 800, 0);
+  v3 edge = ff_camera_pick_ray(from, at, 1600, 900, 1600, 450);
+  printf("pick_centre_dot %.6f\npick_top_degrees %.6f\npick_top_up %d\npick_edge_degrees %.6f\npick_edge_x %.6f\n",
+         v3_dot(centre, fwd), m_acosf(v3_dot(top, fwd)) * (180.0f / M_PI), top.y > centre.y,
+         m_acosf(v3_dot(edge, fwd)) * (180.0f / M_PI), edge.x);
   return 0;
 }

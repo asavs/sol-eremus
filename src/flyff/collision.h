@@ -103,6 +103,41 @@ static i32 ff_collision_process(v3 *out, v3 pos, v3 dir, i32 count) {
   return 0;
 }
 
+// CWorld::IntersectObjLine2's __CAM_FAST_RECOVER branch: per object the first front face FindTouchTriLine meets
+// with 0 <= t < 1, and the nearest of those over every object (WorldIntersect.cpp:832-885, Object3D.cpp
+// FindTouchTriLine). Retail tests the render mesh and skips translucent models; the prepared data carries only the
+// collision mesh and no translucency flag.
+static b32 ff_collision_line(v3 from, v3 to, f32 *t) {
+  if (!ff_coll_ready) ff_collision_init();
+  v3 lo = {m_minf(from.x, to.x), m_minf(from.y, to.y), m_minf(from.z, to.z)};
+  v3 hi = {m_maxf(from.x, to.x), m_maxf(from.y, to.y), m_maxf(from.z, to.z)};
+  b32 hit = false;
+  for (u32 i = 0; i < FF_COLL_INSTANCES; ++i) {
+    v3 bl = ff_coll_box_lo[i], bh = ff_coll_box_hi[i];
+    if (hi.x < bl.x || lo.x > bh.x || hi.y < bl.y || lo.y > bh.y || hi.z < bl.z || lo.z > bh.z) continue;
+    const FfCollInstance *inst = ff_coll_instances + i;
+    const Transform *tr = &inst->transform;
+    const FfCollModel *m = ff_coll_models + inst->model;
+    quat inv = quat_conjugate(tr->rotation);
+    v3 lp = quat_rotate(inv, v3_sub(from, tr->position)), ld = quat_rotate(inv, v3_sub(to, from));
+    lp = (v3){lp.x / tr->scale.x, lp.y / tr->scale.y, lp.z / tr->scale.z};
+    ld = (v3){ld.x / tr->scale.x, ld.y / tr->scale.y, ld.z / tr->scale.z};
+    const f32 *vb = ff_coll_verts + 3 * m->vert_first;
+    const u16 *ib = ff_coll_tris + 3 * m->tri_first;
+    for (u32 j = 0; j < m->tri_count; ++j, ib += 3) {
+      v3 a = {vb[3*ib[0]], vb[3*ib[0]+1], vb[3*ib[0]+2]};
+      v3 b = {vb[3*ib[1]], vb[3*ib[1]+1], vb[3*ib[1]+2]};
+      v3 c = {vb[3*ib[2]], vb[3*ib[2]+1], vb[3*ib[2]+2]};
+      f32 u;
+      if (!ff_coll_ray_tri(a, b, c, lp, ld, &u) || u < 0 || u >= 1) continue;
+      if (!hit || u < *t) *t = u;
+      hit = true;
+      break;
+    }
+  }
+  return hit;
+}
+
 // the horizontal probe from knee height after colliding with static objects; the caller stretches the
 // frame's step by the retail COLL_TEST_DIR 6.5 and divides it back (ActionMoverCollision.cpp:146, 165, 218)
 static v3 ff_collision_slide(v3 knee, v3 probe) {

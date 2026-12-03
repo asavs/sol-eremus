@@ -238,6 +238,51 @@ class PlayerMotionTests(unittest.TestCase):
         self.assertAlmostEqual(self.v["drag_pitch_max"], 80)
         self.assertEqual(self.v["drag_roty_min"], -80)
 
+    def test_ground_login_locks_and_a_click_turn_does_not_swing_it(self):
+        # Lock sets m_fRotx = -angle and Process uses angle 0 while locked; the login update eases by the default
+        # divisor 15 (WndManager.cpp:3679-3692; Camera.cpp:91-103, 243-250; Camera.h:78)
+        pitch, d = math.radians(12), 16
+        self.assertEqual(self.v["login_locked"], 1)
+        self.assertAlmostEqual(self.v["login_offset_x"], -d * math.cos(pitch) / 15, places=4)
+        self.assertAlmostEqual(self.v["login_offset_y"], d * math.sin(pitch) / 15, places=4)
+        self.assertAlmostEqual(self.v["locked_settled_x"], -d * math.cos(pitch), places=4)
+        self.assertEqual(self.v["locked_click_turn_moved"], 0)
+
+    def test_wasd_recentres_after_an_orbit_unless_the_right_button_is_held(self):
+        # WndWorld.cpp:8003-8009 with CameraLock on by default (HwOption.cpp:246)
+        pitch, d = math.radians(12), 16
+        self.assertAlmostEqual(self.v["orbit_rotx"], 290, places=4)
+        self.assertEqual((self.v["recentre_held_right"], self.v["recentre_no_keys"]), (290, 290))
+        self.assertEqual(self.v["recentre_rotx"], -180)
+        self.assertAlmostEqual(self.v["recentred_x"], 0, places=4)
+        self.assertAlmostEqual(self.v["recentred_z"], d * math.cos(pitch), places=4)
+
+    def test_camera_obstruction_and_recovery(self):
+        # CheckBound and the __CAM_FAST_RECOVER pull-out (World3D.cpp:1658-1776, Camera.cpp:393-425)
+        pitch, d = math.radians(12), 16
+        eye = (0, 0.9 + d * math.sin(pitch), -d * math.cos(pitch))
+        full = math.hypot(eye[1] - 1.3, eye[2])
+        self.assertAlmostEqual(self.v["clear_eye_z"], eye[2], places=4)
+        self.assertAlmostEqual(self.v["clear_length"], full, places=4)
+        self.assertAlmostEqual(self.v["blocked_eye_z"], -5, places=5)
+        self.assertAlmostEqual(self.v["blocked_length"], 5 * full / -eye[2], places=4)
+        self.assertAlmostEqual(self.v["recover_first"], self.v["blocked_length"] + 0.37, places=4)
+        self.assertEqual(self.v["recover_steps"], math.floor((full - self.v["blocked_length"]) / 0.37) + 1)
+        # terrain counts below its height + 0.6, marched in 0.1 m steps from 1 m out: a mover standing 3 m under a
+        # hill's surface has the eye on the first step, 1.1 m from the look-at point
+        self.assertAlmostEqual(self.v["terrain_clear_eye_y"], 5 + eye[1], places=4)
+        self.assertEqual(self.v["terrain_hit_crashed"], 1)
+        self.assertAlmostEqual(self.v["terrain_hit_eye_y"], 6.3 + 1.1 * (eye[1] - 1.3) / full, places=4)
+
+    def test_pick_ray_uses_the_45_degree_projection(self):
+        # GetPickRay over D3DXMatrixPerspectiveFovLH(pi/4) (vutil.cpp:591-608, World3D.cpp:50-64, 106)
+        self.assertAlmostEqual(self.v["pick_centre_dot"], 1, places=5)
+        self.assertAlmostEqual(self.v["pick_top_degrees"], 22.5, places=3)
+        self.assertEqual(self.v["pick_top_up"], 1)
+        self.assertAlmostEqual(self.v["pick_edge_degrees"],
+                               math.degrees(math.atan(math.tan(math.radians(22.5)) * 16 / 9)), places=3)
+        self.assertGreater(self.v["pick_edge_x"], 0)
+
 
 @unittest.skipUnless(shutil.which("cc") and (ROOT / "hz/src/lib/hzmath.h").is_file(),
                      "requires a host C compiler and the Kaigen SDK math headers")

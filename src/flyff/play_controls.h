@@ -17,6 +17,35 @@ static void ff_game_cue(void *context, u32 actor, i32 cue, CString motion, u32 a
   }
 }
 
+static v3 ff_motion_slide(void *context, v3 knee, v3 probe) {
+  UNUSED(context);
+  return ff_collision_slide(knee, probe);
+}
+
+static b32 ff_motion_height(void *context, f32 x, f32 z, f32 *y) {
+  UNUSED(context);
+  return flyff_world_height(x, z, y);
+}
+
+static u32 ff_motion_attribute(void *context, f32 x, f32 z) {
+  UNUSED(context);
+  return flyff_world_attribute(x, z);
+}
+
+static b32 ff_motion_land_slide(void *context, f32 x, f32 z, v3 *out) {
+  UNUSED(context);
+  return flyff_world_land_slide(x, z, out);
+}
+
+static b32 ff_motion_line(void *context, v3 from, v3 to, f32 *t) {
+  UNUSED(context);
+  return ff_collision_line(from, to, t);
+}
+
+static const FfMotionWorld ff_motion_world = {.slide = ff_motion_slide, .height = ff_motion_height,
+                                              .attribute = ff_motion_attribute,
+                                              .land_slide = ff_motion_land_slide, .line = ff_motion_line};
+
 static void ff_play_start_session(FlyffRuntime *s, b32 assist) {
   s->play = (FfPlay){0};
   s->hud = (FfPlayHud){0};
@@ -31,6 +60,10 @@ static void ff_play_start_session(FlyffRuntime *s, b32 assist) {
   flyff_world_height(s->focus.x, s->focus.z, &s->focus.y);
   s->play.position = s->focus;
   s->motion = ff_motion_start(s->focus, s->heading);
+  s->cam = ff_camera_start();
+  ff_camera_lock(&s->cam, s->motion.angle);
+  ff_camera_frame(&s->cam, s->motion.angle, 15);
+  s->eye = ff_camera_view(&s->cam, s->focus, &ff_motion_world);
   ff_applets_attach(&s->applets, &s->hud);
   ff_applets_start(&s->applets);
   ff_npcs_init(&s->town);
@@ -88,26 +121,6 @@ static i32 ff_play_next_target(FlyffRuntime *s) {
   return next >= 0 ? next : first;
 }
 
-static v3 ff_motion_slide(void *context, v3 knee, v3 probe) {
-  UNUSED(context);
-  return ff_collision_slide(knee, probe);
-}
-
-static b32 ff_motion_height(void *context, f32 x, f32 z, f32 *y) {
-  UNUSED(context);
-  return flyff_world_height(x, z, y);
-}
-
-static u32 ff_motion_attribute(void *context, f32 x, f32 z) {
-  UNUSED(context);
-  return flyff_world_attribute(x, z);
-}
-
-static b32 ff_motion_land_slide(void *context, f32 x, f32 z, v3 *out) {
-  UNUSED(context);
-  return flyff_world_land_slide(x, z, out);
-}
-
 static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_over) {
   InputSystem *in = &s->input;
   FfPlay *p = &s->play;
@@ -153,9 +166,9 @@ static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_ov
       !ff_play_hud_over(in,memory->canvas_width,memory->canvas_height,s->hud.hidden)) {
     ff_play_hud_interrupt(&s->hud);
     v3 origin, dir, hit;
-    camera_mouse_to_ray(&s->camera,in->mouse_pos.x,in->mouse_pos.y,memory->canvas_width,memory->canvas_height,
-                        &origin,&dir);
-    dir = v3_normalize(dir);
+    origin = s->camera.pos;
+    dir = ff_camera_pick_ray(origin, ff_camera_target(s->focus), (f32)memory->canvas_width,
+                             (f32)memory->canvas_height, in->mouse_pos.x, in->mouse_pos.y);
     b32 ground = flyff_world_pick(origin,dir,s->camera.far_plane,&hit);
     f32 limit = ground ? v3_length(v3_sub(hit,origin)) : s->camera.far_plane;
     FfPick pick = ff_interact_pick(p,s->ecs,s->renderer,origin,dir,limit);
@@ -224,20 +237,22 @@ clicked:
     ff_motion_set_dest(&s->motion, s->destination);
   if (!s->navigating) s->motion.has_dest = false;
   s->motion.pos = s->focus;
-  FfMotionWorld world = {.slide = ff_motion_slide, .height = ff_motion_height, .attribute = ff_motion_attribute,
-                         .land_slide = ff_motion_land_slide};
   i32 cam_right = (i32)in->buttons[KEY_RIGHT].is_pressed - (i32)in->buttons[KEY_LEFT].is_pressed;
   i32 cam_up = (i32)in->buttons[KEY_UP].is_pressed - (i32)in->buttons[KEY_DOWN].is_pressed;
   i32 was_jump = s->motion.jump;
   u32 before_kills = p->kills;
   input.locked = s->hud.confirm_reset;
+  b32 wasd = in->buttons[KEY_W].is_pressed || in->buttons[KEY_S].is_pressed || in->buttons[KEY_A].is_pressed ||
+             in->buttons[KEY_D].is_pressed;
   for (u32 ticks = ff_motion_ticks(&s->motion_clock, memory->dt); ticks; --ticks) {
+    ff_camera_recentre(&s->cam, s->motion.angle, in->buttons[MOUSE_RIGHT].is_pressed, wasd);
     if (ff_play_step(p, &s->interact, &s->motion, input, in->buttons[MOUSE_LEFT].is_pressed, ff_player_spec.speed,
-                     &world, s->ecs, s->assets))
+                     &ff_motion_world, s->ecs, s->assets))
       log_info("Flaris: entered a HATTR_DIE cell");
     ff_camera_keys(&s->cam, cam_right, cam_up, in->buttons[KEY_PAGE_UP].is_pressed,
                    in->buttons[KEY_PAGE_DOWN].is_pressed);
-    ff_camera_frame(&s->cam, s->motion.angle);
+    ff_camera_frame(&s->cam, s->motion.angle, 4);
+    s->eye = ff_camera_view(&s->cam, s->motion.pos, &ff_motion_world);
   }
   s->focus = s->motion.pos;
   if (was_jump == FF_JUMP_NONE && s->motion.jump != FF_JUMP_NONE) log_info("Flaris: jump");

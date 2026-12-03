@@ -35,6 +35,8 @@ typedef struct {
   b32 (*height)(void *context, f32 x, f32 z, f32 *y);
   u32 (*attribute)(void *context, f32 x, f32 z);
   b32 (*land_slide)(void *context, f32 x, f32 z, v3 *out);
+  // CWorld::IntersectObjLine2: the nearest static-object hit along from..to as a fraction of it
+  b32 (*line)(void *context, v3 from, v3 to, f32 *t);
 } FfMotionWorld;
 
 // Elapsed time carries in whole 16 ms steps; clock holds the backlog in milliseconds. UpdateTime clamps it at
@@ -248,14 +250,35 @@ static i32 ff_swing_step(FfSwing *w, b32 (*contact)(void *context), void *contex
   return FF_SWING_RUNNING;
 }
 
-// CBackCamera in degrees: zoom 6 and m_fRoty -12 at start (Camera.cpp:116-121)
+// CBackCamera in degrees: zoom 6 and m_fRoty -12 at start (Camera.cpp:116-121); locked is m_bLock, and crashed,
+// recovering and length are m_bOld, m_bStart and m_fLength2 of the obstruction pull-in (Camera.cpp:393-425)
 typedef struct {
   f32 zoom, rotx, roty;
   v3 offset;
+  b32 locked, crashed, recovering;
+  f32 length;
 } FfCamera;
+
+// the view frustum: CWorld::Projection's pi/4 vertical field and planes 0.5-0.01 to 512 (World3D.cpp:50-64, 84-88, 106)
+#define FF_CAMERA_FOV 45.0f
+#define FF_CAMERA_NEAR 0.49f
+#define FF_CAMERA_FAR 512.0f
 
 static FfCamera ff_camera_start(void) {
   return (FfCamera){.zoom = 6, .roty = -12};
+}
+
+// CBackCamera::Lock: a ground login locks the camera and turns it behind the mover (WndManager.cpp:3679-3683,
+// Camera.cpp:91-103)
+static void ff_camera_lock(FfCamera *c, f32 angle) {
+  c->locked = true;
+  c->rotx = -angle;
+}
+
+// CWndWorld::Process with the default CameraLock option: a held W, S, A or D without the right button puts the
+// camera back behind the mover (WndWorld.cpp:8003-8009, HwOption.cpp:246)
+static void ff_camera_recentre(FfCamera *c, f32 angle, b32 right_button, b32 wasd) {
+  if (!right_button && wasd) c->rotx = -angle;
 }
 
 static f32 ff_camera_distance(const FfCamera *c) {
@@ -299,17 +322,19 @@ static void ff_camera_keys(FfCamera *c, i32 right, i32 up, b32 page_up, b32 page
   if (page_down) c->zoom = m_minf(c->zoom + 0.6f, 7);
 }
 
-// the camera swings with the mover's angle less m_fCurRotx (Camera.cpp:245, 351)
+// an unlocked camera swings with the mover's angle less m_fCurRotx; a locked one ignores the mover's angle, so a
+// click turn alone does not swing it (Camera.cpp:243-250, 351)
 static f32 ff_camera_yaw(const FfCamera *c, f32 angle) {
-  return (angle - c->rotx) * (M_PI / 180.0f);
+  return ((c->locked ? 0 : angle) - c->rotx) * (M_PI / 180.0f);
 }
 
-// one frame: the offset eases a quarter of the way to its goal on the ground (Camera.cpp:366-377, World.cpp:933),
-// starting from the zero offset the camera is built with (Camera.cpp:13)
-static void ff_camera_frame(FfCamera *c, f32 angle) {
+// one world step: the offset eases 1/factor of the way to its goal (Camera.cpp:366-377), starting from the zero
+// offset the camera is built with (Camera.cpp:13). The login update uses the default factor 15 (Camera.h:78,
+// WndManager.cpp:3692), every ground step after it 4 (World.cpp:926-934).
+static void ff_camera_frame(FfCamera *c, f32 angle, f32 factor) {
   f32 yaw = ff_camera_yaw(c, angle), pitch = ff_camera_pitch(c) * (M_PI / 180.0f), d = ff_camera_distance(c);
   v3 goal = {-m_sinf(yaw) * m_cosf(pitch) * d, m_sinf(pitch) * d, -m_cosf(yaw) * m_cosf(pitch) * d};
-  c->offset = v3_add(c->offset, v3_scale(v3_sub(goal, c->offset), 0.25f));
+  c->offset = v3_add(c->offset, v3_scale(v3_sub(goal, c->offset), 1.0f / factor));
 }
 
 // the orbit centre is 0.9 m above the feet and the view aims 0.4 m higher (Camera.cpp:200, 381, 388)
@@ -319,6 +344,66 @@ static v3 ff_camera_eye(const FfCamera *c, v3 feet) {
 
 static v3 ff_camera_target(v3 feet) {
   return v3_add(feet, (v3){0, 1.3f, 0});
+}
+
+// CWorld::CheckBound from the look-at point toward the eye: terrain in 0.1 m steps from 1 m out, a hit below the
+// land height + 0.6, and the nearest static object on the segment; whichever is nearer wins (World3D.cpp:1658-1776).
+// Water is not prepared, so its surface check is not ported.
+static b32 ff_camera_bound(const FfMotionWorld *w, v3 eye, v3 look, v3 *out, f32 *length) {
+  v3 d = v3_sub(eye, look);
+  f32 full = v3_length(d);
+  *out = eye;
+  *length = full;
+  if (full <= 0) return false;
+  v3 step = v3_scale(d, 0.1f / full), p = v3_add(look, v3_scale(step, 10));
+  b32 land = false;
+  for (i32 i = 0; i < (i32)(full * 10); ++i) {
+    p = v3_add(p, step);
+    f32 h;
+    if (w->height(w->context, p.x, p.z, &h) && p.y < h + 0.6f) {
+      land = true;
+      break;
+    }
+  }
+  f32 t;
+  b32 object = w->line && w->line(w->context, look, eye, &t);
+  if (!land && !object) return false;
+  v3 hit = p;
+  if (object) {
+    v3 o = v3_add(look, v3_scale(d, t));
+    if (!land || v3_length(v3_sub(p, look)) >= v3_length(v3_sub(o, look))) hit = o;
+  }
+  *out = hit;
+  *length = v3_length(v3_sub(hit, look));
+  return true;
+}
+
+// the eye after obstruction: a blocked eye sits on the hit, and once clear it backs out 0.37 m a step
+// (__CAM_FAST_RECOVER) along the look-at-to-eye line until it passes the clear distance (Camera.cpp:384-425)
+static v3 ff_camera_view(FfCamera *c, v3 feet, const FfMotionWorld *w) {
+  v3 eye = ff_camera_eye(c, feet), look = ff_camera_target(feet), out;
+  f32 length;
+  b32 crash = ff_camera_bound(w, eye, look, &out, &length);
+  if (crash) c->length = length;
+  if (c->crashed && !crash) c->recovering = true;
+  if (c->recovering) {
+    c->length += 0.37f;
+    if (c->length > length) c->recovering = false;
+    out = v3_add(look, v3_scale(v3_normalize(v3_sub(eye, look)), c->length));
+  }
+  c->crashed = crash;
+  return out;
+}
+
+// GetPickRay: the cursor through the projection's 1/_11 and 1/_22 tangents, turned into the view's basis with world
+// up (vutil.cpp:591-608, World3D.cpp:106); returns the unit direction from the eye
+static v3 ff_camera_pick_ray(v3 eye, v3 look, f32 width, f32 height, f32 x, f32 y) {
+  f32 tan_half = m_tanf(FF_CAMERA_FOV * 0.5f * (M_PI / 180.0f));
+  v3 forward = v3_normalize(v3_sub(look, eye));
+  v3 right = v3_normalize(v3_cross(forward, (v3){0, 1, 0}));
+  v3 up = v3_cross(right, forward);
+  f32 sx = (2 * x / width - 1) * tan_half * (width / height), sy = -(2 * y / height - 1) * tan_half;
+  return v3_normalize(v3_add(forward, v3_add(v3_scale(right, sx), v3_scale(up, sy))));
 }
 
 #endif
