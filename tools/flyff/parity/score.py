@@ -213,10 +213,30 @@ def events_check(c, k, o):
     return ("fail", f"events {late[0]} off the original's time") if late else ("pass", "events in order")
 
 
+def stale_step(scenario, o):
+    """The first scenario step whose action the reference recorded differently, or None. A reference recorded
+    against an earlier scenarios.json version played another input list, so its values are not comparable."""
+    inputs = scenario["inputs"]
+    for r in o.records:
+        step = r.get("step", -1) if r["rec"] == "input" else -1
+        if step < 0:
+            continue
+        if step >= len(inputs):
+            return step
+        same = {"click_if_present": "click"}
+        allowed = {same.get(a, a) for a in [inputs[step]["action"]] + [b["action"] for b in inputs[step].get("body", [])]}
+        if same.get(r["action"], r["action"]) not in allowed:
+            return step
+    return None
+
+
 def score(scenario, k, o):
     """(outcome, detail) per section 5."""
     if not k.states:
         return "not run", "no kaigen state records"
+    stale = stale_step(scenario, o)
+    if stale is not None:
+        return "stale reference", f"the reference played an older input list (step {stale})"
     if k.header.get("server_config", {}).get("active_events") or o.header.get("server_config", {}).get("active_events"):
         return "unscored", "server_config"
     for cond in scenario.get("preconditions", []):
