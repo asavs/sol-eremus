@@ -453,6 +453,22 @@ static void ff_parity_report(FlyffRuntime *s, f32 cw, f32 ch) {
   }
   sb_append(&b, "]}");
   ff_par_line(&b);
+
+  // what lies on the ground within 60 m as the server placed it: serial, item (0 Penya), amount and where it shows
+  sb_append(&b, "ground [");
+  first = true;
+  for (const FfPlayCoin *c = p->coins; c && sb_remaining(&b) > 120; c = c->next) {
+    if (!ff_play_coin_live(p, c) || ff_play_xz(c->pos, s->focus) > 60.0f * 60.0f) continue;
+    f32 sp[2] = {-1, -1};
+    if (v3_dot(v3_sub(c->pos, s->camera.pos), camera_forward(&s->camera)) > 0)
+      camera_project_to_screen(s->camera.view_proj, (vec3){c->pos.x, c->pos.y, c->pos.z}, cw, ch, sp);
+    if (!first) sb_append_char(&b, ',');
+    sb_append_format(&b, "{\"serial\":%,\"item\":%,\"amount\":%,\"screen\":[%,%]}", fmt_u64(c->serial),
+                     fmt_u32(c->item), fmt_i32(c->amount), fmt_i32((i32)sp[0]), fmt_i32((i32)sp[1]));
+    first = false;
+  }
+  sb_append(&b, "]");
+  ff_par_line(&b);
   ff_parity_items(s, &b, cw, ch);
   log_info("Flaris: parity end");
 }
