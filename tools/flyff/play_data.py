@@ -464,7 +464,7 @@ def prepare_play(pack, selection):
                 "reattack_ms": m["dwReAttackDelay"],
                 "xp": m["dwExpValue"],
                 "scan": scan,
-                "speed": 60 * _num(m["fSpeed"]),
+                "speed": _num(m["fSpeed"]),
                 "radius": _radius(pack, models, [binding], scale),
                 "scale": scale,
                 "attack_range": 2.0,

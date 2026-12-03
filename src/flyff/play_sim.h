@@ -512,9 +512,10 @@ static void ff_play_population(FfPlay *s) {
   }
 }
 
+// propMover fSpeed is metres a 16 ms step, so dt seconds cover dt / FF_STEP_SECONDS steps
 static void ff_play_walk(FfPlayMob *m, v3 to, f32 factor, f32 dt) {
   f32 dx=to.x-m->pos.x, dz=to.z-m->pos.z;
-  m->moving = flyff_ground_step(&m->pos,to,m->spec->speed*factor*dt);
+  m->moving = flyff_ground_step(&m->pos,to,m->spec->speed*factor*dt/FF_STEP_SECONDS);
   if (m->moving) m->heading = m_atan2f(dx,dz);
 }
 

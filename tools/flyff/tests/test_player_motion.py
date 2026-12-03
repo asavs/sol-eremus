@@ -320,7 +320,7 @@ class PlayerAttackTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         mob = authored("Mob", id=71, name="Authored mob", level=2, hp=100, sta=8, dex=1, hr=9, er=5, atk_min=8,
-                       atk_max=15, reattack_ms=2000, xp=12, scan=5, speed=3, radius=.5, scale=1, attack_range=2,
+                       atk_max=15, reattack_ms=2000, xp=12, scan=5, speed=.048, radius=.5, scale=1, attack_range=2,
                        npc_atk_bp=10000, pc_def_bp=10000, pc_atk_bp=10000, npc_def_bp=10000, gold_min=3, gold_max=6)
         job = authored("Job", id=31, item_id=402, hp=1.2, mp=.8, fp=1.2, critical=1, weapon=2, reach=0,
                        atk_min=3, atk_max=7, speed=70, weapon_speed=.85, attack_motion="fixture-swing")
