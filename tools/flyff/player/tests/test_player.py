@@ -108,13 +108,21 @@ class Reflexes(unittest.TestCase):
 
 class Decisions(unittest.TestCase):
     def test_policy_written_by_the_decision_layer_steers_the_reflexes(self):
-        bad = mover("MI_BIG", i=2, level=20, x=3)
-        feed = [snap(movers=[bad, mover(i=1, x=8)])] * 3
-        answer = {"decision": lambda t, c: {"policy": dict(c["policy"], avoid=[{"kind": "MI_BIG"}], targets=["MI_AIBATT1"])}}
-        eng, side, prov, clock, _ = engine(feed, HUNT, answer=answer)
+        feed = [snap(movers=[mover("MI_MUSHPANG1", i=2, level=3, x=3), mover(i=1, x=8)])] * 3
+        answer = {"decision": lambda t, c: {"policy": dict(c["policy"], avoid=[{"kind": "MI_MUSHPANG1"}], targets=["MI_AIBATT1"])}}
+        eng, side, prov, clock, _ = engine(feed, HUNT, answer=answer, policy={"targets": ["MI_MUSHPANG1"]})
         play(eng, side, clock)
-        self.assertNotIn(("attack", ["2"]), side.sent)
-        self.assertIn(("attack", ["1"]), side.sent)
+        attacks = [a for a in side.sent if a[0] == "attack"]
+        self.assertEqual(attacks[0], ("attack", ["2"]))
+        self.assertEqual(attacks[-1], ("attack", ["1"]))
+
+    def test_an_empty_bag_means_no_eating_and_a_core_only_side_backs_off(self):
+        feed = [snap(hp=30, bag={}, movers=[mover(targeting=True)])] * 2
+        eng, side, prov, clock, _ = engine(feed, HUNT, policy={"targets": ["MI_AIBATT1"]})
+        eng.side.aids = set()
+        play(eng, side, clock)
+        self.assertNotIn(("key", ["F2"]), side.sent)
+        self.assertIn(("hold", ["s", "800"]), side.sent)
 
     def test_unknown_kind_wakes_decision_once(self):
         feed = [snap(movers=[mover("MI_NEW", i=3)])] * 12
@@ -169,8 +177,29 @@ class Sight(unittest.TestCase):
         plan = {"subgoals": [subgoal("go", "travel", {"near": [200, 0, 3]}, x=200, z=0)]}
         eng, side, prov, clock, _ = engine([snap(x=0)] * 12, plan)
         play(eng, side, clock, step=1.5)
-        self.assertIn("walk_stall", [r for t in prov.calls["decision"] for r in t["detail"]["reasons"]])
+        dec = next(t["n"] for t in prov.calls["decision"] if "walk_stall" in t["detail"]["reasons"])
         self.assertEqual([t["reason"] for t in prov.calls["sight"]], ["walk_stall"])
+        self.assertLess(dec, prov.calls["sight"][0]["n"])
+
+    def test_a_stale_sight_result_does_not_release_the_next_lease(self):
+        plan = {"subgoals": [subgoal("a", "ui", None, replay="a")]}
+        eng, side, prov, clock, run = engine([snap()] * 3, plan)
+        eng.tick()
+        lease = eng.sight_owner["lease"]
+        prov.out["sight"].append({"sight": "failed", "answers": lease - 1})
+        clock.t += 1
+        eng.tick()
+        self.assertEqual(eng.sight_owner["lease"], lease)
+
+    def test_sight_done_completes_a_ui_goal_with_no_check(self):
+        plan = {"subgoals": [subgoal("a", "ui", None, replay="a"), subgoal("b", "travel", {"near": [50, 0, 3]}, x=50, z=0)]}
+        eng, side, prov, clock, run = engine([snap()] * 3, plan)
+        eng.tick()
+        prov.out["sight"].append({"sight": "done", "answers": eng.sight_owner["lease"]})
+        clock.t += 1
+        eng.tick()
+        self.assertEqual([g["key"] for g in eng.queue.items], ["b"])
+        self.assertIsNone(eng.sight_owner)
 
 
 class Planner(unittest.TestCase):
@@ -186,6 +215,27 @@ class Planner(unittest.TestCase):
         self.assertEqual(eng.queue.items[1]["key"], "hunt")
         self.assertEqual(len(prov.calls["planner"]), planner_calls)
         self.assertIn("buff_expired", [r for t in prov.calls["decision"] for r in t["detail"]["reasons"]])
+
+    def test_historical_kills_do_not_finish_a_new_hunt(self):
+        feed = [snap(kills={"MI_AIBATT1": 9}, movers=[mover()])] * 3
+        eng, side, prov, clock, _ = engine(feed, HUNT, policy={"targets": ["MI_AIBATT1"]})
+        play(eng, side, clock)
+        self.assertEqual(eng.queue.items[0]["key"], "hunt")
+
+    def test_a_failed_obligation_is_not_reinserted_until_a_new_plan(self):
+        eng, side, prov, clock, _ = engine([snap(buffs={})] * 4, HUNT)
+        eng.tick()
+        self.assertEqual(eng.queue.items[0]["key"], "get_buffs")
+        eng.queue.fail("get_buffs")
+        clock.t += 1
+        eng.tick()
+        self.assertEqual(eng.queue.items[0]["key"], "hunt")
+
+    def test_an_empty_nonterminal_plan_does_not_wake_the_planner_every_tick(self):
+        answer = {"planner": lambda t, c: {"plan": {"subgoals": []}}}
+        eng, side, prov, clock, _ = engine([snap()] * 40, answer=answer)
+        play(eng, side, clock)
+        self.assertLessEqual(len(prov.calls["planner"]), 2)
 
     def test_get_buffs_not_inserted_without_the_obligation(self):
         plan = {"subgoals": HUNT["subgoals"]}

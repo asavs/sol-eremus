@@ -31,6 +31,7 @@ ATTACK_EVERY_S = 2.5
 WALK_STEP_M = 12.0
 SIGHT_TIMEOUT_S = 240
 PLANNER_EVERY_S = 300
+PLANNER_RETRY_S = 20
 
 
 def places_from(scenarios):
@@ -71,6 +72,7 @@ class Engine:
         self.sight_owner, self.walk = None, {"stalls": 0, "from": None, "target": None}
         self.tried_replay, self.idle_since, self.done = set(), None, None
         self.batch, self.announced = [], None
+        run.write("owner.json", {"owner": None})
 
     # -- plumbing --
     def log(self, layer, what, **kw):
@@ -96,7 +98,7 @@ class Engine:
         if layer == "decision":
             self.batch.append((reason, detail))
             return True
-        if self.pending[layer] is not None and self.clock() - self.sent_at.get(self.pending[layer], 0) < SIGHT_TIMEOUT_S:
+        if self.pending[layer] is not None and self.clock() - self.sent_at.get(self.pending[layer], -1e9) < SIGHT_TIMEOUT_S:
             return False
         return self.post(layer, reason, s, g, **detail)
 
@@ -127,7 +129,7 @@ class Engine:
             n = r.get("answers")
             if n in self.sent_at:
                 self.stats["latency_ms"][layer].append(int((self.clock() - self.sent_at.pop(n)) * 1000))
-            if self.pending[layer] == n or n is None:
+            if layer != "sight" and (self.pending[layer] == n or n is None):
                 self.pending[layer] = None
             if "policy" in r:
                 self.policy = check_policy({k: v for k, v in r["policy"].items()})
@@ -139,27 +141,39 @@ class Engine:
                 self.queue.load(plan, s)
                 self.log("planner", "plan", answers=n, subgoals=[g["key"] for g in self.queue.items])
             elif "sight" in r:
-                self.end_sight(s, r["sight"])
+                self.end_sight(s, r["sight"], n)
 
     # -- sight ownership --
     def start_sight(self, s, g, reason, **detail):
+        """Hand input to sight under a lease named by the trigger number. False when sight is already busy."""
         if self.sight_owner:
-            return
+            return False
         key = (g or {}).get("args", {}).get("replay") or (g or {}).get("key") or reason
-        self.sight_owner = {"key": key, "since": self.clock(), "reason": reason, "subgoal": g}
-        self.run.write("owner.json", {"owner": "sight", "key": key, "reason": reason, "subgoal": g})
-        self.run.write("replays/draft.json", {"key": key, "inputs": []})
+        n = self.n + 1
+        self.sight_owner = {"key": key, "since": self.clock(), "reason": reason, "subgoal": g, "lease": n}
+        self.run.write("replays/draft.json", {"key": key, "inputs": [], "lease": n})
+        self.run.write("owner.json", {"owner": "sight", "lease": n, "key": key, "reason": reason,
+                                      "subgoal": {k: v for k, v in (g or {}).items() if k != "_base"} or None})
         self.post("sight", reason, s, g, **detail)
+        return True
 
-    def end_sight(self, s, result):
-        own, self.sight_owner = self.sight_owner, None
+    def revoke(self):
+        self.sight_owner = None
         self.run.write("owner.json", {"owner": None})
-        if own is None:
+
+    def end_sight(self, s, result, lease=None):
+        own = self.sight_owner
+        if own is None or (lease is not None and lease != own["lease"]):
+            self.log("sight", "stale_result", lease=lease)
             return
+        self.revoke()
+        self.pending["sight"] = None
         g = own["subgoal"]
-        ok = result == "done" and (not g or not g.get("until") or holds(g["until"], s, self.queue.base))
+        ok = result == "done" and (not g or not g.get("until") or holds(g["until"], s, g.get("_base", {})))
+        if ok and g and not g.get("until"):
+            self.queue.complete(g)
         draft = self.run.read("replays/draft.json") or {}
-        if ok and draft.get("inputs"):
+        if ok and draft.get("inputs") and draft.get("lease") == own["lease"]:
             self.run.write(f"replays/{own['key']}.json", draft)
             self.log("sight", "replay_saved", key=own["key"], inputs=len(draft["inputs"]))
         self.log("sight", "released", result=result, ok=ok)
@@ -184,7 +198,7 @@ class Engine:
                 return ("death", None, ())
             return None
         slot = self.food_slot(s)
-        have = s.bag.get(self.policy["food"], 1 if not s.bag else 0)
+        have = s.bag.get(self.policy["food"], 0) if s.bag_known else 1
         if s.hp_frac < self.policy["eat_hp"] and slot and have and now - self.last["eat"] >= EAT_COOLDOWN_S:
             self.last["eat"] = now
             return ("eat", "key", (slot,))
@@ -194,15 +208,24 @@ class Engine:
         if self.prev is not None and s.dialog_npc and not self.prev.dialog_npc and g and g["do"] in ("travel", "hunt"):
             self.queue.items.insert(0, subgoal(f"close:{s.dialog_npc}", "ui", {"dialog_npc": None}, replay="close_dialog"))
             return ("halt_for_dialog", None, ())
-        t = s.target
-        if (t.get("kind") == "mover" and (t.get("hp_pct") or 0) > 0 and g and g["do"] == "hunt"
-                and not avoided(self.policy, {"key": t.get("key")}, s.level) and s.motion != "attack"
-                and now - self.last["attack"] >= ATTACK_EVERY_S):
-            m = next((m for m in s.movers if m.get("i") == t.get("i") or m.get("key") == t.get("key")), None)
-            if m:
+        m = self.live_target(s)
+        if m and g and g["do"] == "hunt" and s.motion != "attack" and now - self.last["attack"] >= ATTACK_EVERY_S:
+            cmd, args = self.attack_cmd(m)
+            if cmd:
                 self.last["attack"] = now
-                return ("keep_attacking", *self.attack_cmd(m))
+                return ("keep_attacking", cmd, args)
         return None
+
+    def live_target(self, s):
+        """The mover under the current target, if it is alive and the policy still allows fighting it."""
+        t = s.target
+        if t.get("kind") != "mover" or (t.get("hp_pct") or 0) <= 0:
+            return None
+        if t.get("i") is not None:
+            m = next((m for m in s.movers if m.get("i") == t["i"]), None)
+        else:
+            m = next((m for m in s.movers if m.get("key") == t.get("key")), None)
+        return m if m and not avoided(self.policy, m, s.level) else None
 
     def attack_cmd(self, m):
         if "attack" in self.side.aids and m.get("i") is not None:
@@ -213,6 +236,8 @@ class Engine:
 
     def flee_step(self, s, hostile):
         px, pz = s.pos
+        if "walkto" not in self.side.aids:
+            return ("hold", ("s", 800))
         if self.policy.get("safe"):
             return ("walkto", tuple(self.waypoint(s, *self.policy["safe"][:2])) + (2,))
         hx = sum(m["pos"]["x"] for m in hostile) / len(hostile)
@@ -255,7 +280,7 @@ class Engine:
         if g["do"] == "travel":
             return self.walk_step(s, g, a["x"], a["z"], a.get("within", 3))
         if g["do"] == "hunt":
-            if s.target.get("kind") == "mover" and (s.target.get("hp_pct") or 0) > 0:
+            if self.live_target(s):
                 return None
             kinds = self.policy.get("targets") or ([a["kind"]] if a.get("kind") else [])
             pool = [m for m in s.movers if (not kinds or m.get("key") in kinds) and (m.get("hp_pct") or 0) > 0
@@ -280,10 +305,10 @@ class Engine:
                 return self.walk_step(s, g, at[0], at[1], a.get("within", 4) - 1)
             key = a.get("replay") or g["key"]
             path = self.run.p(f"replays/{key}.json")
-            if path.exists() and key not in self.tried_replay:
-                self.tried_replay.add(key)
+            if path.exists() and not g.get("_replayed"):
+                g["_replayed"] = True
                 return ("replay", "replay_file", (str(path),))
-            self.start_sight(s, g, "replay_failed" if key in self.tried_replay else "unsolved_step", key=key)
+            self.start_sight(s, g, "replay_failed" if g.get("_replayed") else "unsolved_step", key=key)
             return None
         raise ValueError(f"unknown sub-goal kind {g['do']}")
 
@@ -312,14 +337,16 @@ class Engine:
             self.announced = g["key"]
             self.wake("decision", "subgoal_start", s, g, key=g["key"])
         if g is None and not self.done:
-            if self.last["planner"] is None or not self.pending["planner"]:
-                self.wake("planner", "start" if self.last["planner"] is None else "queue_empty", s, None)
+            if self.last["planner"] is None:
+                self.wake("planner", "start", s, None)
+            elif self.clock() - self.last["planner"] >= PLANNER_RETRY_S:
+                self.wake("planner", "queue_empty", s, None)
         elif self.last["planner"] is not None and self.clock() - self.last["planner"] > PLANNER_EVERY_S:
             self.wake("planner", "timer", s, g)
         self.watch(s, g)
         if self.sight_owner:
             if self.clock() - self.sight_owner["since"] > SIGHT_TIMEOUT_S:
-                self.end_sight(s, "failed")
+                self.end_sight(s, "failed", self.sight_owner["lease"])
             elif s.hp_frac < self.policy["eat_hp"] and self.food_slot(s) and self.clock() - self.last["eat"] >= EAT_COOLDOWN_S:
                 self.last["eat"] = self.clock()
                 self.stats["reflex"]["eat"] += 1
@@ -354,9 +381,8 @@ class Engine:
         """Event detectors that wake the decision or sight layer; nothing here calls a model directly."""
         known = KNOWN_WINDOWS | set(self.policy.get("known_windows") or [])
         for w in s.windows:
-            if w not in known and w not in self.seen_windows:
+            if w not in known and w not in self.seen_windows and self.start_sight(s, g, "unknown_window", window=w):
                 self.seen_windows.add(w)
-                self.start_sight(s, g, "unknown_window", window=w)
         for m in s.movers:
             k = m.get("key")
             if k and k not in self.seen_kinds:
@@ -388,6 +414,8 @@ class RecordingSide:
 
     def act(self, cmd, args):
         draft = self.run.read("replays/draft.json") or {"inputs": []}
+        if draft.get("lease") != (self.run.read("owner.json") or {}).get("lease"):
+            raise RuntimeError("the replay draft belongs to another sight lease")
         now = time.time()
         if cmd in INPUTS and cmd != "wait":
             last = draft.get("last_t")
@@ -445,9 +473,13 @@ def cmd_run(a):
     eng = Engine(side, run, make_providers(a, run), places_from(scen), goal=goal,
                  scenario={k: scenario.get(k) for k in ("id", "intent", "inputs", "expected", "npc", "quest", "spawn")} if scenario else None)
     t0 = time.monotonic()
-    result = play(eng, a.budget)
-    if scenario:
-        side.call("end", "completed" if result == "completed" else "gave_up")
+    result = "gave_up"
+    try:
+        result = play(eng, a.budget)
+    finally:
+        eng.revoke()
+        if scenario:
+            side.call("end", "completed" if result == "completed" else "gave_up")
     summ = dict(eng.summary(), result=result, seconds=round(time.monotonic() - t0), scenario=a.scenario)
     run.write("summary.json", summ)
     print(json.dumps(summ))
@@ -483,7 +515,8 @@ def cmd_wait(a):
         if new:
             t = new[-1]
             run.write(cur_name, {"n": t["n"]})
-            print(json.dumps({"trigger": t, "skipped": len(new) - 1, "context": run.read(f"context.{a.layer}.json")}))
+            ctx = t.pop("context", None)
+            print(json.dumps({"trigger": t, "skipped": len(new) - 1, "context": ctx}))
             return
         if (run.read("summary.json") or {}).get("result"):
             print(json.dumps({"finished": run.read("summary.json")}))
@@ -496,7 +529,8 @@ def cmd_wait(a):
 
 def cmd_policy(a):
     run = RunDir(a.dir)
-    base = {k: v for k, v in (run.read("policy.json") or DEFAULT_POLICY).items() if k not in ("version", "answers", "written_by", "t")}
+    base = {k: v for k, v in (run.read("policy.json") or DEFAULT_POLICY).items()
+            if k not in ("version", "answers", "written_by", "t", "escalate")}
     new = check_policy(dict(base, **json.loads(a.set)))
     print(json.dumps(run.bump("policy.json", new, "decision", a.answers)))
 
@@ -513,8 +547,9 @@ def cmd_plan(a):
 
 def cmd_act(a):
     run = RunDir(a.dir)
-    if (run.read("owner.json") or {}).get("owner") != "sight":
-        raise SystemExit("sight does not own input now; wait for a sight trigger")
+    own = run.read("owner.json") or {}
+    if own.get("owner") != "sight" or own.get("lease") != a.lease:
+        raise SystemExit(f"sight lease {a.lease} does not own input now (owner: {own.get('owner')}, lease {own.get('lease')})")
     print(json.dumps(RecordingSide(make_side(a), run).act(a.cmd, a.args)))
 
 
@@ -574,6 +609,7 @@ def main(argv=None):
         p.set_defaults(fn=fn)
     p = sub.add_parser("act")
     p.add_argument("dir")
+    p.add_argument("--lease", type=int, required=True, help="the sight trigger number that owns input")
     side_args(p)
     p.add_argument("cmd")
     p.add_argument("args", nargs="*")

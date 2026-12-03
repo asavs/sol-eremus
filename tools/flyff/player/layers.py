@@ -11,6 +11,14 @@ KNOWN_WINDOWS = {"APP_STATUS1", "APP_NAVIGATOR", "APP_GUIDE", "APP_GUIDE_TEXT", 
 LAYERS = ("decision", "sight", "planner")
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kw):
+        return None
+
+
+OPENER = urllib.request.build_opener(_NoRedirect)
+
+
 def holds(pred, s, base):
     """Evaluate a sub-goal's `until` predicate on a State. `base` holds values captured when the sub-goal began."""
     if not pred:
@@ -75,21 +83,22 @@ class Queue:
 
     def __init__(self, places=None):
         self.places = places or {}
-        self.plan, self.items, self.version = {}, [], 0
+        self.plan, self.items, self.version, self.current_item = {}, [], 0, None
         self.obligations = set()
-        self.base, self.started, self.attempts = {}, None, {}
+        self.base, self.started, self.attempts, self.suppressed = {}, None, {}, set()
 
     def load(self, plan, s):
         """A new plan from the planner: its sub-goals replace the queue, its obligations become standing."""
         self.plan, self.version = plan, plan.get("version", self.version + 1)
         self.obligations = set(plan.get("obligations") or [])
-        self.items = [g for g in plan.get("subgoals") or [] if not holds(g.get("until"), s, {})]
-        self.started = None
+        self.items = [dict(g) for g in plan.get("subgoals") or []]
+        self.started, self.current_item, self.suppressed = None, None, set()
 
     def oblige(self, s, policy):
         """Insert get_buffs / restock at the front when a standing obligation lapses. Returns the inserted keys."""
         out = []
         keys = {g["key"] for g in self.items}
+        keys |= self.suppressed
         if "buffs" in self.obligations and "get_buffs" not in keys:
             ms = s.buff_ms
             if not s.buffs or (ms and min(ms.values()) < policy["rebuff_below_ms"]):
@@ -99,31 +108,35 @@ class Queue:
         if "food" in self.obligations and food and f"restock:{food}" not in keys and s.bag.get(food, 0) < policy["restock_below"]:
             self.items.insert(0 if not out else 1, restock(self.places, food, policy["restock_to"]))
             out.append(f"restock:{food}")
-        if out and self.started is not None and self.items[len(out)] is not self.current_item:
-            self.started = None
         return out
 
-    current_item = None
-
     def current(self, s):
-        """The active sub-goal, dropping finished ones. Returns (subgoal, ended) where ended lists finished keys."""
+        """The active sub-goal, dropping finished ones. Returns (subgoal, ended) where ended lists finished keys.
+
+        Each sub-goal keeps the baseline taken when it first reached the front, so relative checks (kills) count
+        from there and survive an obligation pre-empting it."""
         ended = []
-        while self.items and holds(self.items[0].get("until"), s, self.base):
+        while self.items:
+            g = self.items[0]
+            g.setdefault("_base", {"kills": s.kills, "level": s.level})
+            if not holds(g.get("until"), s, g["_base"]):
+                break
             ended.append(self.items.pop(0)["key"])
-            self.started = None
         g = self.items[0] if self.items else None
-        if g is not None and (self.started is None or self.current_item is not g):
-            self.started, self.current_item = s.t, g
-            self.base = {"kills": s.kills, "level": s.level}
-        if g is None:
-            self.current_item = None
+        if g is not self.current_item:
+            self.started, self.current_item = (s.t if g is not None else None), g
+        self.base = g["_base"] if g is not None else {}
         return g, ended
+
+    def complete(self, g):
+        """End one sub-goal instance that has no code check, on sight's word."""
+        self.items = [x for x in self.items if x is not g]
 
     def fail(self, key):
         """Drop a sub-goal the planner must look at again; it stays failed until a new plan arrives."""
         self.attempts[key] = self.attempts.get(key, 0) + 1
         self.items = [g for g in self.items if g["key"] != key]
-        self.started = None
+        self.suppressed.add(key)
 
 
 class Provider:
@@ -149,8 +162,7 @@ class AgentProvider(Provider):
         self.sight_seen = len(run.lines("sight.jsonl"))
 
     def post(self, layer, trigger, context):
-        self.run.write(f"context.{layer}.json", context)
-        self.run.append("triggers.jsonl", trigger)
+        self.run.append("triggers.jsonl", dict(trigger, context=context))
 
     def poll(self, layer):
         if layer == "sight":
@@ -197,6 +209,10 @@ class DirectProvider(Provider):
         self.model, self.reasoning, self.fast, self.prompt = model, reasoning, fast, prompt
         self.out, self.lock = [], threading.Lock()
         self.busy = False
+        if not os.environ.get("PLAYER_MODEL_API_KEY") or not os.environ.get("PLAYER_MODEL_BASE_URL"):
+            raise RuntimeError("PLAYER_MODEL_API_KEY and PLAYER_MODEL_BASE_URL must be set for the direct provider")
+        if not os.environ["PLAYER_MODEL_BASE_URL"].startswith("https://"):
+            raise RuntimeError("PLAYER_MODEL_BASE_URL must be https")
 
     def post(self, layer, trigger, context):
         if layer != "decision" or self.busy:
@@ -205,9 +221,7 @@ class DirectProvider(Provider):
         threading.Thread(target=self._ask, args=(trigger, context), daemon=True).start()
 
     def _ask(self, trigger, context):
-        key, base = os.environ.get("PLAYER_MODEL_API_KEY"), os.environ.get("PLAYER_MODEL_BASE_URL")
-        if not key or not base:
-            raise RuntimeError("PLAYER_MODEL_API_KEY and PLAYER_MODEL_BASE_URL must be set for the direct provider")
+        key, base = os.environ["PLAYER_MODEL_API_KEY"], os.environ["PLAYER_MODEL_BASE_URL"]
         body = {"model": self.model, "reasoning_effort": self.reasoning, "response_format": {"type": "json_object"},
                 "messages": [{"role": "system", "content": self.prompt},
                              {"role": "user", "content": json.dumps({"trigger": trigger, "context": context})}]}
@@ -217,7 +231,7 @@ class DirectProvider(Provider):
         req = urllib.request.Request(base.rstrip("/") + "/chat/completions", json.dumps(body).encode(),
                                      {"Content-Type": "application/json", "Authorization": f"Bearer {key}"})
         try:
-            reply = json.loads(urllib.request.urlopen(req, timeout=60).read().decode())
+            reply = json.loads(OPENER.open(req, timeout=60).read().decode())
             policy = json.loads(reply["choices"][0]["message"]["content"]).get("policy")
             usage = reply.get("usage") or {}
         except Exception as error:
@@ -250,6 +264,8 @@ class TypeSafeProvider(Provider):
         self.model, self.budget, self.url = model, budget_usd, url
         self.spent, self.calls, self.out, self.busy = 0.0, 0, [], False
         self.lock = threading.Lock()
+        if not os.environ.get("TYPESAFE_API_KEY"):
+            raise RuntimeError("TYPESAFE_API_KEY must be set for the TypeSafe provider")
 
     def questions(self, context):
         kinds = sorted({m["key"] for m in context["state"].get("movers") or [] if m.get("key")})
@@ -274,9 +290,7 @@ class TypeSafeProvider(Provider):
         threading.Thread(target=self._ask, args=(trigger, context), daemon=True).start()
 
     def _ask(self, trigger, context):
-        key = os.environ.get("TYPESAFE_API_KEY")
-        if not key:
-            raise RuntimeError("TYPESAFE_API_KEY must be set for the TypeSafe provider")
+        key = os.environ["TYPESAFE_API_KEY"]
         questions, policy = self.questions(context)
         body = {"model": self.model, "state": {"trigger": trigger, "subgoal": context.get("subgoal"),
                                                 "policy": policy, "player": context["state"]}, "questions": questions}
@@ -284,7 +298,7 @@ class TypeSafeProvider(Provider):
         req = urllib.request.Request(self.url, json.dumps(body).encode(),
                                      {"Content-Type": "application/json", "Authorization": f"Bearer {key}"})
         try:
-            reply = json.loads(urllib.request.urlopen(req, timeout=30).read().decode())
+            reply = json.loads(OPENER.open(req, timeout=30).read().decode())
             usage = reply.get("usage") or {}
             new = self.assemble(reply["answers"], policy)
         except Exception as error:
@@ -303,10 +317,9 @@ class TypeSafeProvider(Provider):
         new = {k: v for k, v in policy.items() if k not in ("version", "answers", "written_by", "t")}
         if "eat_hp" in answers:
             new["eat_hp"] = float(answers["eat_hp"]["choice"])
-        avoid = [r for r in new.get("avoid") or [] if "kind" not in r]
-        for name, a in answers.items():
-            if name.startswith("avoid:") and a.get("noul", 0) >= 0.5:
-                avoid.append({"kind": name[6:]})
+        asked = {name[6:]: a.get("noul", 0) >= 0.5 for name, a in answers.items() if name.startswith("avoid:")}
+        avoid = [r for r in new.get("avoid") or [] if r.get("kind") not in asked]
+        avoid += [{"kind": k} for k, yes in asked.items() if yes]
         new["avoid"] = avoid
         t = (answers.get("target") or {}).get("choice")
         if t and t != "none" and {"kind": t} not in avoid:

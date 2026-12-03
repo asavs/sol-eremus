@@ -31,10 +31,14 @@ def check_policy(p):
     extra = set(p) - POLICY_KEYS - {"version", "answers", "written_by", "t"}
     if extra:
         raise ValueError(f"unknown policy keys {sorted(extra)}")
+    out = {**DEFAULT_POLICY, **p}
     for k in ("eat_hp", "flee_hp"):
-        if k in p and not 0 <= float(p[k]) <= 1:
+        out[k] = float(out[k])
+        if not 0 <= out[k] <= 1:
             raise ValueError(f"{k} must be a fraction of max HP")
-    return {**DEFAULT_POLICY, **p}
+    for k in ("rebuff_below_ms", "restock_below", "restock_to"):
+        out[k] = int(out[k])
+    return out
 
 
 def avoided(policy, mover, level):

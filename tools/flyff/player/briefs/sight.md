@@ -16,11 +16,11 @@ recording proxy, never through the pilot directly, so your inputs become the rep
 
 ```
 python3 tools/flyff/parity/pilot.py PORT look            (screenshots are read-only; looking is not recorded)
-python3 tools/flyff/player/player.py act RUN --side SIDE --port PORT click X Y
-python3 tools/flyff/player/player.py act RUN --side SIDE --port PORT key Escape
+python3 tools/flyff/player/player.py act RUN --lease N --side SIDE --port PORT click X Y
+python3 tools/flyff/player/player.py act RUN --lease N --side SIDE --port PORT key Escape
 ```
 
-Act only with the plain inputs (`click`, `double`, `drag`, `key`, `hold`, `type`, `wait`) so the replay is pure
+`N` is the trigger number you were woken with; it is your lease on input, and an `act` under any other number is refused. Act only with the plain inputs (`click`, `double`, `drag`, `key`, `hold`, `type`, `wait`) so the replay is pure
 input. Keep the inputs minimal: every one you send is replayed next time. When the sub-goal's `until` holds, finish
 with `player.py sight RUN done --answers N`: if the check passes, your inputs are saved as the replay for
 `replay_key` and code plays them from then on. If you cannot solve it in about three minutes, send

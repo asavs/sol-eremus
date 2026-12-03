@@ -69,6 +69,10 @@ class State:
         return dict((self.s.get("inventory") or {}).get("bag") or {})
 
     @property
+    def bag_known(self):
+        return (self.s.get("inventory") or {}).get("bag") is not None
+
+    @property
     def taskbar(self):
         return dict((self.s.get("taskbar") or {}).get("slots") or {})
 
@@ -138,6 +142,8 @@ class Side:
 
     def state(self):
         reply = self.call("state")
+        if "error" in reply:
+            raise RuntimeError(f"{self.name} state failed: {reply['error']}")
         if "state" not in reply and "hud" in reply:
             reply = hud_state(reply["hud"])
         return State(reply)
@@ -239,7 +245,8 @@ def kaigen_state(r, names=None):
     kills = {key(k): v for k, v in (r.get("kills") or {}).items()} if isinstance(r.get("kills"), dict) else {}
     tb = r.get("taskbar") or {}
     q = r.get("quests") or {}
-    state = {"player": p, "target": target, "kills": kills, "inventory": {"bag": (r.get("inventory") or {}).get("bag", r.get("inventory")) if isinstance(r.get("inventory"), dict) else {}},
+    inv = r.get("inventory")
+    state = {"player": p, "target": target, "kills": kills, "inventory": {"bag": inv.get("bag", inv) if isinstance(inv, dict) else None},
              "taskbar": tb if "slots" in tb else {"slots": tb}, "windows": r.get("windows") or {}, "dialog": r.get("dialog") or {},
              "quests.active": q.get("active") or sorted(q.get("quests") or {}), "quests.completed": q.get("completed") or [],
              "skills": r.get("skills"), "npcs": r.get("npcs") or []}
@@ -256,6 +263,8 @@ class KaigenSide(HttpSide):
 
     def state(self):
         r = self.call("state")
+        if "error" in r:
+            raise RuntimeError(f"pilot state failed: {r['error']} (pilot.py needs the state command from sol-eremus#8)")
         if "player" not in r:
             return State(hud_state(r["hud"]) if "hud" in r else r)
         out = kaigen_state(r, self.mover_names)
