@@ -34,6 +34,7 @@ static u32 ff_qh_random(void *c, u32 bound) {
   s->quest_rng = s->quest_rng * 1664525u + 1013904223u;
   return bound ? (s->quest_rng >> 8) % bound : 0;
 }
+static i32 ff_qh_tutorial(void *c) { return ((FlyffRuntime *)c)->tutorial.completed; }
 static void ff_qh_event(void *c, CString kind, u32 quest, i32 a, i32 b) {
   (void)c;
   const FfQuestProp *p = ff_quest_prop(quest);
@@ -42,7 +43,6 @@ static void ff_qh_event(void *c, CString kind, u32 quest, i32 a, i32 b) {
 
 static void ff_game_cue(void *context, u32 actor, i32 cue, CString motion, u32 attacker) {
   FlyffRuntime *s = context;
-  if (cue == FF_CUE_DIE && actor != ff_player_spec.id) ff_town_ask(&s->asks, FF_REQ_KILL, actor, 0, 0, 0);
   if (cue == FF_CUE_LEVEL) {
     ff_media_level(&s->media);
     log_info("Flaris: level %; % stat points", fmt_i32(s->play.level), fmt_i32(s->play.stat_points));
@@ -55,6 +55,53 @@ static void ff_game_cue(void *context, u32 actor, i32 cue, CString motion, u32 a
     if (attacker == ff_player_spec.id) ff_media_impact(&s->media, s->play.weapon_id);
     else ff_media_mob_impact(&s->media, attacker);
   }
+}
+
+// the sim's swing reached its hit frame: the server decides whether and how hard it lands
+static void ff_town_strike(void *context, i32 mob, u32 serial, i32 slot) {
+  ff_town_ask(&((FlyffRuntime *)context)->asks, FF_REQ_ATTACK, (u32)mob, serial, (u32)slot, 0);
+}
+
+// the server's mobs over the sim's: spawn, position, HP, the hits that landed and the death, animated as they change
+static void ff_town_mobs_client(FlyffRuntime *s) {
+  FfPlay *p = &s->play;
+  TempAllocator ta = tctx_temp_allocator_begin(NULL);
+  b32 *seen = ALLOC_ARRAY(&ta.allocator, b32, p->count);
+  ecs_query_foreach(ecs_query(s->ecs, EcsIn(FfMob)), it) {
+    const FfMob *mobs = ecs_iter_get_component(&it, FfMob, 0);
+    for (i32 k = 0; k < it.count; k++) {
+      const FfMob *m = &mobs[k];
+      if (m->slot >= p->count || m->state == FF_TOWN_MOB_EMPTY) continue;
+      seen[m->slot] = true;
+      FfPlayMob *pm = &p->mobs[m->slot];
+      v3 pos = m->pos;
+      flyff_world_height(pos.x, pos.z, &pos.y);
+      if (pm->serial != m->serial || pm->state == FF_MOB_EMPTY) {
+        pm->serial = m->serial;
+        pm->state = m->state == FF_TOWN_MOB_CORPSE ? FF_MOB_CORPSE : FF_MOB_IDLE;
+        pm->pos = pm->home = pm->destination = pm->damage_anchor = pos;
+        pm->hp = m->hp, pm->max_hp = m->max_hp, pm->impacts_seen = m->hits;
+        pm->motion = NULL, pm->restart = true, pm->moving = pm->pending = pm->swinging = false;
+        continue;
+      }
+      pm->pos = pos;
+      pm->hp = m->hp;
+      if (m->hits != pm->impacts_seen && m->state == FF_TOWN_MOB_ALIVE) {
+        ff_play_mob_motion(p, pm, "MTI_DMG1");
+        ff_play_emit(p, pm->spec->id, FF_CUE_HIT, pm->motion, ff_player_spec.id);
+      }
+      pm->impacts_seen = m->hits;
+      if (m->state == FF_TOWN_MOB_CORPSE && pm->state != FF_MOB_CORPSE) {
+        pm->state = FF_MOB_CORPSE;
+        ff_play_mob_motion(p, pm, "MTI_DIE1");
+        ff_play_emit(p, pm->spec->id, FF_CUE_DIE, pm->motion, ff_player_spec.id);
+        if (p->target == (i32)m->slot) p->target = -1;
+      }
+    }
+  }
+  for (u32 i = 0; i < p->count; ++i)
+    if (!seen[i] && p->mobs[i].state != FF_MOB_CORPSE) p->mobs[i].state = FF_MOB_EMPTY;
+  tctx_temp_allocator_end(ta);
 }
 
 // the server's answer to a request it turned down, as the v15 client shows it
@@ -78,6 +125,7 @@ static void ff_town_character(FlyffRuntime *s, const FfCharacter *c) {
   for (i32 k = 0; k < FF_STAT_COUNT; ++k) *stat[k] = base[k] + s->items.bonus[k];
   p->stat_points = c->stat_points;
   p->skill_points = c->skill_points;
+  p->hp = c->hp, p->mp = c->mp, p->fp = c->fp;
   FfSkills *sk = &s->build.skills;
   for (i32 i = 0; i < FF_JOB_SKILL_COUNT; ++i) {
     sk->level[i] = c->skill[i];
@@ -85,6 +133,30 @@ static void ff_town_character(FlyffRuntime *s, const FfCharacter *c) {
   }
   if (!sk->warning) ff_skills_open(sk, p);
   ff_play_pools(p, false);
+}
+
+// main lane: this machine's guest key from its store (IndexedDB in a browser), made once when there is none; 0 until
+// it is known
+static u64 ff_town_guest(FlyffRuntime *s) {
+  if (s->guest) {
+    if (s->guest_op && os_store_check(s->guest_op) != OS_STORE_PENDING) os_store_release(s->guest_op), s->guest_op = NULL;
+    return s->guest;
+  }
+  if (!s->guest_op) s->guest_op = os_store_read("flaris-guest");
+  if (!s->guest_op) return 0;
+  OsStoreState state = os_store_check(s->guest_op);
+  if (state == OS_STORE_PENDING) return 0;
+  const u8 *value = NULL;
+  if (state == OS_STORE_DONE && os_store_value(s->guest_op, &value) == sizeof s->guest) mem_cpy(&s->guest, value, sizeof s->guest);
+  os_store_release(s->guest_op);
+  s->guest_op = NULL;
+  if (s->guest) return s->guest;
+  u64 key = 0;
+  if (!os_random_bytes(&key, sizeof key)) key = os_time_now() * 0x9e3779b97f4a7c15ull;
+  key |= 1;
+  s->guest_op = os_store_write("flaris-guest", (const u8 *)&key, sizeof key);
+  s->guest = key;
+  return key;
 }
 
 // main lane, before the netcode samples input: the owned avatar's input, then what the server says it holds
@@ -116,27 +188,52 @@ static void ff_town_client(FlyffRuntime *s) {
     s->seen.feed_seq = feed->seq;
   }
   NetTick tick = netcode_client_input_tick(netcode_client(s->net));
+  // the server's place wins when the two have drifted further than its movement bound lets them
+  if (v3_distancesq(body->pos, s->play.position) > 4 * FF_TOWN_MOVE_BUDGET * FF_TOWN_MOVE_BUDGET)
+    s->focus = s->play.position = body->pos;
   if (tick && tick != s->seen.input_tick) {
     s->seen.input_tick = tick;
     in->pos = s->play.position;
     in->yaw = s->heading;
-    ff_town_ask_send(&s->asks, in);
+    u64 guest = s->seen.guest_sent ? 0 : ff_town_guest(s);
+    if (guest) {
+      // the first request names the guest key; everything else waits for it
+      in->op = FF_REQ_GUEST, in->a = (u32)guest, in->b = (u32)(guest >> 32), in->c = in->d = 0;
+      in->request = (NetInputEvent){0};
+      net_input_event_set(&in->request);
+      s->seen.guest_sent = true;
+    } else if (s->seen.guest_sent) ff_town_ask_send(&s->asks, in);
+    else in->request = (NetInputEvent){0};
   }
+  // the coins on the ground are the server's drop set: new ones appear, taken or expired ones go
   for (u32 i = 0; i < FF_TOWN_DROPS; ++i) {
     b32 known = false;
     for (u32 k = 0; k < FF_TOWN_DROPS && !known; ++k) known = s->seen.drops[k] == drops->serial[i];
     if (!drops->serial[i] || known) continue;
     ff_play_place_coin(&s->play, drops->serial[i], drops->amount[i], (v3){drops->x[i], drops->y[i], drops->z[i]});
   }
+  for (FfPlayCoin *c = s->play.coins; c; c = c->next) {
+    b32 live = false;
+    for (u32 k = 0; k < FF_TOWN_DROPS && !live; ++k) live = drops->serial[k] == c->serial;
+    if (!live) c->amount = 0;
+  }
   for (u32 i = 0; i < FF_TOWN_DROPS; ++i) s->seen.drops[i] = drops->serial[i];
+  ff_town_mobs_client(s);
+  if (s->tutorial.completed > MAX(s->seen.tutorial, character->tutorial)) {
+    s->seen.tutorial = s->tutorial.completed;
+    ff_town_ask(&s->asks, FF_REQ_TUTORIAL, (u32)s->tutorial.completed, 0, 0, 0);
+  }
   b32 refused = false;
   for (u32 n = MAX(s->seen.feed_seq, feed->seq > FF_TOWN_FEED ? feed->seq - FF_TOWN_FEED : 0); n < feed->seq; ++n) {
     u32 at = n % FF_TOWN_FEED;
     if (feed->kind[at] == FF_FEED_ITEM) ff_item_ui_logged(&s->items, feed->b[at] > 0 ? "item_add" : "item_remove", feed->a[at], feed->b[at] > 0 ? feed->b[at] : -feed->b[at]);
     if (feed->kind[at] == FF_FEED_PENYA) ff_item_ui_logged(&s->items, "penya", 0, feed->b[at]);
-    if (feed->kind[at] == FF_FEED_EXP) ff_play_gain(&s->play, feed->b[at]);
-    if (feed->kind[at] == FF_FEED_USED) ff_item_ui_used(&s->items, &s->play, feed->a[at]);
-    if (feed->kind[at] == FF_FEED_REFUSED) refused = true, ff_town_refused(s, feed->a[at], feed->b[at]);
+    if (feed->kind[at] == FF_FEED_LEVEL) ff_play_emit(&s->play, ff_player_spec.id, FF_CUE_LEVEL, NULL, 0);
+    if (feed->kind[at] == FF_FEED_USED) ff_item_ui_used(&s->items, feed->a[at]);
+    if (feed->kind[at] == FF_FEED_REFUSED) {
+      refused = true, ff_town_refused(s, feed->a[at], feed->b[at]);
+      for (FfPlayCoin *c = s->play.coins; c; c = c->next) c->asked = false;
+    }
     if (feed->kind[at] == FF_FEED_QUEST)
       log_info("Flaris: server quest % state %", fmt_u32(feed->a[at]), fmt_i32(feed->b[at]));
   }
@@ -168,6 +265,8 @@ static void ff_play_start_session(FlyffRuntime *s, b32 assist) {
   ff_play_preset(&s->play, assist);
   s->play.on_cue = ff_game_cue;
   s->play.cue_context = s;
+  s->play.remote = s->net != NULL;
+  s->play.on_strike = s->net ? ff_town_strike : NULL;
   s->focus = ff_play_start;
   flyff_world_height(s->focus.x, s->focus.z, &s->focus.y);
   s->play.position = s->focus;
@@ -181,7 +280,8 @@ static void ff_play_start_session(FlyffRuntime *s, b32 assist) {
   s->build = (FfBuild){.asks = &s->asks};
   ff_quests_init(&s->quests, (FfQuestHost){s, ff_qh_level, ff_qh_job, ff_qh_sex, ff_qh_gold, ff_qh_exp_percent, ff_qh_item_count,
                                            ff_qh_skill_level, ff_qh_empty_slots, ff_qh_create_item, ff_qh_remove_item,
-                                           ff_qh_add_gold, ff_qh_add_exp, ff_qh_add_skill_points, ff_qh_random, ff_qh_event});
+                                           ff_qh_add_gold, ff_qh_add_exp, ff_qh_add_skill_points, ff_qh_random, ff_qh_event,
+                                           ff_qh_tutorial});
   s->town.quests = &s->quests;
   s->quest_exp = 0;
   if (!ff_coll_ready) ff_collision_init();

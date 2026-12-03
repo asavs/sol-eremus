@@ -15,6 +15,7 @@ typedef struct {
   u32 serial;
   f32 heading, motion_end, attack_ready, impact_at, pause_until, return_start;
   b32 aggressive, moving, pending, swinging, restart;
+  u32 impacts_seen; // remote: the server's hit count last animated
 } FfPlayMob;
 
 typedef struct FfPlayCoin {
@@ -24,6 +25,7 @@ typedef struct FfPlayCoin {
   v3 pos;
   i32 amount;
   f32 expires;
+  b32 asked; // remote: a pickup request is out for it
 } FfPlayCoin;
 
 typedef struct {
@@ -252,7 +254,8 @@ static b32 ff_play_take_coin(FfPlay *s, FfPlayCoin *c) {
   if (!c || ff_play_movement_locked(s) || !ff_play_coin_live(s,c) || !ff_play_coin_in_range(s,c) ||
       s->picked_count == ARRAY_SIZE(s->picked)) return false;
   s->picked[s->picked_count++] = (u32)c->serial;
-  c->amount = 0;
+  if (s->remote) c->asked = true;
+  else c->amount = 0;
   return true;
 }
 
@@ -261,7 +264,7 @@ static b32 ff_play_pickup(FfPlay *s) {
   FfPlayCoin *best=NULL;
   f32 dist=0;
   for (FfPlayCoin *c=s->coins;c;c=c->next) {
-    if (!ff_play_coin_live(s,c) || !ff_play_coin_in_range(s,c)) continue;
+    if (!ff_play_coin_live(s,c) || c->asked || !ff_play_coin_in_range(s,c)) continue;
     f32 d=v3_distancesq(s->position,c->pos);
     if (!best || d<dist) { best=c; dist=d; }
   }

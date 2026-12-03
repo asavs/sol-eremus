@@ -75,7 +75,7 @@ hz_internal void ft_client_open(FtSim *s, u32 k, u32 client_id) {
   c->input_tick = 0;
 }
 
-hz_internal FtSim *ft_create(void) {
+hz_internal FtSim *ft_create(CString roster) {
   TLSFAllocator *tlsf = tlsf_allocator_create(MB(256), MB(8));
   Allocator a = make_tlsf_allocator(tlsf);
   FtSim *s = ALLOC(&a, FtSim);
@@ -85,7 +85,7 @@ hz_internal FtSim *ft_create(void) {
   Allocator al = make_arena_allocator(s->arena);
   s->rng = pcg32_new(42, 11);
   s->sw = ecs_world_create();
-  ff_town_server_init(s->sw, &al);
+  ff_town_server_init(s->sw, &al, roster);
   s->srv = netcode_server_create(&(NetcodeServerDesc){.world = s->sw, .registry = &app_netcode_registry, .max_ghosts = 256,
                                                      .max_connections = FT_MAX * 2, .alloc = &s->a, .max_relevant = 64,
                                                      .play_space = FF_TOWN_SPACE});
@@ -322,13 +322,106 @@ hz_internal b32 ft_quest_done(const FfQuestLog *l, u32 quest) {
 #define FT_SERVER(s, k, T) ecs_component_get((s)->sw, ft_avatar((s), (k)), T)
 #define FT_CLIENT(s, k, T) ecs_component_get((s)->c[k].w, ft_own((s), (k)), T)
 
+// main lane: the connection leaves as ecs_netcode ends one: the ghosts it owned go, NetConnectionLeft stands on its
+// entity for a server tick (ff_town_leave runs on it), then the entity goes
+hz_internal void ft_client_leave(FtSim *s, u32 k) {
+  FtClient *c = &s->c[k];
+  EcsEntity avatar = ft_avatar(s, k);
+  if (avatar) ecs_entity_destroy(s->sw, avatar);
+  netcode_server_connection_remove(s->srv, c->conn);
+  ecs_component_set(s->sw, c->conn_entity, NetConnectionLeft, {0});
+  ft_client_close(s, k);
+}
+
+// every lane: the leave's server tick, then the connection entity is gone
+hz_internal void ft_leave(FtSim *s, u32 k) {
+  if (is_main_thread()) ft_client_leave(s, k);
+  lane_sync();
+  ft_run(s, 2);
+  if (is_main_thread()) ecs_entity_destroy(s->sw, s->c[k].conn_entity);
+  lane_sync();
+}
+
+// a live mob of a spec on the server, nearest the point
+hz_internal i32 ft_mob(FtSim *s, u32 spec, v3 near) {
+  i32 best = -1;
+  f32 dist = 0;
+  ecs_query_foreach(ecs_query(s->sw, EcsIn(FfMob)), it) {
+    const FfMob *m = ecs_iter_get_component(&it, FfMob, 0);
+    for (i32 i = 0; i < it.count; i++) {
+      f32 d = v3_distancesq(m[i].pos, near);
+      if (m[i].spec == spec && m[i].state == FF_TOWN_MOB_ALIVE && (best < 0 || d < dist)) best = (i32)m[i].slot, dist = d;
+    }
+  }
+  return best;
+}
+
+hz_internal const FfMob *ft_mob_get(EcsWorld *w, u32 slot) {
+  ecs_query_foreach(ecs_query(w, EcsIn(FfMob)), it) {
+    const FfMob *m = ecs_iter_get_component(&it, FfMob, 0);
+    for (i32 i = 0; i < it.count; i++)
+      if (m[i].slot == slot) return &m[i];
+  }
+  return NULL;
+}
+
+// every lane: the guide's chapter 16 reported, then TUTORIAL01-03 from Lui to Luda; checks each payout
+hz_internal void ft_tutorial_quests(FtSim *s, u32 k) {
+  local_shared u32 quests[3];
+  if (is_main_thread())
+    quests[0] = ff_quest_id("QUEST_TUTORIAL01"), quests[1] = ff_quest_id("QUEST_TUTORIAL02"), quests[2] = ff_quest_id("QUEST_TUTORIAL03");
+  lane_sync();
+  ft_ask(s, k, FF_REQ_TUTORIAL, 16, 0, 0, 0);
+  static const i32 paid[3] = {100, 600, 1600};
+  for (u32 q = 0; q < 3; ++q) {
+    local_shared i32 giver, ender;
+    if (is_main_thread()) {
+      giver = ft_giver(quests[q]);
+      ender = ft_npc(ff_quest_prop(quests[q])->end_character);
+      test_check_true(giver >= 0 && ender >= 0);
+    }
+    lane_sync();
+    ft_walk(s, k, ft_at_npc(giver));
+    ft_ask(s, k, FF_REQ_QUEST_BEGIN, (u32)giver, quests[q], 0, 0);
+    ft_walk(s, k, ft_at_npc(ender));
+    ft_ask(s, k, FF_REQ_QUEST_END, (u32)ender, quests[q], 0, 0);
+    if (is_main_thread()) {
+      const FfQuestLog *log = FT_SERVER(s, k, FfQuestLog);
+      i32 penya = FT_SERVER(s, k, FfPurse)->penya;
+      test_check_true(ft_quest_done(log, quests[q]) && log->count == 0);
+      test_check_true(penya == paid[q] && FT_CLIENT(s, k, FfPurse)->penya == penya);
+    }
+    lane_sync();
+  }
+  if (is_main_thread()) {
+    // +4, +5 and +5 experience: exactly level 2's 14 (expTable.inc:5-7)
+    const FfCharacter *c = FT_SERVER(s, k, FfCharacter);
+    test_check_true(c->level == 2 && c->xp == 0);
+  }
+  lane_sync();
+}
+
+// every lane: client k walks to Luda and buys the Long Sword; checks the 190 Penya
+hz_internal void ft_buy_sword(FtSim *s, u32 k) {
+  local_shared i32 luda, stock;
+  if (is_main_thread()) luda = ft_npc("MaFl_Luda"), stock = ft_stock("MaFl_Luda", "II_WEA_SWO_LONG");
+  lane_sync();
+  ft_walk(s, k, ft_at_npc(luda));
+  ft_ask(s, k, FF_REQ_BUY, (u32)luda, (u32)stock, 0, 1);
+  if (is_main_thread()) {
+    const FfPurse *p = FT_SERVER(s, k, FfPurse);
+    test_check_true(p->penya == 1600 - 190 && ft_bag_count(p, ff_item_id("II_WEA_SWO_LONG")) == 1);
+  }
+  lane_sync();
+}
+
 // a fresh Vagrant asks for a Long Sword from across town, then at Luda with no Penya: both refused, nothing changes
 void test_ff_town_refusals(void) {
   local_shared FtSim *s;
   local_shared FfPurse before;
   local_shared i32 luda, sword;
   if (is_main_thread()) {
-    s = ft_create();
+    s = ft_create(NULL);
     ft_client_open(s, 0, 2001u);
     luda = ft_npc("MaFl_Luda");
     sword = ft_stock("MaFl_Luda", "II_WEA_SWO_LONG");
@@ -339,6 +432,9 @@ void test_ff_town_refusals(void) {
     test_check_true(luda >= 0 && sword >= 0 && ft_avatar(s, 0) && ft_own(s, 0));
     before = *FT_SERVER(s, 0, FfPurse);
     test_check_true(before.penya == 0 && ft_bag_count(&before, ff_item_id("II_GEN_FOO_INS_LOLLIPOP")) == 3);
+    // BASE_VALUE_TBL: four 15s and full pools
+    const FfCharacter *c = FT_SERVER(s, 0, FfCharacter);
+    test_check_true(c->level == 1 && c->str == 15 && c->sta == 15 && c->dex == 15 && c->intl == 15 && c->hp > 0);
   }
   lane_sync();
   ft_ask(s, 0, FF_REQ_BUY, (u32)luda, (u32)sword, 0, 1);
@@ -347,7 +443,7 @@ void test_ff_town_refusals(void) {
     test_check_true(memcmp(FT_SERVER(s, 0, FfPurse), &before, sizeof before) == 0);
   }
   lane_sync();
-  // a quest asked for from across town, and one ended that never began: no quest state anywhere
+  // a quest asked for from across town, one before the guide reached chapter 16, and one ended that never began
   local_shared u32 first;
   local_shared i32 giver;
   if (is_main_thread()) first = ff_quest_id("QUEST_TUTORIAL01"), giver = ft_giver(first);
@@ -359,12 +455,23 @@ void test_ff_town_refusals(void) {
   }
   lane_sync();
   ft_walk(s, 0, ft_at_npc(giver));
+  ft_ask(s, 0, FF_REQ_TUTORIAL, 15, 0, 0, 0);
+  ft_ask(s, 0, FF_REQ_QUEST_BEGIN, (u32)giver, first, 0, 0);
+  if (is_main_thread()) {
+    test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_QUEST_CONDITION);
+    test_check_true(FT_SERVER(s, 0, FfQuestLog)->count == 0);
+  }
+  lane_sync();
   ft_ask(s, 0, FF_REQ_QUEST_END, (u32)giver, first, 0, 0);
   if (is_main_thread()) {
     test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_QUEST_CONDITION);
     test_check_true(FT_SERVER(s, 0, FfQuestLog)->count == 0 && FT_SERVER(s, 0, FfQuestLog)->done_count == 0);
     test_check_true(memcmp(FT_SERVER(s, 0, FfPurse), &before, sizeof before) == 0);
   }
+  lane_sync();
+  ft_ask(s, 0, FF_REQ_TUTORIAL, 16, 0, 0, 0);
+  ft_ask(s, 0, FF_REQ_QUEST_BEGIN, (u32)giver, first, 0, 0);
+  if (is_main_thread()) test_check_true(FT_SERVER(s, 0, FfQuestLog)->count == 1 && FT_CLIENT(s, 0, FfQuestLog)->count == 1);
   lane_sync();
   ft_walk(s, 0, ft_at_npc(luda));
   ft_ask(s, 0, FF_REQ_BUY, (u32)luda, (u32)sword, 0, 1);
@@ -373,56 +480,39 @@ void test_ff_town_refusals(void) {
     test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_LACKMONEY);
     test_check_true(memcmp(FT_SERVER(s, 0, FfPurse), &before, sizeof before) == 0);
     test_check_true(memcmp(FT_CLIENT(s, 0, FfPurse), &before, sizeof before) == 0);
+    // the server's dice cover a quest drop's 3,000,000,000: about a tenth under 300,000,000, most past 2^24
+    u64 rng = 7;
+    u32 low = 0, high = 0;
+    for (u32 i = 0; i < 10000; ++i) {
+      u32 r = ff_town_roll(&rng, 3000000000u);
+      low += r < 300000000u, high += r > 16777215u;
+    }
+    test_check_true(low > 800 && low < 1200 && high > 9900);
     ft_destroy(s);
   }
   lane_sync();
 }
 
-// one character, start to finish: S300-S302 from Lui to Luda, the Penya they pay, the Long Sword bought and worn, a
-// Small Aibatt killed, the bag filled until a purchase is refused, and all of it back after a reconnect
+// one character, start to finish: the guide's chapter, S300-S302 from Lui to Luda, points spent on the server, the
+// Long Sword bought and worn, a Small Aibatt fought down by server-resolved swings, its drop picked up, the bag
+// filled until a purchase is refused, and all of it back after the connection leaves and joins again
 void test_ff_town_vagrant(void) {
   local_shared FtSim *s;
-  local_shared u32 quests[3], sword, boots;
-  local_shared i32 luda, stock_sword, stock_boots;
+  local_shared u32 sword, boots;
+  local_shared i32 luda, stock_boots;
   local_shared FfPurse kept;
   local_shared FfCharacter grown;
-  local_shared i64 xp;
   if (is_main_thread()) {
-    s = ft_create();
+    s = ft_create(NULL);
     ft_client_open(s, 0, 3001u);
-    quests[0] = ff_quest_id("QUEST_TUTORIAL01");
-    quests[1] = ff_quest_id("QUEST_TUTORIAL02");
-    quests[2] = ff_quest_id("QUEST_TUTORIAL03");
     luda = ft_npc("MaFl_Luda");
     sword = ff_item_id("II_WEA_SWO_LONG");
     boots = ff_item_id("II_ARM_M_VAG_BOOTS01");
-    stock_sword = ft_stock("MaFl_Luda", "II_WEA_SWO_LONG");
     stock_boots = ft_stock("MaFl_Luda", "II_ARM_M_VAG_BOOTS01");
   }
   lane_sync();
   ft_run(s, 60);
-  static const i32 paid[3] = {100, 600, 1600};
-  for (u32 q = 0; q < 3; ++q) {
-    local_shared i32 giver, ender;
-    if (is_main_thread()) {
-      giver = ft_giver(quests[q]);
-      ender = ft_npc(ff_quest_prop(quests[q])->end_character);
-      test_check_true(giver >= 0 && ender >= 0);
-    }
-    lane_sync();
-    ft_walk(s, 0, ft_at_npc(giver));
-    ft_ask(s, 0, FF_REQ_QUEST_BEGIN, (u32)giver, quests[q], 0, 0);
-    ft_walk(s, 0, ft_at_npc(ender));
-    ft_ask(s, 0, FF_REQ_QUEST_END, (u32)ender, quests[q], 0, 0);
-    if (is_main_thread()) {
-      const FfQuestLog *log = FT_SERVER(s, 0, FfQuestLog);
-      i32 penya = FT_SERVER(s, 0, FfPurse)->penya;
-      test_check_true(ft_quest_done(log, quests[q]) && log->count == 0);
-      test_check_true(penya == paid[q] && FT_CLIENT(s, 0, FfPurse)->penya == penya);
-    }
-    lane_sync();
-  }
-  // level 2's points spent through the server: one STR, the first job skill, and a refused overspend
+  ft_tutorial_quests(s, 0);
   local_shared FfCharacter c0;
   if (is_main_thread()) c0 = *FT_SERVER(s, 0, FfCharacter);
   lane_sync();
@@ -431,20 +521,17 @@ void test_ff_town_vagrant(void) {
   ft_ask(s, 0, FF_REQ_SKILLS, 1, 0, 0, 0);
   if (is_main_thread()) {
     const FfCharacter *c = FT_SERVER(s, 0, FfCharacter);
-    test_check_true(c0.level == 2 && c0.str == 15 && c0.stat_points > 0 && c0.skill_points >= ff_job_skills[0].points);
+    test_check_true(c0.str == 15 && c0.stat_points > 0 && c0.skill_points >= ff_job_skills[0].points);
     test_check_true(c->str == 16 && c->intl == 15 && c->stat_points == c0.stat_points - 1);
     test_check_true(c->skill[0] == 1 && c->skill_points == c0.skill_points - ff_job_skills[0].points);
-    test_check_true(memcmp(FT_CLIENT(s, 0, FfCharacter), c, sizeof *c) == 0);
   }
   lane_sync();
-  ft_walk(s, 0, ft_at_npc(luda));
-  ft_ask(s, 0, FF_REQ_BUY, (u32)luda, (u32)stock_sword, 0, 1);
+  ft_run(s, 10);
+  if (is_main_thread()) test_check_true(memcmp(FT_CLIENT(s, 0, FfCharacter), FT_SERVER(s, 0, FfCharacter), sizeof(FfCharacter)) == 0);
+  lane_sync();
+  ft_buy_sword(s, 0);
   local_shared i32 slot;
-  if (is_main_thread()) {
-    const FfPurse *p = FT_SERVER(s, 0, FfPurse);
-    test_check_true(p->penya == 1600 - 190 && ft_bag_count(p, sword) == 1);
-    slot = ft_bag_slot(p, sword);
-  }
+  if (is_main_thread()) slot = ft_bag_slot(FT_SERVER(s, 0, FfPurse), sword);
   lane_sync();
   ft_ask(s, 0, FF_REQ_USE, (u32)slot, 0, 0, 0);
   if (is_main_thread()) {
@@ -458,40 +545,77 @@ void test_ff_town_vagrant(void) {
   if (is_main_thread()) {
     test_check_true(ft_bag_count(FT_SERVER(s, 0, FfPurse), ff_item_id("II_GEN_FOO_INS_LOLLIPOP")) == 2);
     test_check_true(ft_bag_count(FT_CLIENT(s, 0, FfPurse), ff_item_id("II_GEN_FOO_INS_LOLLIPOP")) == 2);
-    xp = FT_SERVER(s, 0, FfCharacter)->xp + FT_SERVER(s, 0, FfCharacter)->level * 1000000ll;
   }
   lane_sync();
-  ft_walk(s, 0, (v3){ff_spawn_specs[0].x, ff_spawn_specs[0].y, ff_spawn_specs[0].z});
-  ft_ask(s, 0, FF_REQ_KILL, ff_mob_specs[0].id, 0, 0, 0);
+  // a Small Aibatt: swings from Luda are out of reach; at its side the server resolves each one until it dies
+  local_shared i32 mob;
+  local_shared u32 serial;
+  local_shared v3 at;
+  if (is_main_thread()) {
+    test_check_true(cstr_equal(ff_mob_specs[0].name, "Small Aibatt"));
+    mob = ft_mob(s, 0, ff_npcs[luda].position);
+    test_check_true(mob >= 0);
+    const FfMob *m = ft_mob_get(s->sw, (u32)mob);
+    serial = m->serial, at = m->pos;
+  }
+  lane_sync();
+  ft_ask(s, 0, FF_REQ_ATTACK, (u32)mob, serial, 0, 0);
+  if (is_main_thread()) {
+    test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_RANGE);
+    test_check_true(ft_mob_get(s->sw, (u32)mob)->hp == ft_mob_get(s->sw, (u32)mob)->max_hp);
+  }
+  lane_sync();
+  ft_walk(s, 0, v3_add(at, (v3){1.0f, 0.0f, 0.0f}));
+  // two swings an input tick apart: the second comes before the first one's clip is over
+  if (is_main_thread()) {
+    ff_town_ask(&s->c[0].asks, FF_REQ_ATTACK, (u32)mob, serial, 0, 0);
+    ff_town_ask(&s->c[0].asks, FF_REQ_ATTACK, (u32)mob, serial, 0, 0);
+  }
+  lane_sync();
+  ft_run(s, 30);
+  if (is_main_thread()) test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_TOOFAST);
+  lane_sync();
+  local_shared u32 swings;
+  for (swings = 0; swings < 80; ++swings) {
+    local_shared b32 alive;
+    if (is_main_thread()) alive = ft_mob_get(s->sw, (u32)mob)->state == FF_TOWN_MOB_ALIVE;
+    lane_sync();
+    if (!alive) break;
+    ft_ask(s, 0, FF_REQ_ATTACK, (u32)mob, serial, 0, 0);
+  }
   local_shared u32 drop;
-  local_shared v3 drop_at;
   local_shared i32 drop_amount;
   if (is_main_thread()) {
+    const FfMob *m = ft_mob_get(s->sw, (u32)mob);
+    test_check_true(m->state == FF_TOWN_MOB_CORPSE && m->hp == 0 && m->hits > 0);
+    const FfMob *seen = ft_mob_get(s->c[0].w, (u32)mob);
+    test_check_true(seen && seen->state == FF_TOWN_MOB_CORPSE);
+    // DoDie at level 2 on a level-1 mob: 2 experience times 0.7, truncated (Mover.cpp:5992-6025), and a sure drop of
+    // 6, 7 or 8 Penya where it fell
     const FfCharacter *c = FT_SERVER(s, 0, FfCharacter);
-    test_check_true(cstr_equal(ff_mob_specs[0].name, "Small Aibatt"));
-    test_check_true(c->xp + c->level * 1000000ll > xp);
+    test_check_true(c->level == 2 && c->xp == 1);
     const FfDrops *d = FT_SERVER(s, 0, FfDrops);
     drop = 0;
     for (u32 i = 0; i < FF_TOWN_DROPS; ++i)
-      if (d->serial[i]) drop = d->serial[i], drop_at = (v3){d->x[i], d->y[i], d->z[i]}, drop_amount = d->amount[i];
+      if (d->serial[i]) {
+        drop = d->serial[i], drop_amount = d->amount[i];
+        test_check_true(d->x[i] == m->pos.x && d->z[i] == m->pos.z);
+      }
+    test_check_true(drop && drop_amount >= 6 && drop_amount <= 8);
+    const FfDrops *cd = FT_CLIENT(s, 0, FfDrops);
+    test_check_true(memcmp(cd->serial, d->serial, sizeof d->serial) == 0 && memcmp(cd->amount, d->amount, sizeof d->amount) == 0);
   }
   lane_sync();
-  // a second kill half a second later still counts: DoDie has no rate limit
-  local_shared i64 xp1;
-  if (is_main_thread()) xp1 = FT_SERVER(s, 0, FfCharacter)->xp + FT_SERVER(s, 0, FfCharacter)->level * 1000000ll;
+  ft_ask(s, 0, FF_REQ_ATTACK, (u32)mob, serial, 0, 0);
+  if (is_main_thread()) test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_TARGET);
   lane_sync();
-  ft_ask(s, 0, FF_REQ_KILL, ff_mob_specs[0].id, 0, 0, 0);
+  ft_ask(s, 0, FF_REQ_PICKUP, drop, 0, 0, 0);
+  ft_ask(s, 0, FF_REQ_PICKUP, drop, 0, 0, 0);
   if (is_main_thread()) {
-    test_check_true(FT_SERVER(s, 0, FfCharacter)->xp + FT_SERVER(s, 0, FfCharacter)->level * 1000000ll > xp1);
-    test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) != FF_TID_TOOFAST);
+    test_check_true(FT_SERVER(s, 0, FfPurse)->penya == 1410 + drop_amount);
+    test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_INVALID);
   }
   lane_sync();
-  if (drop) {
-    ft_walk(s, 0, drop_at);
-    ft_ask(s, 0, FF_REQ_PICKUP, drop, 0, 0, 0);
-    if (is_main_thread()) test_check_true(FT_SERVER(s, 0, FfPurse)->penya == 1410 + drop_amount);
-    lane_sync();
-  }
   ft_walk(s, 0, ft_at_npc(luda));
   local_shared i32 free_slots;
   if (is_main_thread()) free_slots = ft_bag_free(FT_SERVER(s, 0, FfPurse));
@@ -508,24 +632,98 @@ void test_ff_town_vagrant(void) {
     test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_LACKSPACE);
     test_check_true(memcmp(FT_SERVER(s, 0, FfPurse), &kept, sizeof kept) == 0);
     grown = *FT_SERVER(s, 0, FfCharacter);
-    // the connection leaves: its avatar goes, the roster keeps the character
-    netcode_server_connection_remove(s->srv, s->c[0].conn);
-    ecs_entity_destroy(s->sw, ft_avatar(s, 0));
-    ecs_entity_destroy(s->sw, s->c[0].conn_entity);
-    ft_client_close(s, 0);
   }
   lane_sync();
-  ft_run(s, 30);
-  if (is_main_thread()) ft_client_open(s, 0, 3001u);
+  ft_leave(s, 0);
+  if (is_main_thread()) {
+    test_check_true(!ft_avatar(s, 0));
+    ft_client_open(s, 0, 3001u);
+  }
   lane_sync();
   ft_run(s, 90);
   if (is_main_thread()) {
     test_check_true(memcmp(FT_SERVER(s, 0, FfPurse), &kept, sizeof kept) == 0);
     test_check_true(memcmp(FT_CLIENT(s, 0, FfPurse), &kept, sizeof kept) == 0);
     test_check_true(memcmp(FT_SERVER(s, 0, FfCharacter), &grown, sizeof grown) == 0);
+    test_check_true(memcmp(FT_CLIENT(s, 0, FfCharacter), &grown, sizeof grown) == 0);
     test_check_true(FT_CLIENT(s, 0, FfGear)->item[FF_PARTS_RWEAPON] == sword);
-    test_check_true(ft_quest_done(FT_CLIENT(s, 0, FfQuestLog), quests[2]));
+    test_check_true(ft_quest_done(FT_CLIENT(s, 0, FfQuestLog), ff_quest_id("QUEST_TUTORIAL03")));
     test_check_true(v3_distancesq(FT_SERVER(s, 0, FfBody)->pos, ff_npcs[luda].position) < FF_TOWN_MENU_RANGE_SQ);
+    ft_destroy(s);
+  }
+  lane_sync();
+}
+
+// two players: the other sees the avatar and its gear, never its purse, bank, quest log or feed
+void test_ff_town_privacy(void) {
+  local_shared FtSim *s;
+  if (is_main_thread()) {
+    s = ft_create(NULL);
+    ft_client_open(s, 0, 5001u);
+    ft_client_open(s, 1, 5002u);
+  }
+  lane_sync();
+  ft_run(s, 120);
+  if (is_main_thread()) {
+    u32 ghost = ecs_component_get(s->sw, ft_avatar(s, 0), NetGhost)->id;
+    EcsEntity other = 0;
+    ecs_query_foreach(ecs_query(s->c[1].w, EcsIn(NetGhost), EcsWith(FfBody)), it) {
+      const NetGhost *g = ecs_iter_get_component(&it, NetGhost, 0);
+      for (i32 i = 0; i < it.count; i++)
+        if (g[i].id == ghost) other = it.entities[i];
+    }
+    test_check_true(other != 0);
+    test_check_true(ecs_component_get(s->c[1].w, other, FfGear) != NULL);
+    test_check_true(!ecs_component_get(s->c[1].w, other, FfPurse) || !memcmp(ecs_component_get(s->c[1].w, other, FfPurse), &(FfPurse){0}, sizeof(FfPurse)));
+    test_check_true(!ecs_component_get(s->c[1].w, other, FfQuestLog) || ecs_component_get(s->c[1].w, other, FfQuestLog)->done_count == 0);
+    test_check_true(ecs_component_get(s->c[0].w, ft_own(s, 0), FfPurse)->item[0] != 0);
+    ft_destroy(s);
+  }
+  lane_sync();
+}
+
+// the server stops and starts again: the roster on disk brings the sword and the Penya back to the guest key, under a
+// new client id; a second connection with the same key while the first plays gets a new character
+void test_ff_town_restart(void) {
+  local_shared FtSim *s;
+  local_shared CString path;
+  local_shared FfPurse kept;
+  const u64 guest = 0x1234567890abcdefull;
+  if (is_main_thread()) {
+    path = "out/ff_town_roster_test.bin";
+    os_write_file_atomic(path, (const u8 *)"", 0, 0);
+    s = ft_create(path);
+    ft_client_open(s, 0, 6001u);
+  }
+  lane_sync();
+  ft_run(s, 60);
+  ft_ask(s, 0, FF_REQ_GUEST, (u32)guest, (u32)(guest >> 32), 0, 0);
+  ft_tutorial_quests(s, 0);
+  ft_buy_sword(s, 0);
+  if (is_main_thread()) {
+    kept = *FT_SERVER(s, 0, FfPurse);
+    ft_client_open(s, 1, 6002u);
+  }
+  lane_sync();
+  ft_run(s, 60);
+  ft_ask(s, 1, FF_REQ_GUEST, (u32)guest, (u32)(guest >> 32), 0, 0);
+  if (is_main_thread()) test_check_true(FT_SERVER(s, 1, FfPurse)->penya == 0);
+  lane_sync();
+  ft_leave(s, 1);
+  ft_leave(s, 0);
+  if (is_main_thread()) {
+    ft_destroy(s);
+    s = ft_create(path);
+    ft_client_open(s, 0, 6003u);
+  }
+  lane_sync();
+  ft_run(s, 60);
+  ft_ask(s, 0, FF_REQ_GUEST, (u32)guest, (u32)(guest >> 32), 0, 0);
+  ft_run(s, 30);
+  if (is_main_thread()) {
+    test_check_true(memcmp(FT_SERVER(s, 0, FfPurse), &kept, sizeof kept) == 0);
+    test_check_true(memcmp(FT_CLIENT(s, 0, FfPurse), &kept, sizeof kept) == 0);
+    test_check_true(ft_bag_count(FT_CLIENT(s, 0, FfPurse), ff_item_id("II_WEA_SWO_LONG")) == 1 && kept.penya == 1410);
     ft_destroy(s);
   }
   lane_sync();

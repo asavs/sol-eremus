@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[3]
 
 DEFINES = {"JOB_VAGRANT": 0, "JOB_ASSIST": 3, "IK1_WEAPON": 1, "IK1_ARMOR": 2, "IK1_GENERAL": 3, "IK2_FOOD": 14,
            "IK2_POTION": 12, "IK2_REFRESHER": 11, "IK2_SKILL": 31, "IK3_ARROW": 60, "IK3_BOW": 12, "IK3_SHIELD": 16,
-           "IK3_PILL": 59, "IK3_EVENTMAIN": 42, "IK3_QUEST": 43, "IK3_LINK": 104, "IK3_BCHARM": 55, "IK3_RCHARM": 56, "DST_HP": 38,
+           "IK3_PILL": 59, "IK3_EVENTMAIN": 42, "IK3_QUEST": 43, "IK3_LINK": 104, "IK3_BCHARM": 55, "IK3_RCHARM": 56, "DST_HP": 38, "DST_STR": 1, "DST_DEX": 2, "DST_INT": 3, "DST_STA": 4, "DST_ADJDEF": 26, "IK2_ARMOR": 7, "IK2_ARMORETC": 8,
            "DST_MP": 39, "DST_FP": 40, "PARTS_RIDE": 13, "HD_ONE": 1, "HD_TWO": 2, "SEX_MALE": 0, "SEX_FEMALE": 1}
 
 # id, symbol, kind1, kind2, kind3, job, parts, sex, item level, cost, pack, endurance, dst, adj, cool, handed,

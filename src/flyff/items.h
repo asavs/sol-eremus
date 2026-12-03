@@ -243,6 +243,29 @@ static i32 ff_items_cool_group(const FfItemProp *p) {
   return p->kind2 == FF_IK2_SKILL ? 3 : 0;
 }
 
+// CMover::SetDestParamEquip / ResetDestParamEquip (MoverEquip.cpp:2135, :2216) for STR, STA, DEX, INT and ADJDEF,
+// SumEquipDefenseAbility (MoverParam.cpp:1919) over armor, and the right hand's ability range
+typedef struct {
+  i32 stat[4], adj_def, armor_min, armor_max, weapon_min, weapon_max;
+} FfItemsBonus;
+
+static FfItemsBonus ff_items_bonus(const FfItems *s) {
+  static const i32 dst[5] = {FF_DST_STR, FF_DST_STA, FF_DST_DEX, FF_DST_INT, FF_DST_ADJDEF};
+  FfItemsBonus b = {0};
+  for (i32 part = 0; part < FF_PARTS_MAX; ++part) {
+    const FfItemProp *e = ff_item_prop(s->equip[part].item);
+    if (!e) continue;
+    if (e->kind2 == FF_IK2_ARMOR || e->kind2 == FF_IK2_ARMORETC) b.armor_min += e->ability_min, b.armor_max += e->ability_max;
+    for (i32 i = 0; i < 3; ++i)
+      for (i32 k = 0; k < 5; ++k)
+        if (e->dst[i] == dst[k]) *(k < 4 ? &b.stat[k] : &b.adj_def) += e->adj[i];
+  }
+  const FfItemProp *w = ff_item_prop(s->equip[FF_PARTS_RWEAPON].item);
+  b.weapon_min = w ? w->ability_min : 0;
+  b.weapon_max = w ? w->ability_max : 0;
+  return b;
+}
+
 // CMover::DoUseItemFood (MoverSkill.cpp:3054): the Super Hotdog fills every pool; otherwise each HP/MP/FP dest
 // heals, 30% past dwAbilityMin; DoUseItemFood_SM (dwCircleTime) and non-pool DoApplySkill buffs are refused
 static b32 ff_items_food(const FfItemProp *p, FfItemsWearer w) {
@@ -354,7 +377,8 @@ static i32 ff_items_bank_get(FfItems *s, u32 bank, u32 slot, i32 count) {
 // CDPSrvr::OnPutGoldBank / OnGetGoldBank (DPSrvr.cpp:3846, 3898); a positive amount deposits
 static b32 ff_items_bank_penya(FfItems *s, u32 bank, i32 amount) {
   if (bank >= FF_BANK_SLOTS || !amount) return false;
-  i32 move = amount > 0 ? MIN(amount, s->penya) : -MIN(-amount, s->bank_penya[bank]);
+  i64 want = amount;
+  i32 move = want > 0 ? (i32)MIN(want, (i64)s->penya) : -(i32)MIN(-want, (i64)s->bank_penya[bank]);
   if ((i64)s->bank_penya[bank] + move > 2147483647 || !ff_items_add_penya(s, -move)) return false;
   s->bank_penya[bank] += move;
   return true;

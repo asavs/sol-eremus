@@ -18,4 +18,6 @@ void test_app_register(void) {
   app_register_types();
   REGISTER_TEST_MULTICORE(test_ff_town_refusals);
   REGISTER_TEST_MULTICORE(test_ff_town_vagrant);
+  REGISTER_TEST_MULTICORE(test_ff_town_privacy);
+  REGISTER_TEST_MULTICORE(test_ff_town_restart);
 }

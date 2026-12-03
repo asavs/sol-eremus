@@ -63,24 +63,13 @@ static FfItemsWearer ff_item_ui_wearer(FfItemUi *u, FfPlay *p) {
 // CMover::SetDestParamEquip / ResetDestParamEquip (MoverEquip.cpp:2135, :2216) for the stats the sim reads,
 // SumEquipDefenseAbility (MoverParam.cpp:1919) over armor, and the right hand's ability range
 static void ff_item_ui_stats(FfItemUi *u, FfPlay *p) {
-  static const i32 dst[5] = {FF_DST_STR, FF_DST_STA, FF_DST_DEX, FF_DST_INT, FF_DST_ADJDEF};
-  i32 bonus[5] = {0}, armor_min = 0, armor_max = 0;
-  for (i32 part = 0; part < FF_PARTS_MAX; ++part) {
-    const FfItemProp *e = ff_item_prop(u->items.equip[part].item);
-    if (!e) continue;
-    if (e->kind2 == FF_IK2_ARMOR || e->kind2 == FF_IK2_ARMORETC) armor_min += e->ability_min, armor_max += e->ability_max;
-    for (i32 i = 0; i < 3; ++i)
-      for (i32 k = 0; k < 5; ++k)
-        if (e->dst[i] == dst[k]) bonus[k] += e->adj[i];
-  }
+  FfItemsBonus b = ff_items_bonus(&u->items);
   i32 *stats[4] = {&p->strength, &p->stamina, &p->dexterity, &p->intelligence};
-  for (i32 k = 0; k < 4; ++k) *stats[k] += bonus[k] - u->bonus[k], u->bonus[k] = bonus[k];
-  p->adj_def = bonus[4];
-  p->armor_min = armor_min, p->armor_max = armor_max;
-  u32 weapon = u->items.equip[FF_PARTS_RWEAPON].item;
-  const FfItemProp *w = ff_item_prop(weapon);
-  p->weapon_id = weapon;
-  ff_play_weapon(p, w ? w->ability_min : 0, w ? w->ability_max : 0);
+  for (i32 k = 0; k < 4; ++k) *stats[k] += b.stat[k] - u->bonus[k], u->bonus[k] = b.stat[k];
+  p->adj_def = b.adj_def;
+  p->armor_min = b.armor_min, p->armor_max = b.armor_max;
+  p->weapon_id = u->items.equip[FF_PARTS_RWEAPON].item;
+  ff_play_weapon(p, b.weapon_min, b.weapon_max);
   p->defense = ff_play_defense(p);
   ff_play_pools(p, false);
 }
@@ -273,16 +262,10 @@ static void ff_item_ui_use(FfItemUi *u, FfPlay *p, i32 slot) {
   ff_town_ask(u->asks, FF_REQ_USE, (u32)slot, 0, 0, 0);
 }
 
-// the server spent a consumable: its heal lands on the pools the client's combat keeps (ff_items_use)
-static void ff_item_ui_used(FfItemUi *u, FfPlay *p, u32 item) {
+// the server spent a consumable and healed the character's pools, which replicate with it
+static void ff_item_ui_used(FfItemUi *u, u32 item) {
   const FfItemProp *ip = ff_item_prop(item);
-  if (!ip) return;
-  FfItemsWearer w = ff_item_ui_wearer(u, p);
-  if (ip->circle_time != -1 && ip->kind2 != FF_IK2_FOOD) {
-    i32 at = ip->kind2 == FF_IK2_REFRESHER ? 1 : 2;
-    *w.points[at] = w.max_points[at];
-  } else ff_items_food(ip, w);
-  if (!ip->permanence) ff_item_ui_logged(u, "item_remove", item, 1);
+  if (ip && !ip->permanence) ff_item_ui_logged(u, "item_remove", item, 1);
 }
 
 static void ff_item_ui_take_off(FfItemUi *u, i32 part) {

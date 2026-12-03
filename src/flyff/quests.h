@@ -72,6 +72,7 @@ typedef struct {
   void (*add_skill_points)(void *ctx, i32 amount);
   u32 (*random)(void *ctx, u32 bound);
   void (*event)(void *ctx, CString kind, u32 quest, i32 a, i32 b);
+  i32 (*tutorial_state)(void *ctx); // CMover::GetTutorialState; a host without one is at state 0
 } FfQuestHost;
 
 typedef struct {
@@ -230,7 +231,8 @@ static b32 ff_quest_begin_check(FfQuests *q, u32 id, b32 next_level) {
   if (!ff_quest_items_hold(h, p->begin_not_first, p->begin_not_count, true)) return false;
   if (p->disguise != 0 && p->disguise != -1) return false;
   if (p->pet_exp != 0 || p->pet_level != -1) return false;
-  // Mover.cpp L9970-9974 compares the tutorial state, but the reference traces show the tutorial quests offered at state 0
+  // Mover.cpp L9970-9974
+  if (p->tutorial_state != -1 && (h->tutorial_state ? h->tutorial_state(h->ctx) : 0) < p->tutorial_state) return false;
   return ff_quest_items_hold(h, p->begin_items_first, p->begin_items_count, false);
 }
 

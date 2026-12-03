@@ -18,7 +18,7 @@
 #define FF_TOWN_FEED 16
 #define FF_TOWN_DROPS 16
 #define FF_TOWN_SKILLS 4    // job skills a FF_REQ_SKILLS carries
-#define FF_TOWN_SPAWNS 16   // spawn regions the kill check tracks
+#define FF_TOWN_MOBS 128    // mob ghosts the spawn regions hold at most
 
 // requests: FfInput.op, with a..d its arguments
 enum {
@@ -32,10 +32,12 @@ enum {
   FF_REQ_BANK_PENYA, // a npc, b bank, c Penya as i32 bits: positive deposits
   FF_REQ_QUEST_BEGIN, // a npc, b quest (__QuestBeginYes)
   FF_REQ_QUEST_END,   // a npc, b quest (__QuestEndComplete)
-  FF_REQ_KILL,        // a mover id the client's combat killed
+  FF_REQ_ATTACK,      // a mob slot, b its spawn serial, c 0 a swing or 1 Clean Hit (ff_play_action)
   FF_REQ_PICKUP,      // a drop serial
   FF_REQ_STATS,       // a..d STR, STA, DEX, INT to add (OnModifyStatus)
   FF_REQ_SKILLS,      // a..d the job skills' new levels (OnDoUseSkillPoint)
+  FF_REQ_TUTORIAL,    // a the guide chapter reached (OnTutorialState)
+  FF_REQ_GUEST,       // a, b the low and high half of the guest key this browser or machine keeps
   FF_REQ_COUNT,
 };
 
@@ -60,7 +62,9 @@ enum {
   FF_TID_QUEST_CONDITION,
   FF_TID_QUEST_NOSPACE,     // TID_QUEST_NOINVENTORYSPACE
   FF_TID_CANNOT_EQUIP,
-  FF_TID_TOOFAST,           // more kills than the spawn region holds
+  FF_TID_TOOFAST,           // a swing before the last one finished
+  FF_TID_TARGET,            // the mob is gone, dead or respawned
+  FF_TID_SKILL,             // the skill is not learned, not reached or its FP/MP is short
 };
 
 // Penya, the bag and the consumable timers: CMover::m_dwGold and m_Inventory, its owner only
@@ -93,6 +97,7 @@ HZ_REFLECT()
 NET_COMPONENT()
 typedef struct FfGear {
   u32 item[FF_TOWN_PARTS];
+  i32 count[FF_TOWN_PARTS];
   i32 hitpoint[FF_TOWN_PARTS];
 } FfGear;
 
@@ -106,6 +111,8 @@ typedef struct FfCharacter {
   i32 stat_points, skill_points;
   i32 str, sta, dex, intl;
   i32 skill[FF_TOWN_SKILLS];
+  i32 hp, mp, fp;
+  i32 tutorial; // CMover::m_nTutorialState
 } FfCharacter;
 
 // CMover::m_aQuest and m_aCompleteQuest, its owner only
@@ -171,11 +178,27 @@ typedef struct FfInput {
 ECS_COMPONENT_TYPEDEF(FfAvatar);
 HZ_REFLECT()
 typedef struct FfAvatar {
-  u32 connection, slot, rng;
+  u32 connection, slot;
+  b32 verified; // the roster key is the connection's verified Kaigen player
+  b32 claimed;  // its one guest key has been weighed
   f32 budget; // metres the next inputs may move
-  f64 kills_at;                // when kills[] last drained
-  f32 kills[FF_TOWN_SPAWNS];   // kills credited per spawn region, draining at its respawn rate
+  u64 rng;
+  f64 attack_ready; // when the next swing may land
+  f64 recovery_at;  // the next three-second recovery
 } FfAvatar;
+
+// a spawn region's mob: the server owns its life; every viewer animates what changes
+enum { FF_TOWN_MOB_EMPTY, FF_TOWN_MOB_ALIVE, FF_TOWN_MOB_CORPSE };
+ECS_COMPONENT_TYPEDEF(FfMob);
+HZ_REFLECT()
+NET_COMPONENT()
+typedef struct FfMob {
+  v3 pos;
+  u32 slot, spec, state, serial; // slot: its place in the spawn table, spec: ff_mob_specs, serial: counts its spawns
+  i32 hp, max_hp;
+  u32 hits;  // landed hits so far: a viewer plays the damage motion when it moves
+  f32 died;  // server seconds of its death, for the corpse
+} FfMob;
 
 NET_GHOST(.mode = NET_GHOST_OWNER_PREDICTED, .input = FfInput, .position = body.pos)
 typedef struct FfAvatarGhost {
@@ -189,3 +212,8 @@ typedef struct FfAvatarGhost {
   FfFeed feed;
   NET_LOCAL FfAvatar avatar;
 } FfAvatarGhost;
+
+NET_GHOST(.mode = NET_GHOST_INTERPOLATED, .position = mob.pos)
+typedef struct FfMobGhost {
+  FfMob mob;
+} FfMobGhost;
