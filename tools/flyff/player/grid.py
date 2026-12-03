@@ -24,9 +24,11 @@ import sys
 import zlib
 from pathlib import Path
 
-FORMAT = "flyff-player-grid/v1"
+FORMAT = "flyff-player-grid/v2"
+REASONS = {0: "open", 1: "attribute", 2: "object wall", 3: "off map"}
 BLOCKED = 255
 KNEE_M, HEAD_M = 0.4, 1.8
+WALL_MAX_NY = 0.7
 ATTR_BLOCKS = {1, 3, 4}
 REGION_COST, MOVER_COST, MOVER_RADIUS_M, WATER_COST = 25, 40, 10.0, 30
 MAX_SPACING_M = 12.0
@@ -35,9 +37,10 @@ MAX_SPACING_M = 12.0
 class Grid:
     """Cell costs over a rectangle: 1 is open ground, higher is costlier, BLOCKED never entered."""
 
-    def __init__(self, x0, z0, cell, nx, nz, cost, regions=(), meta=None):
+    def __init__(self, x0, z0, cell, nx, nz, cost, regions=(), meta=None, reason=None):
         self.x0, self.z0, self.cell, self.nx, self.nz = x0, z0, cell, nx, nz
         self.cost = bytearray(cost)
+        self.reason = bytearray(reason) if reason is not None else bytearray(nx * nz)
         self.regions = list(regions)
         self.meta = meta or {}
         self.learned = set()
@@ -49,15 +52,17 @@ class Grid:
         h = json.loads(data[4:4 + n])
         if h.get("format") != FORMAT:
             raise ValueError(f"{path}: not a {FORMAT} grid")
-        cost = data[4 + n:]
-        if len(cost) != h["nx"] * h["nz"]:
-            raise ValueError(f"{path}: cost layer has {len(cost)} cells, header says {h['nx'] * h['nz']}")
-        return cls(h["x0"], h["z0"], h["cell"], h["nx"], h["nz"], cost, h.get("regions") or [], h.get("meta"))
+        cells = h["nx"] * h["nz"]
+        body = data[4 + n:]
+        if len(body) != 2 * cells:
+            raise ValueError(f"{path}: expected cost and reason layers of {cells} cells, found {len(body)} bytes")
+        return cls(h["x0"], h["z0"], h["cell"], h["nx"], h["nz"], body[:cells], h.get("regions") or [], h.get("meta"),
+                   body[cells:])
 
     def save(self, path):
         h = json.dumps({"format": FORMAT, "x0": self.x0, "z0": self.z0, "cell": self.cell, "nx": self.nx, "nz": self.nz,
                         "regions": self.regions, "meta": self.meta}).encode()
-        Path(path).write_bytes(struct.pack("<I", len(h)) + h + bytes(self.cost))
+        Path(path).write_bytes(struct.pack("<I", len(h)) + h + bytes(self.cost) + bytes(self.reason))
 
     def ij(self, x, z):
         return int((x - self.x0) // self.cell), int((z - self.z0) // self.cell)
@@ -95,6 +100,19 @@ class Grid:
             c += sum(MOVER_COST for mx, mz in pts if (x - mx) ** 2 + (z - mz) ** 2 <= MOVER_RADIUS_M ** 2)
             return c
         return cost
+
+    def explain(self, x, z, radius_m=20.0):
+        """Why the ground around (x, z) is blocked: cell counts by reason within radius_m."""
+        ci, cj = self.ij(x, z)
+        r = int(radius_m / self.cell)
+        out = {}
+        for dj in range(-r, r + 1):
+            for di in range(-r, r + 1):
+                i, j = ci + di, cj + dj
+                if self.inside(i, j) and di * di + dj * dj <= r * r:
+                    name = REASONS[self.reason[j * self.nx + i]] if self.base(i, j) == BLOCKED else "open"
+                    out[name] = out.get(name, 0) + 1
+        return out
 
     def nearest_open(self, x, z, radius_m=20.0):
         """The open cell nearest (x, z) within radius_m, for a goal that falls on blocked ground."""
@@ -300,7 +318,7 @@ def build(pack_root, selection_path, out, cell=1.0, max_slope_deg=None, wade_m=0
         attr = hs[(1 if v >= 0.5 else 0) * 2 + (1 if u >= 0.5 else 0)][1]
         return h, attr
 
-    cost = bytearray(nx * nz)
+    cost, reason = bytearray(nx * nz), bytearray(nx * nz)
     heights = [None] * (nx * nz)
     wet = 0
     for j in range(nz):
@@ -309,6 +327,7 @@ def build(pack_root, selection_path, out, cell=1.0, max_slope_deg=None, wade_m=0
             h, attr = ground(x, z)
             heights[j * nx + i] = h
             cost[j * nx + i] = BLOCKED if h is None or attr in ATTR_BLOCKS else 1
+            reason[j * nx + i] = 3 if h is None else 1 if attr in ATTR_BLOCKS else 0
             surface = water_surface(x, z) if h is not None else None
             if surface is not None and surface - h > wade_m and cost[j * nx + i] != BLOCKED:
                 cost[j * nx + i] = BLOCKED if water_blocks else 1 + WATER_COST
@@ -351,14 +370,21 @@ def build(pack_root, selection_path, out, cell=1.0, max_slope_deg=None, wade_m=0
                 r = quat_rotate(p.rotation, (v[0] * p.scale[0], v[1] * p.scale[1], v[2] * p.scale[2]))
                 world_v.append((p.position[0] + r[0], p.position[1] + r[1], -(p.position[2] + r[2])))
             for a, b, c in tris:
-                for x, y, z in tri_samples(world_v[a], world_v[b], world_v[c], cell * 0.5):
+                pa, pb, pc = world_v[a], world_v[b], world_v[c]
+                u = [pb[k] - pa[k] for k in range(3)]
+                v = [pc[k] - pa[k] for k in range(3)]
+                nrm = (u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0])
+                ln = math.sqrt(sum(c * c for c in nrm)) or 1.0
+                if abs(nrm[1]) / ln > WALL_MAX_NY:
+                    continue
+                for x, y, z in tri_samples(pa, pb, pc, cell * 0.5):
                     i, j = int((x - x0) // cell), int((z - z0) // cell)
                     if not (0 <= i < nx and 0 <= j < nz):
                         continue
                     k = j * nx + i
                     h = heights[k]
                     if h is not None and KNEE_M <= y - h <= HEAD_M and cost[k] != BLOCKED:
-                        cost[k] = BLOCKED
+                        cost[k], reason[k] = BLOCKED, 2
                         blocked_by_objects += 1
 
     levels = {}
@@ -379,10 +405,11 @@ def build(pack_root, selection_path, out, cell=1.0, max_slope_deg=None, wade_m=0
             continue
         regions.append({"mover": r["index"], "level": levels.get(r["index"]), "rect": r["rect"],
                         "aggressive": (r.get("attack_count") or 0) > 0, "count": r.get("count")})
-    grid = Grid(x0, z0, cell, nx, nz, cost, regions, meta={
+    grid = Grid(x0, z0, cell, nx, nz, cost, regions, reason=reason, meta={
         "tiles": [list(t) for t in tiles], "mpu": mpu, "objects_baked": baked, "cells_blocked_by_objects": blocked_by_objects,
         "cells_with_slope_cost": slope_cost, "max_slope_deg": max_slope_deg, "wade_m": wade_m,
-        "cells_deep_water": wet, "water_blocks": water_blocks, "regions": len(regions)})
+        "cells_deep_water": wet, "water_blocks": water_blocks, "regions": len(regions),
+        "cells_blocked_by_attribute": sum(1 for r in reason if r == 1), "cells_off_map": sum(1 for r in reason if r == 3)})
     grid.save(out)
     return grid
 
@@ -421,6 +448,7 @@ def main():
         si, sj = g.ij(*job["from"])
         print(json.dumps({"name": job["name"], "found": bool(path), "goal_cell": g.base(gi, gj) if g.inside(gi, gj) else None,
                           "start_cell": g.base(si, sj) if g.inside(si, sj) else None, "goal_shift_m": g.goal_shift_m,
+                          "around_goal": g.explain(*job["to"]), "around_start": g.explain(*job["from"]),
                           "length_m": round(sum(
             math.dist(path[k], path[k + 1]) for k in range(len(path) - 1)), 1) if path else None, "waypoints": wps}))
 
