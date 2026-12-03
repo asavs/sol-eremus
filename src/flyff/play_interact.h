@@ -67,6 +67,16 @@ static void ff_interact_move_key(FfInteraction *i) {
   if (i->mode == FF_INTERACT_AUTO) ff_interact_cancel(i);
 }
 
+// Escape with a target in focus, during its key message: SetObjFocus(NULL), ClearDest of both the object and the point
+// destination, and auto-attack off (WndManager.cpp:3323-3360; Mover.h:1004-1011), so the next process has nothing to
+// arrive at (MoverMove.cpp:352-355); an accepted swing plays on
+static void ff_play_escape(FfPlay *p, FfInteraction *i, FfMotion *m) {
+  if (p->target < 0) return;
+  p->target = p->cmd = -1;
+  ff_interact_cancel(i);
+  m->has_dest = false;
+}
+
 // A ground click is ControlPlayer run during the mouse message, between world updates (WndBase.cpp:1324-1331;
 // WndWorld.cpp:6989-6992, 7112): ControlGround drops the button under a held W or S and otherwise sets the
 // destination at once (WndWorldControlPlayer.cpp:151-155, 299-338), so the next world update already moves

@@ -117,10 +117,8 @@ static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_ov
   }
   if (in->buttons[KEY_F10].pressed_this_frame) s->hud.confirm_reset = !s->hud.confirm_reset;
   if (in->buttons[KEY_ESCAPE].pressed_this_frame) {
-    ff_interact_cancel(&s->interact);
     s->hud.confirm_reset = false;
-    s->queued.clear = true;
-    p->target = -1;
+    ff_play_escape(p, &s->interact, &s->motion);
   }
   if (in->buttons[KEY_ENTER].pressed_this_frame) {
     if (s->hud.confirm_reset) {

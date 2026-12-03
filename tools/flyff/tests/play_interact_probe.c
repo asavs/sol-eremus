@@ -355,6 +355,27 @@ static void dispatch(void) {
   ff_play_step(&p, &in, &m, (FfMotionInput){.ahead = 1}, false, .1f, &w, NULL, &assets);
   assert(p.cmd < 0);
   ff_play_destroy(&p, NULL, &assets);
+  // Escape one step before an in-reach ATK1 arrives, and while walking to a target out of reach: no attack starts
+  // and the pursuit ends (WndManager.cpp:3323-3360; Mover.h:1004-1011; MoverMove.cpp:352-355)
+  for (u32 far = 0; far < 2; ++far) {
+    arena(&p, &assets, &m, &w, &in);
+    if (far) p.mobs[1].pos = p.mobs[1].home = (v3){0, 0, -15};
+    ff_play_step(&p, &in, &m, (FfMotionInput){0}, false, .1f, &w, NULL, &assets);
+    ff_play_step(&p, &in, &m, (FfMotionInput){0}, false, .1f, &w, NULL, &assets);
+    assert(far ? p.cmd == 0 && m.has_dest : p.swing.active);
+    if (!far) {
+      while (p.swing.active) ff_play_step(&p, &in, &m, (FfMotionInput){0}, false, .1f, &w, NULL, &assets);
+      assert(p.cmd == 0);
+    }
+    ff_play_escape(&p, &in, &m);
+    v3 at = m.pos;
+    u32 seq = p.motion_seq;
+    for (u32 i = 0; i < 5; ++i) ff_play_step(&p, &in, &m, (FfMotionInput){0}, false, .1f, &w, NULL, &assets);
+    assert(p.target < 0 && p.cmd < 0 && !p.swing.active && p.motion_seq == seq && in.mode == FF_INTERACT_IDLE);
+    // ClearDest leaves a running mover's FMOVE to the next ControlGround's STAND, so it runs at most one step on
+    assert(!m.has_dest && m.move == FF_MOVE_STAND && v3_length(v3_sub(m.pos, at)) <= .1f + 1e-5f);
+    ff_play_destroy(&p, NULL, &assets);
+  }
   // a click on the selected target in mid-jump turns auto-attack on, but UseFocusObj refuses a jumping mover, so the
   // first ATK1 is commanded after landing (WndWorld.cpp:6197-6205, 6248-6256)
   arena(&p, &assets, &m, &w, &in);
