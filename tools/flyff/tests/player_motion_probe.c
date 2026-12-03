@@ -184,6 +184,37 @@ int main(void) {
   ff_motion_set_dest(&m, (v3){0, 0, 20});
   ff_motion_step(&m, (FfMotionInput){.turn = 1}, SPEED, &w);
   printf("dest_kept_turn_midair %d\n", m.has_dest);
+  m = ff_motion_start((v3){0}, 0);
+  ff_motion_set_dest(&m, (v3){0, 0, 40});
+  ff_motion_step(&m, (FfMotionInput){0}, SPEED, &w);
+  ff_motion_step(&m, (FfMotionInput){.ahead = 1}, SPEED, &w);
+  i32 kept_forward = m.has_dest;
+  f32 click_takeoff_z = m.pos.z;
+  ff_motion_step(&m, (FfMotionInput){.jump = true}, SPEED, &w);
+  i32 click_air = 1, cleared_on_jump = !m.has_dest;
+  while (!m.ground && click_air < 200) {
+    ff_motion_step(&m, (FfMotionInput){0}, SPEED, &w);
+    ++click_air;
+  }
+  f32 click_air_distance = m.pos.z - click_takeoff_z;
+  for (i32 i = 0; i < 10 && m.jump != FF_JUMP_NONE; ++i) ff_motion_step(&m, (FfMotionInput){0}, SPEED, &w);
+  ff_motion_step(&m, (FfMotionInput){0}, SPEED, &w);
+  printf("dest_kept_forward %d\ndest_cleared_on_click_jump %d\nclick_jump_frames %d\nclick_jump_distance %.6f\n"
+         "click_jump_landed_moving %d\n", kept_forward, cleared_on_jump, click_air, click_air_distance, m.move);
+  ff_motion_set_dest(&m, (v3){0, 0, 80});
+  ff_motion_step(&m, (FfMotionInput){0}, SPEED, &w);
+  ff_motion_step(&m, (FfMotionInput){.jump = true}, SPEED, &w);
+  ff_motion_set_dest(&m, (v3){0, 0, 80});
+  ff_motion_step(&m, (FfMotionInput){.ahead = -1}, SPEED, &w);
+  i32 kept_refused_back = m.has_dest;
+  ff_motion_step(&m, (FfMotionInput){.ahead = 1}, SPEED, &w);
+  printf("dest_kept_refused_back %d\ndest_kept_refused_forward %d\n", kept_refused_back, m.has_dest);
+  m = ff_motion_start((v3){0}, 0);
+  ff_motion_set_dest(&m, (v3){0, 0, 40});
+  ff_motion_step(&m, (FfMotionInput){0}, SPEED, &w);
+  ff_motion_step(&m, (FfMotionInput){.ahead = -1}, SPEED, &w);
+  printf("dest_after_back %d\nback_move %d\n", m.has_dest, m.move);
+
   m = ff_motion_start((v3){3, 0, 4}, 0);
   ff_motion_set_dest(&m, m.pos);
   ff_motion_step(&m, (FfMotionInput){0}, SPEED, &w);

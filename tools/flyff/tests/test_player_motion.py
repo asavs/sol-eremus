@@ -182,6 +182,21 @@ class PlayerMotionTests(unittest.TestCase):
         # a mid-air turn is refused (ActionMoverMsg.cpp:404, 420), so it leaves the destination alone
         self.assertEqual(self.v["dest_kept_turn_midair"], 1)
 
+    def test_jump_while_click_running_keeps_the_run(self):
+        # ControlGround sends no STAND to a mover with a destination, OBJMSG_JUMP leaves FMOVE and its 1 clears
+        # the destination; the run carries the whole jump (WndWorldControlPlayer.cpp:449-459, 548-553;
+        # ActionMoverMsg.cpp:498-519)
+        self.assertEqual(self.v["dest_kept_forward"], 1)
+        self.assertEqual(self.v["dest_cleared_on_click_jump"], 1)
+        self.assertEqual(self.v["click_jump_frames"], self.v["jump_land_frame"])
+        self.assertAlmostEqual(self.v["click_jump_distance"], self.v["click_jump_frames"] * SPEED, places=3)
+        self.assertGreater(self.v["click_jump_distance"], 7.9)
+        self.assertEqual(self.v["click_jump_landed_moving"], 0)
+
+    def test_refused_or_redundant_move_keeps_the_destination(self):
+        self.assertEqual((self.v["dest_kept_refused_back"], self.v["dest_kept_refused_forward"]), (1, 1))
+        self.assertEqual((self.v["dest_after_back"], self.v["back_move"]), (0, 2))
+
     def test_click_on_own_position_does_not_stay_active(self):
         self.assertEqual((self.v["dest_on_spot"], self.v["dest_on_spot_moving"]), (0, 0))
         self.assertEqual((self.v["dest_on_spot_x"], self.v["dest_on_spot_z"]), (3, 4))

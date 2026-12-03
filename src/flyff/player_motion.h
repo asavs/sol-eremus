@@ -106,17 +106,31 @@ static void ff_motion_command(FfMotion *m, FfMotionInput in) {
     m->turn = 0;
     return;
   }
-  // an accepted move, turn or jump message calls ClearDest (WndWorldControlPlayer.cpp:468-498, 548-553)
-  if (in.ahead || (!jumping && (in.turn || jump))) m->has_dest = false;
-  if (!m->has_dest && !jumping) {
-    m->move = in.ahead > 0 ? FF_MOVE_FORWARD : in.ahead < 0 ? FF_MOVE_BACK : FF_MOVE_STAND;
-    m->turn = in.turn;
+  // only a message that returns 1 calls ClearDest (WndWorldControlPlayer.cpp:419-498, 548-553): FORWARD and
+  // BACKWARD are refused mid-jump and redundant in the state they would set (ActionMoverMsg.cpp:355-416); with no
+  // move key STAND goes only to a mover with no destination on the ground, and stops it without returning 1
+  // (l.108-128); turns are refused mid-jump and redundant while held, STOP_TURN returns 1 only when it stops a
+  // turn (l.419-456)
+  b32 accepted = false;
+  i32 move = in.ahead > 0 ? FF_MOVE_FORWARD : in.ahead < 0 ? FF_MOVE_BACK : FF_MOVE_STAND;
+  if (in.ahead && !jumping && m->move != move) {
+    m->move = move;
+    accepted = true;
+  } else if (!in.ahead && !m->has_dest && !jumping) {
+    m->move = FF_MOVE_STAND;
   }
-  // OBJMSG_JUMP stops the turn and sets SJUMP1 (ActionMoverMsg.cpp:498-519)
+  if (in.turn ? !jumping && m->turn != in.turn : m->turn != 0) {
+    m->turn = in.turn;
+    accepted = true;
+  }
+  // OBJMSG_JUMP stops the turn and sets SJUMP1 but leaves the move state, so a run carries through the jump
+  // (l.498-519)
   if (jump && !jumping) {
     m->jump = FF_JUMP_TAKEOFF;
     m->turn = 0;
+    accepted = true;
   }
+  if (accepted) m->has_dest = false;
 }
 
 // the avatar's CMover::Process for one 16 ms step: ProcessMove toward a destination, then CActionMover's state and
