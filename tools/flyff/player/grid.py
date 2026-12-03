@@ -146,6 +146,7 @@ class Grid:
                 return None
             self.start_shift_m = round(math.dist(moved, start), 1)
             start = moved
+            si, sj = self.ij(*start)
         gi, gj = self.ij(*goal)
         if not self.inside(si, sj) or not self.inside(gi, gj):
             return None
