@@ -95,11 +95,10 @@ static i32 ff_buffs_npc(FfBuffs *bs, FfPlay *p, const char *key, v3 npc, v3 play
     log_info("Flaris: npc buff refused, % m from the NPC", fmt_i32((i32)m_sqrtf(v3_distancesq(npc, player))));
     return 0;
   }
-  i32 cast = 0, listed = 0;
+  i32 cast = 0;
   for (i32 i = 0; i < FF_NPC_BUFF_COUNT; ++i) {
     const FfNpcBuff *b = &ff_npc_buffs[i];
     if (!ff_buff_owner(b->owner, key)) continue;
-    ++listed;
     if (p->level < b->min_level || p->level > b->max_level) {
       log_info("Flaris: npc buff % needs level %-% (TID_GAME_NPCBUFF_LEVELLIMIT)", fmt_cstr(b->symbol),
                fmt_i32(b->min_level), fmt_i32(b->max_level));
@@ -113,7 +112,7 @@ static i32 ff_buffs_npc(FfBuffs *bs, FfPlay *p, const char *key, v3 npc, v3 play
     ff_buffs_add(bs, p, b, b->level, b->time_ms);
     ++cast;
   }
-  log_info("Flaris: npc buff % cast % of % buffs, % active", fmt_cstr(key), fmt_i32(cast), fmt_i32(listed), fmt_i32(bs->count));
+  log_info("Flaris: npc buff % cast % buffs, % active", fmt_cstr(key), fmt_i32(cast), fmt_i32(bs->count));
   return cast;
 }
 

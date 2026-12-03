@@ -75,7 +75,7 @@ static void equipment(void) {
   // double-click on a worn part takes it off; a full bag refuses
   assert(ff_items_take_off(&s, FF_PARTS_SHIELD) && !s.equip[FF_PARTS_SHIELD].item);
   assert(!ff_items_take_off(&s, FF_PARTS_SHIELD));
-  for (i32 n = 0; ff_items_create(&s, ff_item_id("II_SYS_EVENT"), 1); ++n) {}
+  while (ff_items_create(&s, ff_item_id("II_SYS_EVENT"), 1)) {}
   assert(!ff_items_take_off(&s, 2) && s.equip[2].item == 502);
 }
 
