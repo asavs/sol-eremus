@@ -191,6 +191,8 @@ static void ff_town_client(FlyffRuntime *s) {
   // the server's place wins when the two have drifted further than its movement bound lets them
   if (v3_distancesq(body->pos, s->play.position) > 4 * FF_TOWN_MOVE_BUDGET * FF_TOWN_MOVE_BUDGET)
     s->focus = s->play.position = body->pos;
+  // a press is set on one frame only: netcode counts every frame's presses into the tick it sends
+  in->request = (NetInputEvent){0};
   if (tick && tick != s->seen.input_tick) {
     s->seen.input_tick = tick;
     in->pos = s->play.position;
@@ -199,11 +201,9 @@ static void ff_town_client(FlyffRuntime *s) {
     if (guest) {
       // the first request names the guest key; everything else waits for it
       in->op = FF_REQ_GUEST, in->a = (u32)guest, in->b = (u32)(guest >> 32), in->c = in->d = 0;
-      in->request = (NetInputEvent){0};
       net_input_event_set(&in->request);
       s->seen.guest_sent = true;
     } else if (s->seen.guest_sent) ff_town_ask_send(&s->asks, in);
-    else in->request = (NetInputEvent){0};
   }
   // the coins on the ground are the server's drop set: new ones appear, taken or expired ones go
   for (u32 i = 0; i < FF_TOWN_DROPS; ++i) {
