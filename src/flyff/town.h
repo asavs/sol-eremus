@@ -1265,7 +1265,8 @@ ecs_system(ff_town_resolve, EcsInOut(FfMob), EcsInOut(FfMobEnemies), EcsResInOut
       if (h->mob != m->slot || h->serial != m->serial || m->state != FF_TOWN_MOB_ALIVE) continue;
       // the damage is what the mob had left at most before it is anyone's share (AttackArbiter.cpp:687-698), so the
       // enemies' record and its total are the HP the hits took (OnAttacked :212-224, AddEnemy MoverAttack.cpp:1689)
-      i32 damage = MIN(ff_town_swing(f, h, &ff_mob_specs[m->spec]), m->hp);
+      i32 rolled = ff_town_swing(f, h, &ff_mob_specs[m->spec]);
+      i32 damage = MIN(rolled, m->hp);
       // every resolved swing is an outcome the viewers see, a miss or a block to nothing included (ATTACK_INFO flags)
       const FfAvatar *who = ecs_component_get(it->world, h->avatar, FfAvatar);
       u32 at = m->strike_seq++ % FF_MOB_STRIKES;
