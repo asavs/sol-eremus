@@ -352,7 +352,7 @@ int main(void) {
            ff_spawn_specs[0].zmin==-91 && ff_spawn_specs[0].zmax==-71 && ff_spawn_specs[0].z==-83 &&
            ff_spawn_specs[0].rgn_time==43 && ff_spawn_specs[0].seconds==15 &&
            FF_SPAWN_POPULATION==7 && ff_mob_specs[0].gold_max==31 &&
-           ff_mob_specs[0].scan==7 && ff_level_specs[2].xp==179 && ff_level_specs[3].xp==83 &&
+           ff_mob_specs[0].scan==7 && ff_mob_specs[0].speed==0.115f && ff_player_spec.speed==0.123f && ff_level_specs[2].xp==179 && ff_level_specs[3].xp==83 &&
            ff_job_specs[1].id==114 && ff_skill_specs[1].range==7);
 }
 """

@@ -89,6 +89,32 @@ int main(void) {
   p.time+=20;
   ff_play_brain(&p,m,.1f);
   assert(m->state==FF_MOB_IDLE && m->hp==m->max_hp && m->pos.x==35);
+  // the cooked speed is fSpeed already halved for AII_MONSTER; one 16 ms step of roam, chase and return moves it
+  // times the AI's speed factor 1, 2 and 2.66 (AIMonster.cpp:156-164, 286-297, 2344-2350; MoverParam.cpp:3262-3264)
+  {
+    f32 base=m->spec->speed;
+    assert(base==.05f);
+    m->aggressive=false;
+    m->state=FF_MOB_IDLE;
+    m->pause_until=p.time;
+    m->pos=m->home=(v3){0,0,0};
+    m->destination=(v3){10,0,0};
+    p.position=(v3){500,0,500};
+    ff_play_brain(&p,m,FF_STEP_SECONDS);
+    f32 roam=m->pos.x;
+    m->state=FF_MOB_CHASE;
+    m->pos=m->home=m->damage_anchor=(v3){0,0,0};
+    p.position=(v3){50,0,0};
+    ff_play_brain(&p,m,FF_STEP_SECONDS);
+    f32 chase=m->pos.x;
+    m->state=FF_MOB_RETURN;
+    m->return_start=p.time;
+    m->pos=(v3){0,0,0};
+    m->home=(v3){30,0,0};
+    ff_play_brain(&p,m,FF_STEP_SECONDS);
+    f32 back=m->pos.x;
+    assert(m_absf(roam-base)<1e-6f && m_absf(chase-2*base)<1e-6f && m_absf(back-2.66f*base)<1e-6f);
+  }
   ff_play_destroy(&p,NULL,&assets);
   ff_play_init(&p,&assets);
   ff_play_preset(&p,true);

@@ -464,7 +464,8 @@ def prepare_play(pack, selection):
                 "reattack_ms": m["dwReAttackDelay"],
                 "xp": m["dwExpValue"],
                 "scan": scan,
-                "speed": _num(m["fSpeed"]),
+                # CreateObj halves an AII_MONSTER's fSpeed once (CreateObj.cpp:637-652); metres a 16 ms step
+                "speed": _num(m["fSpeed"]) / 2,
                 "radius": _radius(pack, models, [binding], scale),
                 "scale": scale,
                 "attack_range": 2.0,
