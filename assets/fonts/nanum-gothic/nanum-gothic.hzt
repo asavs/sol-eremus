@@ -1,0 +1,14 @@
+type UIFontFamilyBlobAsset
+version 1
+---
+family_name "Nanum Gothic"
+styles 2
+  weight 400
+  italic 0
+  width 5
+  font "fonts/nanum-gothic/NanumGothic-Regular.ttf" UIFontBlobAsset
+
+  weight 700
+  italic 0
+  width 5
+  font "fonts/nanum-gothic/NanumGothic-Bold.ttf" UIFontBlobAsset

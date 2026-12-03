@@ -12,6 +12,7 @@ import sys
 import tempfile
 from urllib.parse import unquote
 
+from .fonts import stage_fonts
 from .media_runtime import prepare_media
 from .models import prepare_models, stage_models
 from .pack import Pack, relative_ref
@@ -78,6 +79,7 @@ def write_project(pack, selection, project):
     src = ROOT / "src" / "flyff"
     shutil.copyfile(HERE / "hzproject.hzt", project / "hzproject.hzt")
     shutil.copytree(HERE / "shaders", project / "shaders")
+    stage_fonts(project / "assets")
     shutil.copyfile(src / "flyff.c.in", private.parent / "flyff.c")
     headers = ["world.h", "models.h", "media.h", "browser_ready.h"]
     playable = "gameplay" in selection
