@@ -132,10 +132,12 @@ class Grid:
         """A* over 8-neighbour cells; returns the cell-centre path from start to within `reach` of goal, or None.
         A goal on blocked ground is moved to the nearest open cell; `self.goal_shift_m` says how far."""
         self.goal_shift_m = self.start_shift_m = 0.0
+        self.why = None
         gi, gj = self.ij(*goal)
         if self.inside(gi, gj) and (self.base(gi, gj) == BLOCKED or (gi, gj) in self.learned):
             moved = self.nearest_open(*goal)
             if moved is None:
+                self.why, self.goal_shift_m = "goal_unreachable", None
                 return None
             self.goal_shift_m = round(math.dist(moved, goal), 1)
             goal = moved
@@ -143,12 +145,14 @@ class Grid:
         if self.inside(si, sj) and self.base(si, sj) == BLOCKED:
             moved = self.nearest_open(*start)
             if moved is None:
+                self.why, self.start_shift_m = "start_unreachable", None
                 return None
             self.start_shift_m = round(math.dist(moved, start), 1)
             start = moved
             si, sj = self.ij(*start)
         gi, gj = self.ij(*goal)
         if not self.inside(si, sj) or not self.inside(gi, gj):
+            self.why = "off_grid"
             return None
         m = int(margin_m / self.cell)
         lo_i, hi_i = max(0, min(si, gi) - m), min(self.nx - 1, max(si, gi) + m)
@@ -167,6 +171,7 @@ class Grid:
                 return out[::-1]
             seen += 1
             if seen > max_nodes:
+                self.why = "search_limit"
                 return None
             gc = g[(i, j)]
             for di, dj, step in ((1, 0, 1.0), (-1, 0, 1.0), (0, 1, 1.0), (0, -1, 1.0),
@@ -182,6 +187,7 @@ class Grid:
                     g[(ni, nj)], came[(ni, nj)] = ng, (i, j)
                     h = math.hypot(ni - gi, nj - gj)
                     heapq.heappush(open_, (ng + h, ni, nj))
+        self.why = "no_route"
         return None
 
     def clear(self, a, b):
@@ -455,7 +461,7 @@ def main():
         si, sj = g.ij(*job["from"])
         print(json.dumps({"name": job["name"], "found": bool(path), "goal_cell": g.base(gi, gj) if g.inside(gi, gj) else None,
                           "start_cell": g.base(si, sj) if g.inside(si, sj) else None, "goal_shift_m": g.goal_shift_m,
-                          "start_shift_m": getattr(g, "start_shift_m", 0.0), "around_goal": g.explain(*job["to"]), "around_start": g.explain(*job["from"]),
+                          "start_shift_m": g.start_shift_m, "why": g.why, "around_goal": g.explain(*job["to"]), "around_start": g.explain(*job["from"]),
                           "length_m": round(sum(
             math.dist(path[k], path[k + 1]) for k in range(len(path) - 1)), 1) if path else None, "waypoints": wps}))
 

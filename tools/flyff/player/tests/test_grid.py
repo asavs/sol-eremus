@@ -147,6 +147,16 @@ class Travel(unittest.TestCase):
         eng.tick()
         self.assertEqual([t["reason"] for t in prov.calls["sight"]], ["no_path"])
 
+    def test_an_unreachable_goal_goes_back_to_the_planner_not_sight(self):
+        cost = bytearray([BLOCKED]) * 10000
+        for j in range(20):
+            for i in range(20):
+                cost[j * 100 + i] = 1
+        eng, side, prov, clock = self.engine([snap(5.5, 5.5)] * 2, Grid(0.0, 0.0, 1.0, 100, 100, cost), to=(90.5, 90.5))
+        eng.tick()
+        self.assertEqual(prov.calls["sight"], [])
+        self.assertIn("subgoal_failed", [t["reason"] for t in prov.calls["planner"]])
+
     def test_a_hostile_entering_the_corridor_replans(self):
         g = Grid(0.0, 0.0, 1.0, 100, 100, bytearray([1]) * 10000)
         wolf = {"key": "MI_LAWOLF4", "level": 17, "pos": {"x": 20, "z": 50}, "targeting": False}

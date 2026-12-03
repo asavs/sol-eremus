@@ -344,7 +344,12 @@ class Engine:
             path = self.grid.path(s.pos, (x, z), s.level, hostile, reach=max(within, 1.0))
             if not path:
                 self.route = None
-                self.start_sight(s, g, "no_path", to=[x, z])
+                if self.grid.why == "goal_unreachable" and g is not None:
+                    self.log("reflex", "unreachable", to=[x, z])
+                    self.queue.fail(g["key"])
+                    self.wake("planner", "subgoal_failed", s, None, key=g["key"], why="goal is more than 40 m inside ground no one can walk")
+                    return None
+                self.start_sight(s, g, "no_path", to=[x, z], why=self.grid.why)
                 return None
             replans = (r or {}).get("replans", -1) + 1 if r and r["goal"] == (x, z) else 0
             self.route = r = {"goal": (x, z), "points": self.grid.waypoints(path) or [(x, z)], "i": 0, "best": None,
