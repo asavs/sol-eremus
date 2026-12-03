@@ -1872,3 +1872,88 @@ void test_ff_town_skill(void) {
   }
   lane_sync();
 }
+
+// a refused request on the tick a swing marker lands: the marker hits once, its cursor moves once, the request is
+// acknowledged once and changes nothing, on that tick and the next; the same for the swing's end chaining the next
+// attack (ActionMoverState.cpp:802-849)
+hz_internal void ft_marker_and_refusal(FtSim *s, b32 release) {
+  local_shared i32 mob, luda, stock;
+  local_shared u32 serial, tries;
+  local_shared v3 at;
+  local_shared b32 met;
+  if (is_main_thread()) {
+    mob = ft_mob(s, 0, ff_play_start);
+    test_check_true(mob >= 0);
+    serial = ft_mob_get(s->sw, (u32)mob)->serial, at = ft_mob_get(s->sw, (u32)mob)->pos;
+    luda = ft_npc("MaFl_Luda"), stock = ft_stock("MaFl_Luda", "II_WEA_SWO_LONG");
+    // setup: a mob that outlives the test, and level 2 so a held attack chains ATK2
+    ecs_component_get_mut(s->sw, ecs_resource_get(s->sw, FfTownMobs)->entity[mob], FfMob)->hp = 1000000;
+    ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfCharacter)->level = 2;
+    met = false;
+  }
+  lane_sync();
+  ft_walk(s, 0, v3_add(at, (v3){1.0f, 0.0f, 0.0f}));
+  if (is_main_thread()) s->c[0].keys = FF_KEY_CHAIN;
+  lane_sync();
+  // the buy from across town goes at a different moment of each swing until its refusal lands on the marker's tick
+  for (tries = 0; tries < 12000 && !met; ++tries) {
+    local_shared u32 contacts, releases, hits, ack, swings, fseq;
+    local_shared i32 combo;
+    local_shared FfPurse purse;
+    if (is_main_thread()) {
+      const FfStride *t = FT_SERVER(s, 0, FfStride);
+      contacts = t->contacts, releases = t->releases, combo = t->combo, swings = t->swings;
+      hits = ft_mob_get(s->sw, (u32)mob)->hits, ack = FT_SERVER(s, 0, FfFeed)->ack, fseq = FT_SERVER(s, 0, FfFeed)->seq;
+      purse = *FT_SERVER(s, 0, FfPurse);
+      if (!(t->flags & FF_STRIDE_SWING) && !s->c[0].asks.count) ff_town_ask(&s->c[0].asks, FF_REQ_ATTACK, (u32)mob, serial, 0, 0);
+      else if (tries % 7 == 0 && !s->c[0].asks.count) ff_town_ask(&s->c[0].asks, FF_REQ_BUY, (u32)luda, (u32)stock, 0, 1);
+    }
+    lane_sync();
+    ft_run(s, 1);
+    if (is_main_thread()) {
+      const FfStride *t = FT_SERVER(s, 0, FfStride);
+      const FfFeed *f = FT_SERVER(s, 0, FfFeed);
+      u32 last = (f->seq + FF_TOWN_FEED - 1) % FF_TOWN_FEED;
+      b32 refused = f->ack != ack && f->seq != fseq && f->kind[last] == FF_FEED_REFUSED && f->a[last] == FF_TID_RANGE &&
+                    f->b[last] == FF_REQ_BUY;
+      b32 marker = release ? t->releases != releases : t->contacts != contacts;
+      // a release that chains starts ATK2 on that tick
+      if (refused && marker && (release ? t->combo == combo + 1 : t->swings == swings)) {
+        met = true;
+        test_check_true(f->ack == ack + 1 && !memcmp(FT_SERVER(s, 0, FfPurse), &purse, sizeof purse));
+        test_check_true(FT_SERVER(s, 0, FfAvatar)->contacts == t->contacts && FT_SERVER(s, 0, FfAvatar)->releases == t->releases);
+        if (release) test_check_true(t->releases == releases + 1 && t->swings == swings + 1);
+        else test_check_true(t->contacts == contacts + 1 && ft_mob_get(s->sw, (u32)mob)->hits == hits + 1);
+        contacts = t->contacts, releases = t->releases, combo = t->combo, hits = ft_mob_get(s->sw, (u32)mob)->hits;
+      }
+    }
+    lane_sync();
+    if (met) {
+      ft_run(s, 1);
+      if (is_main_thread()) {
+        const FfStride *t = FT_SERVER(s, 0, FfStride);
+        test_check_true(FT_SERVER(s, 0, FfFeed)->ack == ack + 1 && !memcmp(FT_SERVER(s, 0, FfPurse), &purse, sizeof purse));
+        test_check_true(FT_SERVER(s, 0, FfAvatar)->contacts == t->contacts && FT_SERVER(s, 0, FfAvatar)->releases == t->releases);
+        if (release) test_check_true(t->combo == combo);
+        else test_check_true(t->contacts == contacts && ft_mob_get(s->sw, (u32)mob)->hits == hits);
+      }
+      lane_sync();
+    }
+  }
+  if (is_main_thread()) test_check_true(met);
+  lane_sync();
+}
+
+void test_ff_town_marker_refusal(void) {
+  local_shared FtSim *s;
+  if (is_main_thread()) {
+    s = ft_create(NULL);
+    ft_client_open(s, 0, 5401u, 0x5401ull);
+  }
+  lane_sync();
+  ft_run(s, 60);
+  ft_marker_and_refusal(s, false);
+  ft_marker_and_refusal(s, true);
+  if (is_main_thread()) ft_destroy(s);
+  lane_sync();
+}

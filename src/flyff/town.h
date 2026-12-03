@@ -1175,18 +1175,21 @@ ecs_system(ff_town_tick, EcsIn(FfInput), EcsInOut(FfAvatar), EcsInOut(FfBody), E
       if (srv) netcode_server_set_view(srv, p.avatar->connection, p.body->pos, 400.0f);
       continue;
     }
+    // the tick's own events (the swing's markers and end, a patrol area entered) stand whatever the request does
     ff_town_open(x);
-    u32 refused = 0;
     if (fought) ff_town_fight(x, in);
-    if (asked) {
-      // a swing the fight list kept stays in it only if the transaction stands
-      u32 hits = x->fight->count;
-      refused = ff_town_request(x, in, now);
-      if (refused) x->fight->count = hits;
-    }
     ff_quests_on_move(&x->quests, 1, p.body->pos.x, -p.body->pos.z);
-    ff_town_commit(x, refused, in->op);
-    if (asked) p.avatar->applied = p.feed->ack = in->seq;
+    ff_town_commit(x, 0, 0);
+    if (asked) {
+      // the request is its own transaction: a refusal takes back only what it changed, and the hits it queued
+      x->placed_count = x->taken = 0;
+      ff_town_open(x);
+      u32 hits = x->fight->count;
+      u32 refused = ff_town_request(x, in, now);
+      if (refused) x->fight->count = hits;
+      ff_town_commit(x, refused, in->op);
+      p.avatar->applied = p.feed->ack = in->seq;
+    }
     // standing recovery every NEXT_TICK_RECOVERYSTAND (Mover.h:112); in attack mode (damaged within ten seconds,
     // AttackArbiter.cpp:756) its clock restarts instead (Mover.cpp:8384-8405)
     if (now < p.avatar->attack_mode) {
