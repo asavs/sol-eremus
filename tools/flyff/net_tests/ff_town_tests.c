@@ -1790,3 +1790,85 @@ void test_ff_town_motion(void) {
   if (is_main_thread()) ft_destroy(s);
   lane_sync();
 }
+
+// the skill request (OnUseSkill): the server refuses Clean Hit unlearned or without the FP and changes nothing; it
+// accepts it learned with the FP, spends them and starts the skill's swing on its tick, refuses another request while
+// it plays, and lands the hit at the clip's marker
+void test_ff_town_skill(void) {
+  local_shared FtSim *s;
+  local_shared i32 mob;
+  local_shared u32 serial;
+  local_shared v3 at;
+  local_shared i32 fp;
+  if (is_main_thread()) {
+    s = ft_create(NULL);
+    ft_client_open(s, 0, 7001u, 0x7001ull);
+  }
+  lane_sync();
+  ft_run(s, 60);
+  if (is_main_thread()) {
+    mob = ft_mob(s, 0, ff_play_start);
+    test_check_true(mob >= 0);
+    serial = ft_mob_get(s->sw, (u32)mob)->serial, at = ft_mob_get(s->sw, (u32)mob)->pos;
+  }
+  lane_sync();
+  ft_walk(s, 0, v3_add(at, (v3){1.0f, 0.0f, 0.0f}));
+  ft_ask(s, 0, FF_REQ_ATTACK, (u32)mob, serial, 1, 0);
+  if (is_main_thread()) {
+    test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_SKILL);
+    test_check_true(FT_SERVER(s, 0, FfStride)->swings == 0 && ft_mob_get(s->sw, (u32)mob)->hp == ft_mob_get(s->sw, (u32)mob)->max_hp);
+    // setup: level 5 with the points for Clean Hit 3, then no FP
+    ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfCharacter)->level = 5;
+    ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfProgress)->skill_points = 20;
+  }
+  lane_sync();
+  ft_ask(s, 0, FF_REQ_SKILLS, 3, 0, 0, 0);
+  if (is_main_thread()) {
+    test_check_true(FT_SERVER(s, 0, FfProgress)->skill[0] == 3);
+    ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfProgress)->fp = 0;
+  }
+  lane_sync();
+  ft_ask(s, 0, FF_REQ_ATTACK, (u32)mob, serial, 1, 0);
+  if (is_main_thread()) {
+    test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_SKILL && FT_SERVER(s, 0, FfStride)->swings == 0);
+    ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfProgress)->fp = 20;
+  }
+  lane_sync();
+  ft_run(s, 2);
+  if (is_main_thread()) {
+    fp = FT_SERVER(s, 0, FfProgress)->fp;
+    ff_town_ask(&s->c[0].asks, FF_REQ_ATTACK, (u32)mob, serial, 1, 0);
+  }
+  lane_sync();
+  // the skill's swing is under way on the server and in the owner's prediction once the answer is back
+  local_shared u32 waited;
+  for (waited = 0; waited < 60; ++waited) {
+    local_shared b32 started;
+    if (is_main_thread()) started = FT_SERVER(s, 0, FfStride)->swings == 1;
+    lane_sync();
+    if (started) break;
+    ft_run(s, 1);
+  }
+  if (is_main_thread()) {
+    const FfStride *t = FT_SERVER(s, 0, FfStride);
+    FfSkillSpec k = ff_combat_skill_at(&ff_skill_specs[0], 3);
+    test_check_true((t->flags & FF_STRIDE_SWING) && (t->flags & FF_STRIDE_SWING_SKILL) && t->skill == 3);
+    test_check_true(FT_SERVER(s, 0, FfProgress)->fp == fp - MAX(0, k.fp));
+    ff_town_ask(&s->c[0].asks, FF_REQ_ATTACK, (u32)mob, serial, 0, 0);
+  }
+  lane_sync();
+  ft_run(s, 20);
+  if (is_main_thread()) {
+    test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_TOOFAST);
+    test_check_true(FT_CLIENT(s, 0, FfStride) && (FT_CLIENT(s, 0, FfStride)->flags & FF_STRIDE_SWING_SKILL));
+  }
+  lane_sync();
+  ft_run(s, 120);
+  if (is_main_thread()) {
+    const FfMob *m = ft_mob_get(s->sw, (u32)mob);
+    test_check_true(FT_SERVER(s, 0, FfStride)->contacts >= 1 && !(FT_SERVER(s, 0, FfStride)->flags & FF_STRIDE_SWING));
+    test_check_true(m->hits >= 1 && (m->hp < m->max_hp || m->state != FF_TOWN_MOB_ALIVE));
+    ft_destroy(s);
+  }
+  lane_sync();
+}

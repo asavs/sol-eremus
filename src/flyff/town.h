@@ -266,6 +266,8 @@ typedef struct FfTownSeen {
   u32 keys, click;   // the movement FfInput carries: FF_KEY_* levels and the destinations set so far
   v3 dest;
   b32 jump, clear;   // a Space press or a ClearDest since the last input tick
+  b32 skill_asked;   // the steps' skill request is with the server
+  u32 skill_swings;  // FfStride.swings when it went
 } FfTownSeen;
 
 // ---------- the components as the rules' state ----------

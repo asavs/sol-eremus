@@ -226,7 +226,8 @@ static void ff_town_client(FlyffRuntime *s) {
   const FfProgress *progress = ecs_component_get(s->ecs, own, FfProgress);
   const FfQuestLog *log = ecs_component_get(s->ecs, own, FfQuestLog);
   const FfFeed *feed = ecs_component_get(s->ecs, own, FfFeed);
-  if (!in || !body || !purse || !bank || !gear || !character || !progress || !log || !feed) return;
+  const FfStride *stride = ecs_component_get(s->ecs, own, FfStride);
+  if (!in || !body || !purse || !bank || !gear || !character || !progress || !log || !feed || !stride) return;
   if (!s->seen.joined) {
     // a returning character stands where it left, facing the way it faced, the camera behind it
     s->seen.joined = true;
@@ -238,6 +239,18 @@ static void ff_town_client(FlyffRuntime *s) {
       ff_camera_lock(&s->cam, s->motion.angle);
       ff_camera_frame(&s->cam, s->motion.angle, 15);
     }
+  }
+  // OnUseSkill: the skill the steps reserved goes to the server once, and starts here only when the server's swing for
+  // it does (DPClient.cpp:3843-3888); a refusal drops it (ff_town_refused)
+  FfPlay *p = &s->play;
+  if (p->request_slot >= 0 && !s->seen.skill_asked) {
+    ff_town_ask(&s->asks, FF_REQ_ATTACK, (u32)p->request_target, p->request_serial, (u32)p->request_slot, 0);
+    s->seen.skill_asked = true;
+    s->seen.skill_swings = stride->swings;
+  }
+  if (s->seen.skill_asked && stride->swings != s->seen.skill_swings && (stride->flags & FF_STRIDE_SWING_SKILL)) {
+    s->seen.skill_asked = false;
+    ff_interact_accept(&s->interact, p);
   }
   NetTick tick = netcode_client_input_tick(netcode_client(s->net));
   if (tick && tick != s->seen.input_tick) {
@@ -294,6 +307,7 @@ static void ff_town_client(FlyffRuntime *s) {
     }
     if (feed->kind[at] == FF_FEED_REFUSED) {
       refused = true, refused_op = (u32)feed->b[at], ff_town_refused(s, feed->a[at], feed->b[at]);
+      if (refused_op == FF_REQ_ATTACK && s->seen.skill_asked) s->seen.skill_asked = false, s->play.request_slot = -1;
       for (FfPlayCoin *c = s->play.coins; c; c = c->next) c->asked = false;
     }
     if (feed->kind[at] == FF_FEED_QUEST)
@@ -579,7 +593,8 @@ clicked:
     ff_camera_recentre(&s->cam, s->motion.angle, dragging, wasd);
     input.clear = s->queued.clear;
     s->queued.clear = false;
-    // with no server a skill request is accepted before the next step, the earliest OnUseSkill could land
+    // with no server a skill request is accepted before the next step, the earliest OnUseSkill could land; with one,
+    // when the server starts its swing (ff_town_client)
     if (!s->net) ff_interact_accept(&s->interact, p);
     ff_play_hud_step(&s->hud, p);
     if (ff_play_step(p, &s->interact, &s->motion, input, s->keys.down[MOUSE_LEFT], ff_player_spec.speed,
