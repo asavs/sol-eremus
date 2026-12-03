@@ -156,8 +156,11 @@ static b32 ff_coll_mesh_line(u32 i, v3 from, v3 to, f32 *t) {
 }
 
 // CWorld::IntersectObjLine2's __CAM_FAST_RECOVER branch: per object the first front face FindTouchTriLine meets
-// with 0 <= t < 1, and the nearest of those over every object (WorldIntersect.cpp:832-885). Retail also skips
-// translucent models; the prepared data carries no translucency flag.
+// with 0 <= t < 1 (WorldIntersect.cpp:832-885). Where parity stops: after a hit retail overwrites the broad-phase
+// segment's direction with the hit's absolute position while the mesh tests keep the original endpoints
+// (l.842-847, 859-882; xUtil3D.cpp:296-302), so an object met later can fail the box test and a nearer hit be missed;
+// this keeps the nearest hit on the original segment over every object instead. Retail also skips translucent
+// models; the prepared data carries no translucency flag.
 static b32 ff_collision_line(v3 from, v3 to, f32 *t) {
   if (!ff_coll_ready) ff_collision_init();
   v3 lo = {m_minf(from.x, to.x), m_minf(from.y, to.y), m_minf(from.z, to.z)};
