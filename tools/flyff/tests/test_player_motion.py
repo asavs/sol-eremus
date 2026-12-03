@@ -282,6 +282,9 @@ class PlayerMotionTests(unittest.TestCase):
         entry, z = self.v["die_entry"][0]
         self.assertEqual(entry, 3)
         self.assertAlmostEqual(z, -0.25 + 3 * SPEED, places=5)
+        # the stop is read after the process, so one more step still moves; the stationary one after reports nothing
+        stopping, after, move = self.v["die_after_stop"][0]
+        self.assertEqual((stopping, after, move), (1, 0, 0))
 
     def test_camera_wheel_and_key_clamps(self):
         self.assertEqual(self.v["wheel_one"], 6.5)

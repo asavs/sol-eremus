@@ -21,7 +21,7 @@ typedef struct {
   i32 move, jump, turn;
   // ground is m_bGround: 0 in the air, 1 standing, 2 landed on a slope steep enough to slide
   i32 ground;
-  // blocked: this step's ProcessCollisionGround had a wall change its step (fResult) or took an axis back
+  // blocked and died are this step's outputs, cleared each step; blocked: this step's ProcessCollisionGround had a wall change its step (fResult) or took an axis back
   // (bCollision), ActionMoverCollision.cpp:195-267
   b32 walk, has_dest, dest_x, dest_z, died, jump_latch, locked, blocked;
 } FfMotion;
@@ -189,7 +189,7 @@ static void ff_motion_process(FfMotion *m, f32 speed, const FfMotionWorld *w) {
 
   // ProcessCollisionGround (ActionMoverCollision.cpp:135-268): the knee-height probe is the step times COLL_TEST_DIR
   // 6.5, then each axis is added and taken back on a NOWALK or NOMOVE cell
-  m->blocked = false;
+  m->blocked = m->died = false;
   if (moved) {
     v3 test = v3_scale(delta, 6.5f);
     v3 probe = w->slide(w->context, (v3){m->pos.x, m->pos.y + 0.4f, m->pos.z}, test);

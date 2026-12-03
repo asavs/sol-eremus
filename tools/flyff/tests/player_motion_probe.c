@@ -120,6 +120,11 @@ static void die_cells(void) {
     if (m.died) entry = i;
   }
   printf("die_entry %d %.6f\n", entry, m.pos.z);
+  // the signal is this step's: once the walk stops on the DIE cell a stationary step reports nothing
+  ff_motion_step(&m, (FfMotionInput){0}, SPEED, &w);
+  b32 stopping = m.died;
+  ff_motion_step(&m, (FfMotionInput){0}, SPEED, &w);
+  printf("die_after_stop %d %d %d\n", stopping, m.died, m.move);
 }
 
 int main(void) {
