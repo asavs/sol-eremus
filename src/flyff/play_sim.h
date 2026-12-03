@@ -48,6 +48,10 @@ typedef struct {
   FfSwing swing;
   b32 chain;
   i32 combo;
+  // next_action is m_dwNextSkill, a shortcut slot reserved while an attack plays (-1 none), and cmd the command
+  // ProcessMove runs on reaching cmd_target (SetCmd: -1 none, 0 melee, 1-2 skill slots)
+  i32 next_action, cmd, cmd_target;
+  u32 cmd_serial;
   i32 pending_slot, pending_target;
   u32 pending_serial;
   f32 cooldowns[2], region_due[FF_SPAWN_SPEC_COUNT];
@@ -221,26 +225,42 @@ static CString ff_play_attack_motion(const FfPlay *s) {
   return (CString)combo[s->combo];
 }
 
-static b32 ff_play_in_range(const FfPlay *s, i32 slot, v3 player) {
-  if (slot < 0 || slot > 2 || s->target < 0 || (u32)s->target >= s->count) return false;
-  const FfPlayMob *m = &s->mobs[s->target];
-  return ff_play_targetable(m) && ff_play_reach(player,m->pos,
+static b32 ff_play_reaches(const FfPlay *s, i32 slot, i32 target, v3 player) {
+  if (slot < 0 || slot > 2 || target < 0 || (u32)target >= s->count) return false;
+  const FfPlayMob *m = &s->mobs[target];
+  return ff_play_reach(player,m->pos,
       slot ? ff_skill_specs[slot-1].reach : ff_job_specs[s->assist != 0].reach,ff_player_spec.radius,m->spec->radius);
+}
+
+static b32 ff_play_in_range(const FfPlay *s, i32 slot, v3 player) {
+  return s->target >= 0 && (u32)s->target < s->count && ff_play_targetable(&s->mobs[s->target]) &&
+         ff_play_reaches(s,slot,s->target,player);
 }
 
 static b32 ff_play_movement_locked(const FfPlay *s) {
   return s->hp <= 0 || s->swing.active;
 }
 
-static b32 ff_play_action(FfPlay *s, i32 slot) {
-  if (ff_play_movement_locked(s) || !ff_play_in_range(s,slot,s->position)) return false;
+// the shortcut's own conditions: level, job, resources, cooldown, a learnable Clean Hit and its clip
+static b32 ff_play_ready(const FfPlay *s, i32 slot) {
+  if (slot < 0 || slot > 2) return false;
   const FfSkillSpec *k = slot ? &ff_skill_specs[slot-1] : NULL;
   if (k && (s->level<k->level || (slot==2 && !s->assist) || (slot==1 && s->assist) ||
             s->fp<MAX(0,k->fp) || s->mp<MAX(0,k->mp) || s->cooldowns[slot-1]>s->time)) return false;
+  if (slot==1 && !s->clean_hit && s->skill_points<1) return false;
+  CString token = k ? (CString)k->motion : (CString)ff_job_specs[s->assist != 0].attack_motion;
+  const FfMotionDef *clip = ff_model_motion_def(ff_player_type,ff_player_spec.id,token);
+  return clip && clip->duration>0 && clip->hit_time>=0;
+}
+
+// starts the action on target; facing and contact keep that accepted target whatever is selected later
+static b32 ff_play_attack(FfPlay *s, i32 slot, i32 target) {
+  if (ff_play_movement_locked(s) || target < 0 || (u32)target >= s->count || s->mobs[target].hp <= 0 ||
+      !ff_play_reaches(s,slot,target,s->position) || !ff_play_ready(s,slot)) return false;
+  const FfSkillSpec *k = slot ? &ff_skill_specs[slot-1] : NULL;
   if (!k) s->combo = 0;
   CString token = k ? (CString)k->motion : ff_play_attack_motion(s);
   const FfMotionDef *clip = ff_model_motion_def(ff_player_type,ff_player_spec.id,token);
-  if (!clip || clip->duration<=0 || clip->hit_time<0) return false;
   if (slot==1 && !s->clean_hit) {
     if (s->skill_points<1) return false;
     --s->skill_points;
@@ -255,10 +275,47 @@ static b32 ff_play_action(FfPlay *s, i32 slot) {
   s->motion_speed = k ? 1 : ff_play_attack_speed(s);
   ff_play_swing_start(s,clip,s->motion_speed,slot);
   s->pending_slot = slot;
-  s->pending_target = s->target;
-  s->pending_serial = s->mobs[s->target].serial;
+  s->pending_target = target;
+  s->pending_serial = s->mobs[target].serial;
   ++s->motion_seq;
   ff_play_emit(s,ff_player_spec.id,FF_CUE_ATTACK,token,ff_player_spec.id);
+  return true;
+}
+
+// SetDestObj and SetCmd on the selected target: the command runs when a later world update finds it in reach
+// (MoverMsg.cpp:427-445)
+static void ff_play_command(FfPlay *s, i32 slot) {
+  if (s->target < 0 || (u32)s->target >= s->count) return;
+  s->cmd = slot;
+  s->cmd_target = s->target;
+  s->cmd_serial = s->mobs[s->target].serial;
+}
+
+// UseSkillShortCut: a usable skill becomes the command, or while an attack plays it is reserved as the next skill and
+// tried again after each world update (WndManager.cpp:6831-6846, WndWorld.cpp:8503-8517). Returns false when refused.
+static b32 ff_play_use(FfPlay *s, i32 slot) {
+  s->next_action = -1;
+  if (s->hp <= 0 || s->target < 0 || (u32)s->target >= s->count || !ff_play_targetable(&s->mobs[s->target]) ||
+      !ff_play_ready(s,slot)) return false;
+  if (s->swing.active) s->next_action = slot;
+  else ff_play_command(s,slot);
+  return true;
+}
+
+// ProcessMove with a destination object: in reach it runs the command before any movement, a vanished target drops
+// it (MoverMove.cpp:405-425, 186-204; Mover.cpp:3792-3795). Returns true when the mover stops there.
+static b32 ff_play_arrive(FfPlay *s, v3 player) {
+  if (s->cmd < 0) return false;
+  i32 slot = s->cmd, target = s->cmd_target;
+  if ((u32)target >= s->count || s->mobs[target].serial != s->cmd_serial || s->hp <= 0 ||
+      !ff_play_targetable(&s->mobs[target])) {
+    s->cmd = -1;
+    return true;
+  }
+  if (!ff_play_reaches(s,slot,target,player)) return false;
+  s->cmd = -1;
+  s->position = player;
+  ff_play_attack(s,slot,target);
   return true;
 }
 
@@ -412,8 +469,9 @@ static void ff_play_swing(FfPlay *s) {
   s->player_motion = NULL;
   static const i32 chain_level[3] = {2, 8, 12};
   const FfPlayMob *m = &s->mobs[s->pending_target];
-  if (!basic || !s->chain || s->combo>=3 || s->level<chain_level[s->combo] || (u32)s->pending_target>=s->count ||
-      m->serial!=s->pending_serial || !ff_play_targetable(m)) return;
+  // a reserved shortcut ends the chain (l.822-823)
+  if (!basic || !s->chain || s->next_action>=0 || s->combo>=3 || s->level<chain_level[s->combo] ||
+      (u32)s->pending_target>=s->count || m->serial!=s->pending_serial || m->hp<=0) return;
   ++s->combo;
   CString token = ff_play_attack_motion(s);
   const FfMotionDef *clip = ff_model_motion_def(ff_player_type,ff_player_spec.id,token);
@@ -466,7 +524,7 @@ static void ff_play_revive(FfPlay *s) {
 
 static void ff_play_init(FfPlay *s, AssetSystem *assets) {
   *s = (FfPlay){.allocator=&assets->allocator,.count=FF_SPAWN_POPULATION,.seed=1,.scatter_seed=1,
-                .position=ff_play_start,.recovery_at=3};
+                .position=ff_play_start,.recovery_at=3,.next_action=-1,.cmd=-1};
   s->mobs = ALLOC_ARRAY(&assets->allocator,FfPlayMob,s->count);
   u32 base=0;
   for (i32 k=0;k<FF_SPAWN_SPEC_COUNT;k++) {

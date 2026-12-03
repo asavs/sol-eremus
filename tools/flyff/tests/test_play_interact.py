@@ -28,9 +28,16 @@ class PlayInteractTests(unittest.TestCase):
         self.run_probe()
 
     def test_coarse_and_fine_render_frames_step_identically(self):
-        # ff_play_step at 16, 80 and 160 ms render frames: identical per-step traces, auto-attack starting the next
-        # swing on the release step, and a held W refused until the swing releases (WndWorld.cpp:8500, 8530-8557)
+        # ff_play_step at 16, 80 and 160 ms render frames with W pressed at 0.83 s, off every render boundary: identical
+        # steps (fractional swing frames) and animation-layer samples until each rate's press, level-1 ATK1 restarts
+        # one idle step after the release, and each held W refused until the swing releases (WndWorld.cpp:8500-8557)
         self.run_probe("schedules")
+
+    def test_combo_gates_fresh_attacks_and_reserved_skills_take_their_phases(self):
+        # levels 1/2/8/12: an eligible ATK2-4 starts on the release step, a fresh ATK1 a step later through command and
+        # arrival; a skill pressed mid-swing is reserved, vetoes the combo and starts on the same step at 5, 16 and
+        # 160 ms draws (ActionMoverState.cpp:802-839, WndManager.cpp:6831-6846, MoverMsg.cpp:427-445)
+        self.run_probe("attacks")
 
     def test_public_and_playable_steps_take_the_same_command_stream(self):
         # one canonical order, the world process then ControlGround (WndWorld.cpp:8500, 8530-8557): a first W press,
@@ -53,7 +60,8 @@ def _fixture():
                    npc_atk_bp=10000, pc_def_bp=10000, pc_atk_bp=10000, npc_def_bp=10000,
                    gold_min=3, gold_max=6)
     job = authored("Job", id=31, item_id=402, hp=1.2, mp=.8, fp=1.2, critical=1,
-                   weapon=2, reach=2, speed=100, atk_min=3, atk_max=7, attack_motion="fixture-swing")
+                   weapon=2, reach=2, speed=100, atk_min=3, atk_max=7, attack_motion="fixture-swing",
+                   attack2_motion="fixture-swing2", attack3_motion="fixture-swing3", attack4_motion="fixture-swing4")
     skill = authored("Skill", id=251, level=3, rank=1, min=16, max=21,
                      fp=8, mp=1, cooldown_ms=500, cast_ms=2000, motion="fixture-skill", range=4, reach=2)
     groups = [authored("Spawn", spec=0, count=36, seconds=2, attack_count=4, xmin=20, xmax=40,

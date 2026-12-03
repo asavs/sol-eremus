@@ -139,6 +139,7 @@ static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_ov
   if (in->buttons[MOUSE_LEFT].pressed_this_frame && !tutorial_over && !s->hud.confirm_reset && p->hp > 0 &&
       !ff_play_hud_over(in,memory->canvas_width,memory->canvas_height,s->hud.hidden)) {
     ff_play_hud_interrupt(&s->hud);
+    p->cmd = p->next_action = -1;
     v3 origin, dir, hit;
     origin = s->camera.pos;
     dir = ff_camera_pick_ray(origin, ff_camera_target(s->focus), (f32)memory->canvas_width,
@@ -198,6 +199,7 @@ clicked:
       in->buttons[KEY_A].pressed_this_frame || in->buttons[KEY_D].pressed_this_frame) {
     ff_interact_cancel(&s->interact);
     ff_play_hud_interrupt(&s->hud);
+    p->cmd = p->next_action = -1;
   }
   // OBJMSG_MODE_WALK/RUN succeeding also clears the destination (WndWorldControlPlayer.cpp:526-553)
   if (in->buttons[KEY_X].pressed_this_frame && !s->hud.confirm_reset) {
@@ -219,6 +221,14 @@ clicked:
   i32 was_jump = s->motion.jump;
   u32 before_kills = p->kills;
   input.locked = s->hud.confirm_reset;
+  // shortcuts only command or reserve here; whatever they start starts inside a step
+  if (!s->hud.confirm_reset) {
+    ff_play_hud_input(&s->hud,p,in,memory->canvas_width,memory->canvas_height);
+    if (s->hud.approach) {
+      s->hud.approach = false;
+      ff_interact_click(&s->interact,p,(FfPick){.mob=p->target});
+    }
+  }
   b32 wasd = in->buttons[KEY_W].is_pressed || in->buttons[KEY_S].is_pressed || in->buttons[KEY_A].is_pressed ||
              in->buttons[KEY_D].is_pressed;
   for (u32 ticks = ff_motion_ticks(&s->motion_clock, memory->dt); ticks; --ticks) {
@@ -227,6 +237,7 @@ clicked:
     input.click_at = s->queued.click_at;
     input.clear = s->queued.clear;
     s->queued.click = s->queued.clear = false;
+    ff_play_hud_step(&s->hud, p);
     if (ff_play_step(p, &s->interact, &s->motion, input, in->buttons[MOUSE_LEFT].is_pressed, ff_player_spec.speed,
                      &ff_motion_world, s->ecs, s->assets))
       log_info("Flaris: entered a HATTR_DIE cell");
@@ -252,11 +263,6 @@ clicked:
     log_info("Flaris: kills %, earned XP %, player HP %/%",fmt_u32(p->kills),fmt_i64(p->earned_xp),
              fmt_i32(p->hp),fmt_i32(p->max_hp));
   if (!s->hud.confirm_reset) {
-    ff_play_hud_input(&s->hud,p,in,memory->canvas_width,memory->canvas_height);
-    if (s->hud.approach) {
-      s->hud.approach = false;
-      ff_interact_click(&s->interact,p,(FfPick){.mob=p->target});
-    }
     for (i32 i=0; i<4; i++) {
       if (walk && in->buttons[KEY_1+i].pressed_this_frame) ff_play_allocate(p,i);
     }
@@ -264,15 +270,15 @@ clicked:
   if (!s->player_live)
     s->player_live = ff_model_spawn_player(s->ecs,s->assets,actor_transform(s),&s->player);
   if (s->player_live) {
-    b32 loop = false;
-    CString token = p->player_motion ? p->player_motion : (CString)ff_motion_clip(&s->motion, s->landing > 0, &loop);
+    b32 loop;
+    f32 seek;
+    CString token = ff_play_pose(p, &s->motion, s->landing > 0, &loop, &seek);
     ff_model_set_transform(s->ecs,&s->player,actor_transform(s));
     i32 playing = ff_model_play(s->ecs,s->assets,&s->player,token,loop,s->player_seq != p->motion_seq);
     s->player_seq = p->motion_seq;
-    // a swing's pose is the simulated frame clock, hit-stop included (Model.cpp:13-31), not render time
-    if (playing == 1 && p->swing.active && p->player_motion) {
+    if (playing == 1 && seek >= 0) {
       ff_model_speed(s->ecs,&s->player,0);
-      ff_model_seek(s->ecs,&s->player,p->swing.frame / 30.0f);
+      ff_model_seek(s->ecs,&s->player,seek);
     } else if (playing == 1) {
       ff_model_speed(s->ecs,&s->player,p->player_motion ? p->motion_speed : 1);
     }

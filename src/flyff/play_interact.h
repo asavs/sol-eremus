@@ -103,21 +103,30 @@ static b32 ff_interact_step(FfInteraction *i, FfPlay *p, b32 held, v3 *destinati
     if (!held) { ff_interact_cancel(i); return false; }
     if (p->time < i->hold_at) return false;
   }
-  if (ff_play_movement_locked(p)) return false;
-  if (!ff_play_in_range(p,0,p->position)) {
-    *destination = p->mobs[i->mob].pos;
-    return true;
-  }
-  if (ff_play_action(p,0)) i->mode = FF_INTERACT_AUTO;
+  // UseFocusObj -> CMD_SetMeleeAttack, which an attack in progress refuses (WndWorld.cpp:8518-8526, MoverMsg.cpp:427-445)
+  if (!ff_play_movement_locked(p) && p->cmd < 0) ff_play_command(p,0);
   return false;
 }
 
-// One 16 ms client step in CWndWorld::Process order: the world first (the avatar's CMover::Process, then the swing,
-// its combo and the monsters), then ControlPlayer's commands under the lock the world left, which the next step's
-// process acts on (WndWorld.cpp:8500, 8530-8557). held is the left button. Returns true when the avatar walked onto
-// a DIE cell this step; DoDie belongs to the world server, so dying here is the local stand-in for its packet.
+// The avatar's animation layer at a render sample: the clip token, looping or not, and for a swing its frame on the
+// simulated clock, hit-stop included (Model.cpp:13-31); seek is negative when the clip plays on its own clock
+static CString ff_play_pose(const FfPlay *p, const FfMotion *m, b32 landing, b32 *loop, f32 *seek) {
+  *loop = false;
+  *seek = p->swing.active && p->player_motion ? p->swing.frame / 30.0f : -1;
+  return p->player_motion ? p->player_motion : (CString)ff_motion_clip(m, landing, loop);
+}
+
+// One 16 ms client step in CWndWorld::Process order: the world first (the avatar's CMover::Process, arrival at a
+// commanded target before any movement, then the swing, its combo and the monsters), then the commands: a reserved
+// skill, else the general attack, then ControlPlayer, under the lock the world left, which the next step's process
+// acts on (WndWorld.cpp:8500-8557). held is the left button. Returns true when the avatar walked onto a DIE cell this
+// step; DoDie belongs to the world server, so dying here is the local stand-in for its packet.
 static b32 ff_play_step(FfPlay *p, FfInteraction *i, FfMotion *m, FfMotionInput in, b32 held, f32 speed,
                         const FfMotionWorld *w, EcsWorld *ecs, AssetSystem *assets) {
+  if (ff_play_arrive(p, m->pos)) {
+    m->has_dest = false;
+    if (m->jump == FF_JUMP_NONE) m->move = FF_MOVE_STAND;
+  }
   ff_motion_process(m, speed, w);
   p->chain = held || i->mode == FF_INTERACT_AUTO;
   ff_play_tick(p, ecs, assets, m->pos, FF_STEP_SECONDS);
@@ -125,12 +134,19 @@ static b32 ff_play_step(FfPlay *p, FfInteraction *i, FfMotion *m, FfMotionInput 
   m->died = false;
   if (died) {
     p->hp = 0;
-    p->pending_slot = p->target = -1;
+    p->pending_slot = p->target = p->cmd = p->next_action = -1;
     ff_play_player_reaction(p, "MTI_DIE1");
   }
   v3 to;
-  if (ff_interact_step(i, p, held, &to) && (!m->has_dest || m->dest.x != to.x || m->dest.z != to.z))
-    ff_motion_set_dest(m, to);
+  b32 walk_to = false;
+  if (p->next_action >= 0) ff_play_use(p, p->next_action);
+  else walk_to = ff_interact_step(i, p, held, &to);
+  // SetDestObj follows the commanded target until it is in reach
+  if (p->cmd >= 0 && (u32)p->cmd_target < p->count && !ff_play_reaches(p, p->cmd, p->cmd_target, m->pos)) {
+    to = p->mobs[p->cmd_target].pos;
+    walk_to = true;
+  }
+  if (walk_to && (!m->has_dest || m->dest.x != to.x || m->dest.z != to.z)) ff_motion_set_dest(m, to);
   in.locked = in.locked || ff_play_movement_locked(p);
   ff_motion_command(m, in);
   // a swinging mover faces its target

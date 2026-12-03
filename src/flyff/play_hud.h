@@ -21,7 +21,7 @@ typedef struct {
   const char *player_name;
   i32 button, down;
   u32 hidden;
-  b32 approach;
+  b32 approach, sent;
   CString notice;
   f32 notice_end;
 } FfPlayHud;
@@ -71,16 +71,17 @@ static void ff_play_hud_interrupt(FfPlayHud *hud) {
   hud->drag = hud->down = 0;
 }
 
+// a shortcut only commands or reserves; the action starts in a later world step
 static void ff_hud_use(FfPlayHud *hud, FfPlay *play, i32 slot) {
   hud->running = false;
-  if (ff_play_action(play,slot)) return;
   // the basic attack shortcut runs to a selected target and keeps attacking, like a second click on it
   if (slot == 0 && play->hp > 0 && play->target >= 0 && (u32)play->target < play->count &&
       ff_play_targetable(play->mobs+play->target)) {
     hud->approach = true;
     return;
   }
-  ff_hud_message(hud,play,"Action unavailable: check target, range, skill and resources.");
+  if (slot && ff_play_use(play,slot)) return;
+  ff_hud_message(hud,play,"Action unavailable: check target, skill and resources.");
 }
 
 static b32 ff_play_hud_input(FfPlayHud *hud, FfPlay *p, const InputSystem *in, f32 w, f32 h) {
@@ -133,24 +134,37 @@ static b32 ff_play_hud_input(FfPlayHud *hud, FfPlay *p, const InputSystem *in, f
     else if (p->target < 0 || (u32)p->target >= p->count) ff_hud_message(hud,p,"Select a target for the action slot.");
     else {
       hud->next = 0;
+      hud->sent = false;
       hud->target = p->target;
       hud->serial = p->mobs[p->target].serial;
       hud->running = true;
     }
   }
-  if (hud->running) {
-    if (p->hp <= 0 || p->target != hud->target || (u32)p->target >= p->count ||
-        p->mobs[p->target].serial != hud->serial || !ff_play_targetable(&p->mobs[p->target])) {
-      hud->running = false;
-      ff_hud_message(hud,p,"Action slot stopped: target unavailable.");
-    } else if (!ff_play_movement_locked(p)) {
-      if (!ff_play_action(p,hud->queue[hud->next])) {
-        hud->running = false;
-        ff_hud_message(hud,p,"Action slot stopped: skill unavailable.");
-      } else if (++hud->next >= hud->count) hud->running = false;
-    }
-  }
   return over;
+}
+
+// NEXTSKILL_ACTIONSLOT, once per 16 ms step before the world: the running slot keeps its current skill reserved as the
+// next skill, which the step's command phase dispatches and which vetoes the combo (WndWorld.cpp:8503-8509,
+// ActionMoverState.cpp:822-823); the slot moves on once that skill has started
+static void ff_play_hud_step(FfPlayHud *hud, FfPlay *p) {
+  if (!hud->running || p->next_action >= 0 || p->cmd >= 0) return;
+  if (p->hp <= 0 || p->target != hud->target || (u32)p->target >= p->count ||
+      p->mobs[p->target].serial != hud->serial || !ff_play_targetable(&p->mobs[p->target])) {
+    hud->running = false;
+    ff_hud_message(hud,p,"Action slot stopped: target unavailable.");
+    return;
+  }
+  if (hud->sent) {
+    if (!p->swing.active || p->pending_slot != hud->queue[hud->next]) {
+      hud->running = false;
+      ff_hud_message(hud,p,"Action slot stopped: skill unavailable.");
+      return;
+    }
+    hud->sent = false;
+    if (++hud->next >= hud->count) { hud->running = false; return; }
+  }
+  p->next_action = hud->queue[hud->next];
+  hud->sent = true;
 }
 
 static HzUIElementDesc ff_hud_element(FfPlayHudRect p, i16 z) {

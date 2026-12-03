@@ -68,12 +68,12 @@ int main(void) {
   assert(starts==36);
   p.position=m->pos;
   p.target=0;
-  assert(!ff_play_action(&p,2));
+  assert(!ff_play_attack(&p,2,p.target));
   p.fp=0;
-  assert(!ff_play_action(&p,1) && p.skill_points==4);
+  assert(!ff_play_attack(&p,1,p.target) && p.skill_points==4);
   p.fp=p.max_fp;
-  assert(ff_play_action(&p,1) && p.skill_points==3 && p.clean_hit);
-  assert(!ff_play_action(&p,1) && m->hp==100 && ff_play_movement_locked(&p));
+  assert(ff_play_attack(&p,1,p.target) && p.skill_points==3 && p.clean_hit);
+  assert(!ff_play_attack(&p,1,p.target) && m->hp==100 && ff_play_movement_locked(&p));
   i32 ticks=0;
   while (p.pending_slot>=0) ff_play_swing(&p), ++ticks;
   assert(ticks==19 && m->hp<100 && m->state==FF_MOB_CHASE);
@@ -132,7 +132,7 @@ int main(void) {
   p.position=(v3){0};
   p.target=0;
   i32 fp=p.fp;
-  assert(ff_play_action(&p,2) && p.fp==fp-8 && p.kills==0 && hit_cues==0);
+  assert(ff_play_attack(&p,2,p.target) && p.fp==fp-8 && p.kills==0 && hit_cues==0);
   // the 0.3 s marker is motion frame 9: 18 advances of 0.5 cross it and the 19th client frame strikes
   for (i32 i=0;i<18;i++) ff_play_tick(&p,NULL,&assets,p.position,.016f);
   assert(!p.kills);

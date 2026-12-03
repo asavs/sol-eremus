@@ -64,7 +64,7 @@ static void run(CString name, f32 speed, f32 hit, f32 last, i32 slot, i32 mode) 
       p.pending_slot = slot;
       p.pending_target = 0;
       p.pending_serial = p.mobs[0].serial + (mode == 0);
-    } else if (!ff_play_action(&p, 0)) {
+    } else if (!ff_play_attack(&p,0,p.target)) {
       printf("action_refused 1\n");
       return;
     }
@@ -112,13 +112,13 @@ int main(int argc, char **argv) {
   ff_play_display(&p, p.mobs, NULL, &assets);
   p.target = 0;
   p.position = v3_add(p.mobs[0].pos, (v3){0.5f * (1 + .8f * (ra + rb)), 0, 0});
-  printf("attack_started %d\n", ff_play_action(&p, 0));
+  printf("attack_started %d\n", ff_play_attack(&p,0,p.target));
   ff_play_destroy(&p, NULL, &assets);
   ff_play_init(&p, &assets);
   ff_play_population(&p);
   ff_play_display(&p, p.mobs, NULL, &assets);
   p.target = 0;
   p.position = v3_add(p.mobs[0].pos, (v3){1.01f * (1 + .8f * (ra + rb)), 0, 0});
-  printf("attack_out_of_range %d\n", ff_play_action(&p, 0));
+  printf("attack_out_of_range %d\n", ff_play_attack(&p,0,p.target));
   return 0;
 }

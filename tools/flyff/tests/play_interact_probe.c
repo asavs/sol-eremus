@@ -82,38 +82,59 @@ static b32 sched_height(void *c, f32 x, f32 z, f32 *y) { *y = 0; return true; }
 static u32 sched_attribute(void *c, f32 x, f32 z) { return FF_ATTR_NONE; }
 static b32 sched_land_slide(void *c, f32 x, f32 z, v3 *out) { return false; }
 
-typedef struct { b32 swinging; i32 frame, move, mob_hp, seq; v3 pos; } Step;
-enum { SCHED_STEPS = 100, SCHED_PRESS = 50 };
+typedef struct { b32 swinging; f32 frame; i32 move, mob_hp, seq; v3 pos; } Step;
+typedef struct { f32 at, seek; b32 loop; CString token; } Sample;
+enum { SCHED_STEPS = 100, SCHED_SAMPLES = 128 };
+// the W press lands at 0.83 s, on none of the 16, 80 and 160 ms render boundaries
+#define SCHED_PRESS .83f
 
-// the host loop at one render rate: inputs are sampled per render frame, the world runs in whole 16 ms steps;
-// auto-attack on a mob in reach until W is pressed at 0.8 s, which cancels it as the host does
-static u32 schedule(f32 frame_dt, Step *trace) {
+static void arena(FfPlay *p, AssetSystem *assets, FfMotion *m, FfMotionWorld *w, FfInteraction *in) {
+  ff_play_init(p, assets);
+  ff_play_population(p);
+  for (u32 i=0;i<p->count;i++) p->mobs[i].pos=p->mobs[i].home=(v3){400,0,400};
+  FfPlayMob *mob = p->mobs+1;
+  mob->pos = mob->home = (v3){0, 0, -5};
+  mob->hp = 1000000;
+  bind(&mob->model, mob->pos, .8f);
+  *m = ff_motion_start((v3){0, 0, -3.5f}, M_PI);
+  *w = (FfMotionWorld){.slide = sched_slide, .height = sched_height, .attribute = sched_attribute,
+                       .land_slide = sched_land_slide};
+  *in = (FfInteraction){0};
+  p->position = m->pos;
+  p->target = 1;
+  ff_interact_click(in, p, (FfPick){.mob = p->target});
+  assert(in->mode == FF_INTERACT_AUTO);
+}
+
+// the host loop at one render rate: input is read at each draw, then the world runs in whole 16 ms steps and the
+// draw samples the avatar's animation layer; auto-attack on a mob in reach until W, which cancels it as the host does
+static u32 schedule(f32 frame_dt, Step *trace, Sample *samples, u32 *nsamples, u32 *pressed) {
   AssetSystem assets = {0};
   FfPlay p;
-  ff_play_init(&p, &assets);
-  ff_play_population(&p);
-  for (u32 i=0;i<p.count;i++) p.mobs[i].pos=p.mobs[i].home=(v3){400,0,400};
-  FfPlayMob *mob = p.mobs+1;
-  mob->pos = mob->home = (v3){0, 0, -5};
-  bind(&mob->model, mob->pos, .8f);
-  FfMotion m = ff_motion_start((v3){0, 0, -3.5f}, M_PI);
-  FfMotionWorld w = {.slide = sched_slide, .height = sched_height, .attribute = sched_attribute,
-                     .land_slide = sched_land_slide};
-  FfInteraction in = {0};
-  p.position = m.pos;
-  p.target = (i32)(mob-p.mobs);
-  ff_interact_click(&in, &p, (FfPick){.mob = p.target});
-  assert(in.mode == FF_INTERACT_AUTO);
+  FfMotion m;
+  FfMotionWorld w;
+  FfInteraction in;
+  arena(&p, &assets, &m, &w, &in);
   f32 clock = 0;
-  u32 steps = 0;
+  u32 steps = 0, draw = 0;
+  *nsamples = 0;
+  *pressed = SCHED_STEPS;
   while (steps < SCHED_STEPS) {
-    b32 w_down = steps >= SCHED_PRESS;
-    if (steps == SCHED_PRESS) ff_interact_cancel(&in);
+    f32 at = (f32)++draw * frame_dt;
+    b32 w_down = at >= SCHED_PRESS;
+    if (w_down && *pressed == SCHED_STEPS) {
+      *pressed = steps;
+      ff_interact_cancel(&in);
+      p.cmd = p.next_action = -1;
+    }
     FfMotionInput input = {.ahead = w_down};
     for (u32 n = ff_motion_ticks(&clock, frame_dt); n && steps < SCHED_STEPS; --n, ++steps) {
       ff_play_step(&p, &in, &m, input, false, .1f, &w, NULL, &assets);
-      trace[steps] = (Step){p.swing.active, p.swing.frame, m.move, mob->hp, p.motion_seq, m.pos};
+      trace[steps] = (Step){p.swing.active, p.swing.frame, m.move, p.mobs[1].hp, p.motion_seq, m.pos};
     }
+    Sample *s = &samples[(*nsamples)++];
+    s->at = at;
+    s->token = ff_play_pose(&p, &m, false, &s->loop, &s->seek);
   }
   ff_play_destroy(&p, NULL, &assets);
   return steps;
@@ -121,28 +142,134 @@ static u32 schedule(f32 frame_dt, Step *trace) {
 
 static void schedules(void) {
   static Step fine[SCHED_STEPS], coarse[SCHED_STEPS], uneven[SCHED_STEPS];
-  assert(schedule(.016f, fine) == SCHED_STEPS);
-  assert(schedule(.16f, coarse) == SCHED_STEPS);
-  assert(schedule(.08f, uneven) == SCHED_STEPS);
-  for (u32 i = 0; i < SCHED_STEPS; ++i) {
+  static Sample fs[SCHED_SAMPLES], cs[SCHED_SAMPLES], us[SCHED_SAMPLES];
+  u32 fn, cn, un, fp, cp, up;
+  assert(schedule(.016f, fine, fs, &fn, &fp) == SCHED_STEPS);
+  assert(schedule(.16f, coarse, cs, &cn, &cp) == SCHED_STEPS);
+  assert(schedule(.08f, uneven, us, &un, &up) == SCHED_STEPS);
+  // each rate sees the press at its first draw after 0.83 s and acts on it from the first step of that draw
+  assert(fp == 51 && up == 50 && cp == 50);
+  // before any press every step matches, fractional swing frames included
+  for (u32 i = 0; i < cp; ++i) {
     assert(!memcmp(&fine[i], &coarse[i], sizeof fine[i]));
     assert(!memcmp(&fine[i], &uneven[i], sizeof fine[i]));
   }
-  // auto-attack starts the next swing on the step the last one lets go, so it never idles a step between swings
-  i32 swings = 0;
-  for (u32 i = 0; i < SCHED_PRESS; ++i) {
-    assert(fine[i].swinging && fine[i].move == FF_MOVE_STAND);
-    if (i && fine[i].seq != fine[i-1].seq) ++swings;
+  // and so do the draws that land on the same instant: token, loop and the swing's seek on the sim clock
+  u32 shared = 0;
+  for (u32 i = 0; i < cn && cs[i].at < SCHED_PRESS; ++i)
+    for (u32 j = 0; j < fn; ++j) {
+      if (m_absf(fs[j].at - cs[i].at) > 1e-4f) continue;
+      assert(!strcmp(fs[j].token, cs[i].token) && fs[j].loop == cs[i].loop && fs[j].seek == cs[i].seek);
+      ++shared;
+    }
+  assert(shared == 5);
+  b32 fractional = false;
+  for (u32 i = 0; i < fn; ++i) fractional |= fs[i].seek > 0 && fs[i].seek * 30 != m_floorf(fs[i].seek * 30);
+  assert(fractional);
+  // auto-attack at level 1 never chains: the step a swing lets go stands idle while the general attack commands
+  // the next ATK1, which starts on arrival in the following step's world update (Mover.cpp:3792-3795)
+  i32 restarts = 0;
+  assert(!fine[0].swinging && fine[1].swinging && fine[1].seq == 1);
+  for (u32 i = 1; i + 1 < fp; ++i) {
+    if (fine[i].seq != fine[i-1].seq) assert(!fine[i-1].swinging && fine[i].swinging);
+    if (fine[i-1].swinging && !fine[i].swinging) {
+      assert(fine[i+1].swinging && fine[i+1].seq == fine[i].seq + 1);
+      ++restarts;
+    }
   }
-  assert(swings >= 1);
-  // the held W is refused while the swing locks the mover and takes effect on the step it releases
-  u32 release = SCHED_PRESS;
-  while (fine[release].swinging) {
-    assert(fine[release].move == FF_MOVE_STAND);
-    ++release;
+  assert(restarts >= 1);
+  // after its press each rate's held W is refused while the swing locks the mover and takes effect on the step it
+  // releases, and no further swing starts
+  const Step *runs[3] = {fine, coarse, uneven};
+  u32 presses[3] = {fp, cp, up};
+  for (u32 k = 0; k < 3; ++k) {
+    const Step *t = runs[k];
+    u32 release = presses[k];
+    while (t[release].swinging) {
+      assert(t[release].move == FF_MOVE_STAND);
+      ++release;
+    }
+    assert(release < SCHED_STEPS - 1 && t[release].move == FF_MOVE_FORWARD);
+    assert(t[release].pos.z == t[release-1].pos.z && t[release+1].pos.z < t[release].pos.z);
+    for (u32 i = release; i < SCHED_STEPS; ++i) assert(!t[i].swinging && t[i].seq == t[release].seq);
   }
-  assert(release < SCHED_STEPS - 1 && fine[release].move == FF_MOVE_FORWARD);
-  assert(fine[release].pos.z == fine[release-1].pos.z && fine[release+1].pos.z < fine[release].pos.z);
+}
+
+// auto-attack at a level through the playable step at one render rate; a skill shortcut pressed at the first draw
+// at or after press_at (zero_draw: the first such draw that runs no step) commands or reserves as the host does
+typedef struct { i32 start; CString token; i32 slot; } Swing;
+static u32 combat(i32 level, f32 frame_dt, f32 press_at, b32 zero_draw, Swing *out, u32 cap, u32 *press_step) {
+  AssetSystem assets = {0};
+  FfPlay p;
+  FfMotion m;
+  FfMotionWorld w;
+  FfInteraction in;
+  arena(&p, &assets, &m, &w, &in);
+  p.level = level;
+  p.fp = p.max_fp = 1000;
+  p.clean_hit = true;
+  f32 clock = 0;
+  u32 steps = 0, draw = 0, n = 0;
+  u32 seq = p.motion_seq;
+  b32 pressed = press_at < 0;
+  while (steps < 400) {
+    f32 at = (f32)++draw * frame_dt;
+    f32 ahead = clock;
+    u32 ticks = ff_motion_ticks(&ahead, frame_dt);
+    if (!pressed && at >= press_at && (!zero_draw || !ticks)) {
+      pressed = true;
+      *press_step = steps;
+      b32 swinging = p.swing.active;
+      assert(ff_play_use(&p, 1));
+      // the shortcut alone starts nothing: a swing in progress reserves the skill, otherwise it becomes the command
+      assert(p.motion_seq == seq && (swinging ? p.next_action == 1 && p.cmd < 0 : p.next_action < 0 && p.cmd == 1));
+    }
+    ticks = ff_motion_ticks(&clock, frame_dt);
+    for (; ticks && steps < 400; --ticks, ++steps) {
+      ff_play_step(&p, &in, &m, (FfMotionInput){0}, false, .1f, &w, NULL, &assets);
+      if (p.motion_seq != seq && n < cap) out[n++] = (Swing){(i32)steps, p.player_motion, p.pending_slot};
+      seq = p.motion_seq;
+    }
+  }
+  ff_play_destroy(&p, NULL, &assets);
+  return n;
+}
+
+static void attacks(void) {
+  static const char *chain[4] = {"fixture-swing", "fixture-swing2", "fixture-swing3", "fixture-swing4"};
+  static const i32 levels[4] = {1, 2, 8, 12};
+  Swing s[32];
+  u32 unused;
+  i32 length = 0;
+  for (u32 k = 0; k < 4; ++k) {
+    u32 n = combat(levels[k], .016f, -1, false, s, 32, &unused);
+    // combo gates at levels 2, 8 and 12 (ActionMoverState.cpp:802-839): an eligible ATKn+1 starts on the step ATKn
+    // ends; after the last eligible one a fresh ATK1 waits a step for the command and its arrival
+    u32 links = 1 + (levels[k] >= 2) + (levels[k] >= 8) + (levels[k] >= 12);
+    assert(n > links + 1 && s[0].start == 1);
+    for (u32 i = 0; i < n; ++i) {
+      assert(!strcmp(s[i].token, chain[i % links]) && s[i].slot == 0);
+      if (!i) continue;
+      i32 gap = s[i].start - s[i-1].start;
+      if (!length) length = gap - 1;
+      assert(gap == (i % links ? length : length + 1));
+    }
+  }
+  // a skill pressed during ATK1 at level 8 is reserved, so ATK1 does not chain into ATK2: the skill is commanded on
+  // the release step and starts the step after it, whether draws run no step, one, or ten
+  const f32 rates[3] = {.005f, .016f, .16f};
+  for (u32 k = 0; k < 3; ++k) {
+    u32 press = 0;
+    u32 n = combat(8, rates[k], .3f, k == 0, s, 32, &press);
+    assert(n >= 3 && press > 1 && (i32)press < s[1].start);
+    assert(!strcmp(s[0].token, "fixture-swing") && s[0].start == 1);
+    assert(!strcmp(s[1].token, "fixture-skill") && s[1].slot == 1 && s[1].start == 1 + length + 1);
+    assert(!strcmp(s[2].token, "fixture-swing"));
+  }
+  // pressed with no swing playing, the skill is the command and starts on the next step's arrival
+  u32 press = 0;
+  u32 n = combat(8, .016f, 0, false, s, 32, &press);
+  assert(n >= 1 && press == 0 && !strcmp(s[0].token, "fixture-skill") && s[0].start == 0);
 }
 
 // the same command stream (a first W press, Space while running, release, a ground click, Space while following)
@@ -182,6 +309,10 @@ static void consumers(void) {
 int main(int argc, char **argv) {
   if (argc > 1 && !strcmp(argv[1], "consumers")) {
     consumers();
+    return 0;
+  }
+  if (argc > 1 && !strcmp(argv[1], "attacks")) {
+    attacks();
     return 0;
   }
   if (argc > 1) {
@@ -233,28 +364,40 @@ int main(int argc, char **argv) {
   assert(in.mode == FF_INTERACT_PRESSED && !p.swing.active);
   assert(!ff_interact_step(&in, &p, true, &destination) && !p.swing.active);
   p.time = in.hold_at + .01f;
+  // the held click commands the attack (SetDestObj + SetCmd); it starts when a world update finds the target in reach
   assert(!ff_interact_step(&in, &p, true, &destination));
-  assert(p.pending_slot == 0 && p.swing.active && in.mode == FF_INTERACT_AUTO);
-  assert(!ff_interact_step(&in, &p, false, &destination) && p.pending_slot == 0);
+  assert(p.cmd == 0 && p.cmd_target == (i32)(near-p.mobs) && !p.swing.active && in.mode == FF_INTERACT_PRESSED);
+  assert(ff_play_arrive(&p, p.position) && p.cmd < 0 && p.pending_slot == 0 && p.swing.active);
+  // an attack in progress refuses the next command
+  assert(!ff_interact_step(&in, &p, true, &destination) && p.cmd < 0);
   finish(&p, .01f);
-  assert(!ff_interact_step(&in, &p, false, &destination) && p.pending_slot == 0);
-  ff_interact_cancel(&in);
+  // a released button ends a held attack; only a second click makes it automatic
+  assert(!ff_interact_step(&in, &p, false, &destination) && in.mode == FF_INTERACT_IDLE && p.cmd < 0);
 
   p.target = -1;
   ff_interact_click(&in, &p, (FfPick){.mob = (i32)(near-p.mobs)});
   p.target = (i32)(near-p.mobs);
   ff_interact_click(&in, &p, (FfPick){.mob = (i32)(near-p.mobs)});
   assert(in.mode == FF_INTERACT_AUTO);
+  assert(!ff_interact_step(&in, &p, false, &destination) && p.cmd == 0);
+  assert(ff_play_arrive(&p, p.position) && p.pending_slot == 0);
   finish(&p, .01f);
-  assert(!ff_interact_step(&in, &p, false, &destination) && p.pending_slot == 0);
 
+  // out of reach the command waits, and arrives once the target is in reach
   near->pos = near->home = (v3){0, 1, -40};
   bind(&near->model, near->pos, .8f);
   finish(&p, 1);
-  assert(ff_interact_step(&in, &p, false, &destination) && destination.z == -40 && in.mode == FF_INTERACT_AUTO);
+  assert(!ff_interact_step(&in, &p, false, &destination) && p.cmd == 0 && in.mode == FF_INTERACT_AUTO);
+  assert(!ff_play_arrive(&p, p.position) && p.cmd == 0 && !p.swing.active);
   near->pos = near->home = (v3){0, 1, -5};
   bind(&near->model, near->pos, .8f);
-  assert(!ff_interact_step(&in, &p, false, &destination) && p.pending_slot == 0);
+  assert(ff_play_arrive(&p, p.position) && p.cmd < 0 && p.pending_slot == 0);
+  // a command on a target that vanished is dropped on arrival
+  finish(&p, .01f);
+  assert(!ff_interact_step(&in, &p, false, &destination) && p.cmd == 0);
+  ++near->serial;
+  assert(ff_play_arrive(&p, p.position) && p.cmd < 0 && !p.swing.active);
+  --near->serial;
 
   far->pos = far->home = (v3){0, 1, -10};
   ff_interact_click(&in, &p, (FfPick){.mob = (i32)(far-p.mobs)});
