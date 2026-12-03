@@ -227,6 +227,25 @@ class Sight(unittest.TestCase):
         self.assertEqual(prov2.calls["sight"][:1] and prov2.calls["sight"][0]["reason"], "replay_failed")
         self.assertIn(("drag", ["300", "200", "100", "740"]), side2.sent)
 
+    def test_a_stalled_walk_detours_before_asking_anyone(self):
+        plan = {"subgoals": [subgoal("go", "travel", {"near": [200, 0, 3]}, x=200, z=0)]}
+        eng, side, prov, clock, _ = engine([snap(x=0)] * 4, plan)
+        play(eng, side, clock, step=1.5)
+        self.assertGreaterEqual(eng.stats["reflex"]["aid:detour"], 2)
+        self.assertNotIn("walk_stall", [r for t in prov.calls["decision"] for r in t["detail"]["reasons"]])
+        self.assertEqual(prov.calls["sight"], [])
+
+    def test_a_goal_gets_two_sight_leases_then_goes_back_to_the_planner(self):
+        plan = {"subgoals": [subgoal("a", "ui", None, replay="a")]}
+        eng, side, prov, clock, _ = engine([snap()] * 8, plan)
+        for _ in range(3):
+            eng.tick()
+            if eng.sight_owner:
+                prov.out["sight"].append({"sight": "failed", "answers": eng.sight_owner["lease"]})
+            clock.t += 1
+        self.assertLessEqual(len(prov.calls["sight"]), 2)
+        self.assertNotIn("a", [g["key"] for g in eng.queue.items])
+
     def test_walk_stall_asks_decision_first_then_sight(self):
         plan = {"subgoals": [subgoal("go", "travel", {"near": [200, 0, 3]}, x=200, z=0)]}
         eng, side, prov, clock, _ = engine([snap(x=0)] * 12, plan)
@@ -310,6 +329,12 @@ class Planner(unittest.TestCase):
         self.assertEqual([t["reason"] for t in prov.calls["planner"]][:2], ["start", "subgoal_end"])
         self.assertEqual(eng.done, "completed")
 
+    def test_each_death_is_counted(self):
+        d, a = snap(dead=True, hp=0), snap()
+        eng, side, prov, clock, _ = engine([d, d, a, a, d, d], HUNT)
+        play(eng, side, clock)
+        self.assertEqual(eng.stats["deaths"], 2)
+
     def test_death_is_counted_and_revive_goes_through_the_ui_path(self):
         eng, side, prov, clock, _ = engine([snap(dead=True, hp=0)] * 3, HUNT)
         play(eng, side, clock)
@@ -355,6 +380,11 @@ class Adapters(unittest.TestCase):
         run.write("replays/quest_take:QUEST_X.json", {"inputs": []})
         self.assertTrue((run.path / "replays" / "quest_take_QUEST_X.json").exists())
         self.assertTrue(run.p("replays/quest_take:QUEST_X.json").exists())
+
+    def test_a_check_on_an_unreported_field_is_dropped_at_load(self):
+        bare = {"state": {"player": {"hp": 300, "hp_max": 300, "pos": {"x": 0, "z": 0}}}}
+        eng, side, prov, clock, _ = engine([bare] * 2, {"subgoals": [subgoal("hk", "ui", {"taskbar": {"F2": "item:X"}}, replay="hk")]})
+        self.assertEqual(eng.queue.items[0]["until"], {})
 
     def test_places_from_scenarios(self):
         scen = [{"npc": {"character": "MaFl_Helper_ver12", "pos": [6971.1, 100, 3215.2]}},

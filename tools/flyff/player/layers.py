@@ -91,7 +91,8 @@ class Queue:
         """A new plan from the planner: its sub-goals replace the queue, its obligations become standing."""
         self.plan, self.version = plan, plan.get("version", self.version + 1)
         self.obligations = set(plan.get("obligations") or [])
-        self.items = [dict(g) for g in plan.get("subgoals") or []]
+        self.items = [dict(g, until={k: v for k, v in (g.get("until") or {}).items() if k not in s.unreported()})
+                      for g in plan.get("subgoals") or []]
         self.started, self.current_item, self.suppressed = None, None, set()
 
     def oblige(self, s, policy):

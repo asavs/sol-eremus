@@ -68,6 +68,19 @@ class State:
     def bag(self):
         return dict((self.s.get("inventory") or {}).get("bag") or {})
 
+    def unreported(self):
+        """Predicate kinds this side's state does not report, so a check on them could never pass."""
+        out = set()
+        if (self.s.get("taskbar") or {}).get("slots") is None or not self.taskbar:
+            out.add("taskbar")
+        if not self.bag_known:
+            out.add("bag")
+        if "buffs" not in self.p and "buff_remaining_ms" not in self.p:
+            out.add("buffs")
+        if self.s.get("kills") is None:
+            out.add("kills")
+        return out
+
     @property
     def bag_known(self):
         return (self.s.get("inventory") or {}).get("bag") is not None

@@ -30,6 +30,8 @@ from policy import DEFAULT_POLICY, RunDir, avoided, check_policy  # noqa: E402
 EAT_COOLDOWN_S = 2.6
 ATTACK_EVERY_S = 2.5
 WALK_STEP_M = 12.0
+DETOURS = (45, -45, 90, -90)
+SIGHT_LEASES_PER_GOAL = 2
 SIGHT_TIMEOUT_S = 240
 PLANNER_EVERY_S = 300
 PLANNER_RETRY_S = 20
@@ -150,6 +152,13 @@ class Engine:
         """Hand input to sight under a lease named by the trigger number. False when sight is already busy."""
         if self.sight_owner:
             return False
+        if g is not None:
+            g["_sight"] = g.get("_sight", 0) + 1
+            if g["_sight"] > SIGHT_LEASES_PER_GOAL:
+                self.log("sight", "lease_limit", key=g["key"])
+                self.queue.fail(g["key"])
+                self.wake("planner", "subgoal_failed", s, None, key=g["key"], why="sight leases used up")
+                return False
         key = (g or {}).get("args", {}).get("replay") or (g or {}).get("key") or reason
         n = self.n + 1
         self.sight_owner = {"key": key, "since": self.clock(), "reason": reason, "subgoal": g, "lease": n}
@@ -195,7 +204,6 @@ class Engine:
         now = self.clock()
         if s.dead:
             if not self.queue.items or self.queue.items[0]["key"] != "revive":
-                self.stats["deaths"] += 1
                 self.queue.items.insert(0, subgoal("revive", "ui", {"alive": True}, replay="revive"))
                 return ("death", None, ())
             return None
@@ -259,12 +267,21 @@ class Engine:
         return ("walkto", (round(px + (px - hx) / d * WALK_STEP_M, 1), round(pz + (pz - hz) / d * WALK_STEP_M, 1), 1))
 
     # -- aids: one bounded step per tick --
-    def waypoint(self, s, x, z):
+    def waypoint(self, s, x, z, turn=0):
+        """The next point at most one step toward (x, z), turned by `turn` degrees for a detour, and bent away
+        from any monster the policy avoids that sits within 15 m of it."""
         d = s.dist(x, z)
-        if d <= WALK_STEP_M:
+        if d <= WALK_STEP_M and not turn:
             return (round(x, 1), round(z, 1))
         px, pz = s.pos
-        return (round(px + (x - px) / d * WALK_STEP_M, 1), round(pz + (z - pz) / d * WALK_STEP_M, 1))
+        step = min(d, WALK_STEP_M)
+        for extra in (0, 60, -60, 120, -120):
+            a = math.atan2(z - pz, x - px) + math.radians(turn + extra)
+            wx, wz = px + math.cos(a) * step, pz + math.sin(a) * step
+            if not any(avoided(self.policy, m, s.level) and m.get("pos") and math.hypot(m["pos"]["x"] - wx, m["pos"]["z"] - wz) < 15
+                       for m in s.movers):
+                break
+        return (round(wx, 1), round(wz, 1))
 
     def walk_step(self, s, g, x, z, within):
         if s.dist(x, z) <= within:
@@ -275,17 +292,18 @@ class Engine:
         d = s.dist(x, z)
         if w.get("from_d") is not None and w["from_d"] - d < 1.0:
             w["stalls"] += 1
-            if w["stalls"] == 3:
+            if w["stalls"] == len(DETOURS) + 1:
                 self.wake("decision", "walk_stall", s, g, to=[x, z], dist=round(d, 1))
-            if w["stalls"] >= 6:
+            if w["stalls"] >= len(DETOURS) + 4:
                 w["stalls"] = 0
                 self.start_sight(s, g, "walk_stall", to=[x, z])
                 return None
         else:
             w["stalls"] = 0
         w["from_d"] = d
+        turn = DETOURS[w["stalls"] - 1] if 0 < w["stalls"] <= len(DETOURS) else 0
         if "walkto" in self.side.aids:
-            return ("walk", "walkto", self.waypoint(s, x, z) + (max(1, min(within, 3)),))
+            return ("walk" if not turn else "detour", "walkto", self.waypoint(s, x, z, turn) + (max(1, min(within, 3)),))
         return ("walk", "hold", ("w", 700))
 
     def aid_step(self, s, g):
@@ -336,6 +354,9 @@ class Engine:
     def tick(self):
         s = self.side.state()
         self.collect(s)
+        if s.dead and (self.prev is None or not self.prev.dead):
+            self.stats["deaths"] += 1
+            self.log("engine", "death", pos=[round(c, 1) for c in s.pos])
         for e in s.events:
             if e.get("event") in ("death", "die"):
                 self.log("engine", "event", event="death")
