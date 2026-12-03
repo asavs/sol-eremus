@@ -9,20 +9,22 @@
 // v15's key table: each key message writes the key's level, which holds until that key's next message
 // (Neuz.cpp:1444, 1500). The host's release is two-phase and clears is_pressed on the next frame even when the key went
 // down again in the same frame (Kaigen wiki/engine/input.md:112-118), so the levels are folded from the ordered
-// messages instead; a focus loss, whose releases the host synthesizes without messages, drops every level first
-// was holds the levels before this frame's messages
+// messages instead. A focus loss, whose releases the host synthesizes without messages, wins over the draw's messages
+// and drops every level, as v15 clears the movement keys of an inactive window (WndWorldControlPlayer.cpp:138-149;
+// Kaigen wiki/engine/input.md:112-121). was holds the levels before this frame's messages
 typedef struct {
   b32 down[KEY_MAX], was[KEY_MAX];
 } FfKeys;
 
 static void ff_keys_update(FfKeys *k, const AppInputEvents *events) {
-  if (events->focus_lost) *k = (FfKeys){0};
   for (u32 key = 0; key < KEY_MAX; ++key) k->was[key] = k->down[key];
   for (u32 i = 0; i < events->len; ++i) {
     const AppInputEvent *e = &events->events[i];
     if ((e->type == INPUT_EVENT_KEYDOWN || e->type == INPUT_EVENT_KEYUP) && e->key.type < KEY_MAX)
       k->down[e->key.type] = e->type == INPUT_EVENT_KEYDOWN;
   }
+  if (events->focus_lost)
+    for (u32 key = 0; key < KEY_MAX; ++key) k->down[key] = false;
 }
 
 // a key's level as the frame's message at index at found it, after the messages before it

@@ -284,6 +284,12 @@ class PlayerMotionTests(unittest.TestCase):
         v = run_probe("play_input_probe.c", "player_motion.h", "play_input.h")
         self.assertEqual(v["still_wheel_pitch"][0], [80, 6])
 
+    def test_a_focus_loss_wins_over_the_key_downs_in_its_draw(self):
+        # the host synthesizes the releases of a focus loss without messages, and v15 clears the movement keys of an
+        # inactive window (WndWorldControlPlayer.cpp:138-149): W down in the same draw is up then and on the next draw
+        v = run_probe("play_input_probe.c", "player_motion.h", "play_input.h")
+        self.assertEqual(v["focus_batch"][0], [0, 0])
+
     def test_a_release_and_repress_in_one_draw_stays_down_on_the_next_draws(self):
         # each key message writes the level that holds until the next one (Neuz.cpp:1444, 1500): W down, then up and down
         # again in one draw, then a draw with no messages leaves W down throughout; a focus loss drops it

@@ -75,6 +75,19 @@ static void levels(CString name, b32 lose_focus) {
   printf("\n");
 }
 
+// W down and a focus loss in one draw, then a draw with no messages: W's level after each
+static void focus_batch(void) {
+  AppInputEvents draws[2] = {{.focus_lost = true, .len = 1, .events = {{.type = INPUT_EVENT_KEYDOWN, .key = {KEY_W}}}},
+                             {0}};
+  FfKeys keys = {0};
+  printf("focus_batch");
+  for (u32 i = 0; i < 2; ++i) {
+    ff_keys_update(&keys, &draws[i]);
+    printf(" %d", keys.down[KEY_W] ? 1 : 0);
+  }
+  printf("\n");
+}
+
 // the right button held with no motion while the wheel goes + then - over two draws at zoom 6 and stored pitch 56:
 // prints the effective pitch after them
 static void still_wheel(void) {
@@ -113,6 +126,7 @@ int main(void) {
   still_wheel();
   levels("repress", false);
   levels("repress_focus_lost", true);
+  focus_batch();
   const AppInputEvent wheel[] = {{.type = INPUT_EVENT_SCROLL, .scroll = {0, 1}},
                                  {.type = INPUT_EVENT_SCROLL, .scroll = {0, -1}}};
   const AppInputEvent drag[] = {{.type = INPUT_EVENT_KEYDOWN, .key = {MOUSE_RIGHT}},
