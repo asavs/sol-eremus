@@ -16,7 +16,7 @@ class PlayInteractTests(unittest.TestCase):
             root = Path(tmp)
             (root / "private").mkdir()
             (root / "private/play.inc").write_text(_fixture())
-            for name in ("play_data.h", "play_sim.h", "play_interact.h"):
+            for name in ("play_data.h", "combat.h", "play_sim.h", "play_interact.h"):
                 shutil.copyfile(ROOT / "src/flyff" / name, root / name)
             subprocess.run(["cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter",
                             "-isystem", str(ROOT / "hz/src"), "-I", str(root),

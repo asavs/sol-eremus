@@ -58,7 +58,7 @@ int main(void) {
   ff_play_gain(&p,73);
   assert(p.level==3 && p.xp==8 && p.skill_points==4 && p.stat_points==6);
   assert(!ff_play_allocate(&p,4) && ff_play_allocate(&p,1) && p.stamina==16 && p.stat_points==5);
-  assert(ff_play_final(200,8)==141 && ff_play_final(200,25)==19);
+  assert(ff_combat_final(200,8)==141 && ff_combat_final(200,25)==19);
   ff_play_population(&p);
   FfPlayMob *m=p.mobs;
   for (u32 i=0;i<p.count;i++) {

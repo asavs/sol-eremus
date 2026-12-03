@@ -1,7 +1,7 @@
 #ifndef FLYFF_PLAY_SIM_H
 #define FLYFF_PLAY_SIM_H
 
-#include "play_data.h"
+#include "combat.h"
 
 enum { FF_CUE_ATTACK, FF_CUE_HIT, FF_CUE_DIE, FF_CUE_LEVEL };
 enum { FF_MOB_EMPTY, FF_MOB_IDLE, FF_MOB_CHASE, FF_MOB_RETURN, FF_MOB_CORPSE };
@@ -31,14 +31,24 @@ typedef struct {
   FfPlayCoin *coins;
   u64 coin_serial;
   Allocator *allocator;
-  u32 count, seed, scatter_seed;
+  u32 count, scatter_seed;
   u32 picked[8], picked_count; // coin serials taken since the runtime last turned them into requests
-  i32 target, level, hp, mp, fp, max_hp, max_mp, max_fp, stat_points, skill_points;
-  i32 strength, stamina, dexterity, intelligence;
-  i32 adj_str, adj_sta, adj_dex, adj_int, adj_hp_max, adj_mp_max, adj_fp_max;
-  i32 attack_min, attack_max, defense, weapon_min, weapon_max, armor_min, armor_max, adj_def;
+  union {
+    FfFighter fighter; // what the combat formulas read
+    struct {
+      i32 level, strength, stamina, dexterity, intelligence;
+      i32 adj_str, adj_sta, adj_dex, adj_int, adj_hp_max, adj_mp_max, adj_fp_max;
+      i32 weapon_min, weapon_max, armor_min, armor_max, adj_def;
+      b32 assist;
+      u32 seed;
+    };
+  };
+  i32 target, hp, mp, fp, max_hp, max_mp, max_fp, stat_points, skill_points;
+  i32 attack_min, attack_max, defense;
   i64 xp, next_xp, earned_xp;
-  b32 assist, clean_hit;
+  b32 clean_hit;
+  b32 remote; // the server owns the mobs, the pools and every hit: the sim only animates what it replicates
+  void (*on_strike)(void *context, i32 mob, u32 serial, i32 slot);
   u32 weapon_id, motion_seq, kills, impacts;
   v3 position;
   CString player_motion;
@@ -51,20 +61,14 @@ typedef struct {
   void *cue_context;
 } FfPlay;
 
-static u32 ff_play_roll(FfPlay *s, u32 bound) {
-  s->seed = s->seed * 1103515245u + 12345u;
-  return s->seed % bound;
-}
+static u32 ff_play_roll(FfPlay *s, u32 bound) { return ff_fighter_roll(&s->fighter, bound); }
 
 static f32 ff_play_xz(v3 a, v3 b) {
   f32 dx = a.x-b.x, dz = a.z-b.z;
   return dx*dx + dz*dz;
 }
 
-static b32 ff_play_reach(v3 a, v3 b, f32 range, f32 ra, f32 rb) {
-  f32 limit = (range == 0 ? 1 : range) + .8f * (ra + rb);
-  return v3_distancesq(a,b) < limit*limit;
-}
+static b32 ff_play_reach(v3 a, v3 b, f32 range, f32 ra, f32 rb) { return ff_combat_reach(a, b, range, ra, rb); }
 
 static b32 ff_play_targetable(const FfPlayMob *m) {
   return m->hp > 0 && m->model.count && m->state != FF_MOB_RETURN;
@@ -74,10 +78,7 @@ static void ff_play_emit(FfPlay *s, u32 mover, i32 cue, CString token, u32 attac
   if (s->on_cue) s->on_cue(s->cue_context, mover, cue, token, attacker);
 }
 
-// CMover::GetStr/GetSta/GetDex/GetInt read base + buff parameter (MoverParam.cpp:2746); stat is FF_STAT_* order
-static i32 ff_play_stat(const FfPlay *s, i32 stat) {
-  return stat==0 ? s->strength+s->adj_str : stat==1 ? s->stamina+s->adj_sta : stat==2 ? s->dexterity+s->adj_dex : s->intelligence+s->adj_int;
-}
+static i32 ff_play_stat(const FfPlay *s, i32 stat) { return ff_fighter_stat(&s->fighter, stat); }
 
 // CMover::CalcDefenseCore (MoverAttack.cpp:573) with GetDefenseByItem(FALSE): the status window's defense
 static i32 ff_play_defense(const FfPlay *s) {
@@ -88,12 +89,7 @@ static i32 ff_play_defense(const FfPlay *s) {
 }
 
 static void ff_play_pools(FfPlay *s, b32 refill) {
-  const FfJobSpec *j = &ff_job_specs[s->assist != 0];
-  // GetMaxHitPoint adds DST_HP_MAX after the cast (MoverParam.cpp:2788)
-  f32 l = (f32)s->level, sta = (f32)ff_play_stat(s,1), intel = (f32)ff_play_stat(s,3);
-  s->max_hp = (i32)((j->hp*l*.5f)*((l+1)*.25f)*(1+sta/50)+sta*10+80)+s->adj_hp_max;
-  s->max_mp = (i32)((2*l+8*intel)*j->mp+22+intel*j->mp)+s->adj_mp_max;
-  s->max_fp = (i32)((2*l+6*sta)*j->fp+sta*j->fp)+s->adj_fp_max;
+  ff_combat_max_pools(&s->fighter, &s->max_hp, &s->max_mp, &s->max_fp);
   s->hp = refill ? s->max_hp : MIN(s->hp,s->max_hp);
   s->mp = refill ? s->max_mp : MIN(s->mp,s->max_mp);
   s->fp = refill ? s->max_fp : MIN(s->fp,s->max_fp);
@@ -166,67 +162,16 @@ static void ff_play_gain(FfPlay *s, i64 amount) {
   }
 }
 
-static i32 ff_play_final(i32 damage, i32 delta) {
-  f32 factor = delta > 0 ? m_cosf(3.1415926535f * MIN(delta,15) / 32) : 1;
-  return MAX(1,(i32)(damage * factor));
-}
 
-static i32 ff_play_scaled(i32 value, i32 bp) {
-  return (i32)(((i64)value * bp + 5000)/10000);
-}
 
-static i32 ff_play_basic(FfPlay *s, const FfMobSpec *m, b32 npc) {
-  const FfJobSpec *j = &ff_job_specs[s->assist != 0];
-  i32 la = npc ? m->level : s->level, ld = npc ? s->level : m->level;
-  i32 dex = ff_play_stat(s,2);
-  i32 h = npc ? m->hr : dex, e = npc ? dex/2 : m->er;
-  f32 chance = npc ? (1.5f*h/(h+e))*2*(.5f*la/(la+.3f*ld))*100
-                   : (1.6f*h/(h+e))*1.5f*(1.2f*la/(la+ld))*100;
-  if ((i32)ff_play_roll(s,100) >= (i32)m_clampf(chance,20,96)) return 0;
-  i32 stat = (i32)((ff_play_stat(s,0)-(s->assist ? 10 : 12))*j->weapon + s->level*(s->assist ? 1.2f : 1.1f));
-  i32 lo = npc ? m->atk_min : 2*s->weapon_min+stat, hi = npc ? m->atk_max : 2*s->weapon_max+stat;
-  i32 crit = npc ? m->dex/10 : (i32)((dex/10)*j->critical);
-  if ((i32)ff_play_roll(s,100) < crit) {
-    lo = (i32)(lo*(la<=ld ? 1.1f : npc ? 1.4f : 1.2f));
-    hi = (i32)(hi*(la<=ld ? 1.4f : npc ? 1.8f : 2.f));
-    ff_play_roll(s,100);
-  }
-  i32 bp = npc ? m->npc_atk_bp : m->pc_atk_bp;
-  i32 power = ff_play_scaled(lo + (hi>lo ? (i32)ff_play_roll(s,(u32)(hi-lo)) : 0),bp);
-  if (npc && la>ld) power = (i32)(power*(1+.05f*(la-ld)));
-  i32 sta = npc ? ff_play_stat(s,1) : m->sta;
-  i32 core = (i32)((2*ld+sta/2)/2.8f-4+(sta-14)*(npc ? j->defense : 1))+(npc ? 0 : m->armor/4);
-  // GetDefenseByItem(TRUE) (MoverAttack.cpp:214) rolls after the attack power, then DST_ADJDEF
-  if (npc) core += (s->armor_min+(s->armor_max>s->armor_min ? (i32)ff_play_roll(s,(u32)(s->armor_max-s->armor_min)) : 0))/4+s->adj_def;
-  i32 d = MAX(0,power-ff_play_scaled(MAX(0,core),bp));
-  if (d > 0) {
-    i32 roll = (i32)ff_play_roll(s,npc ? 80 : 100);
-    if (roll >= (npc ? 75 : 95)) d /= 10;
-    else if (roll>5 && npc) {
-      f32 diff = ld/((ld+la)*15.f)+m_minf(10,(dex+m->dex+2)*(dex-m->dex)/800.f);
-      if (roll < (i32)(dex/8.f*j->block+m_maxf(0,diff))) d=0;
-    } else if (roll>5 && (m->er-ld)/2>roll) d /= 5;
-  }
-  return ff_play_final(npc ? MAX(d,power/10) : d,ld-la);
-}
 
+
+
+static i32 ff_play_basic(FfPlay *s, const FfMobSpec *m, b32 npc) { return ff_combat_basic(&s->fighter, m, npc); }
 static i32 ff_play_skill_damage(FfPlay *s, const FfSkillSpec *k, const FfMobSpec *m) {
-  const FfJobSpec *j = &ff_job_specs[s->assist != 0];
-  i32 str = ff_play_stat(s,0);
-  i32 ref = (i32)(k->refer/10.f*str+k->rank*(str/50.f));
-  i32 lo = ((s->weapon_min+5*(k->min+j->add_skill_min)+ref-20)*(16+k->rank))/13;
-  i32 hi = ((s->weapon_max+5*(k->max+j->add_skill_max)+ref-20)*(16+k->rank))/13;
-  i32 power = lo+(i32)ff_play_roll(s,(u32)MAX(1,hi-lo+1));
-  return ff_play_final(MAX(0,power-(i32)(m->armor/7.f+1)),m->level-s->level);
+  return ff_combat_skill_damage(&s->fighter, k, m);
 }
-
-static f32 ff_play_attack_speed(const FfPlay *s) {
-  const FfJobSpec *j = &ff_job_specs[s->assist != 0];
-  i32 a = MIN(187,(i32)(j->speed+j->weapon_speed*(4*ff_play_stat(s,2)+s->level/8.f)-3));
-  i32 n = MAX(0,MIN(17,a/10));
-  f32 step = n == 17 ? 1.50f : .08f*(n+1)+(n>=15 ? .02f : 0);
-  return m_clampf(25.f/(200-a)+step,.1f,2);
-}
+static f32 ff_play_attack_speed(const FfPlay *s) { return ff_combat_attack_speed(&s->fighter); }
 
 static b32 ff_play_in_range(const FfPlay *s, i32 slot, v3 player) {
   if (slot < 0 || slot > 2 || s->target < 0 || (u32)s->target >= s->count) return false;
@@ -248,7 +193,7 @@ static b32 ff_play_action(FfPlay *s, i32 slot) {
   const FfMotionDef *clip = ff_model_motion_def(ff_player_type,ff_player_spec.id,token);
   if (!clip || clip->duration<=0 || clip->hit_time<0) return false;
   if (slot==1 && !s->clean_hit) return false;
-  if (k) {
+  if (k && !s->remote) {
     s->fp -= MAX(0,k->fp);
     s->mp -= MAX(0,k->mp);
     s->cooldowns[slot-1] = s->time + MAX(0,k->cooldown_ms)*.001f;
@@ -369,6 +314,10 @@ static void ff_play_impact(FfPlay *s) {
   s->pending_slot = -1;
   FfPlayMob *target = &s->mobs[s->pending_target];
   if (target->serial!=s->pending_serial || !ff_play_targetable(target)) return;
+  if (s->on_strike) {
+    s->on_strike(s->cue_context, s->pending_target, target->serial, slot);
+    return;
+  }
   if (slot!=2) {
     ff_play_strike(s,target,slot ? &ff_skill_specs[slot-1] : NULL);
     return;
@@ -550,23 +499,16 @@ static void ff_play_tick(FfPlay *s,EcsWorld *w,AssetSystem *assets,v3 player,f32
   s->position=player;
   dt=m_clampf(dt,0,.10f);
   s->time+=dt;
-  ff_play_population(s);
+  if (!s->remote) ff_play_population(s);
   if (s->pending_slot>=0 && s->time>=s->impact_at) ff_play_impact(s);
   if (s->player_motion && s->hp>0 && s->time>=s->motion_end) s->player_motion=NULL;
   for (u32 i=0;i<s->count;i++) {
-    ff_play_brain(s,&s->mobs[i],dt);
+    if (!s->remote) ff_play_brain(s,&s->mobs[i],dt);
     ff_play_display(s,&s->mobs[i],w,assets);
   }
   ff_play_coins(s,w,assets);
-  if (s->hp>0 && s->time>=s->recovery_at) {
-    const FfJobSpec *j=&ff_job_specs[s->assist!=0];
-    f32 l=(f32)s->level;
-    i32 h=(i32)(l/3+s->max_hp/(500*l)+ff_play_stat(s,1)*j->hp_recovery);
-    i32 m=(i32)((1.5f*l+s->max_mp/(500*l)+ff_play_stat(s,3)*j->mp_recovery)*.2f);
-    i32 f=(i32)((2*l+s->max_fp/(500*l)+ff_play_stat(s,1)*j->fp_recovery)*.2f);
-    s->hp=MIN(s->max_hp,s->hp+(i32)(h-h*.1f));
-    s->mp=MIN(s->max_mp,s->mp+(i32)(m-m*.1f));
-    s->fp=MIN(s->max_fp,s->fp+(i32)(f-f*.1f));
+  if (!s->remote && s->hp>0 && s->time>=s->recovery_at) {
+    ff_combat_recovery(&s->fighter,s->max_hp,s->max_mp,s->max_fp,&s->hp,&s->mp,&s->fp);
     s->recovery_at=s->time+3;
   }
 }
