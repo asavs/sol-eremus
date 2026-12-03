@@ -55,6 +55,14 @@ static b32 line(void *context, v3 from, v3 to, f32 *t) {
   return hit;
 }
 
+// the roof straight above, as one candidate object
+static b32 over(void *context, v3 from, f32 *t) {
+  Flat *flat = context;
+  if (!flat->roof || from.y > flat->roof_y || from.y + 1 <= flat->roof_y) return false;
+  *t = flat->roof_y - from.y;
+  return true;
+}
+
 // a flat platform top at platform_y over -1 < x < 1
 static b32 under(void *context, v3 from, f32 *top, v3 *slide) {
   Flat *flat = context;
@@ -68,7 +76,7 @@ static b32 under(void *context, v3 from, f32 *top, v3 *slide) {
 
 static FfMotionWorld world(Flat *flat) {
   return (FfMotionWorld){.context = flat, .slide = slide, .height = height, .attribute = attribute,
-                         .land_slide = land_slide, .line = line, .under = under};
+                         .land_slide = land_slide, .line = line, .under = under, .over = over};
 }
 
 #define SPEED 0.1f

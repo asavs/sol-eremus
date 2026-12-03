@@ -54,6 +54,15 @@ static b32 flyff_world_height(f32 x, f32 z, f32 *out_y) {
   return false;
 }
 
+// CWorld::ClipX and ClipZ: a moving mover stays WLD_EXTRA_WIDTH 10 m inside the world's edges (World.h:34,
+// 761-782). axis 0 is x, 2 is our z, the native z negated.
+static f32 flyff_world_clip(u32 axis, f32 v) {
+  f32 native = axis ? -v : v, top = ff_world_extent[axis != 0] - 10.0f;
+  if (native < 10.0f) native = 10.0f;
+  else if (native > top) native = top;
+  return axis ? -native : native;
+}
+
 // CWorld::GetHeightAttribute reads the vertex at the truncated cell (World.cpp:1717-1734, lod.cpp:1633-1648);
 // outside the prepared window counts as NOMOVE so the mover stays on loaded ground
 static u32 flyff_world_attribute(f32 x, f32 z) {

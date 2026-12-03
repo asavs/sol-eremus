@@ -35,8 +35,19 @@ static b32 ff_motion_under(void *context, v3 from, f32 *top, v3 *slide) {
   return ff_collision_under(from, top, slide);
 }
 
+static b32 ff_motion_over(void *context, v3 from, f32 *t) {
+  UNUSED(context);
+  return ff_collision_over(from, t);
+}
+
+static f32 ff_motion_bound(void *context, u32 axis, f32 value) {
+  UNUSED(context);
+  return flyff_world_clip(axis, value);
+}
+
 static const FfMotionWorld ff_motion_world = {.slide = ff_motion_slide, .height = ff_motion_height,
                                               .attribute = ff_motion_attribute, .land_slide = ff_motion_land_slide,
-                                              .line = ff_motion_line, .under = ff_motion_under};
+                                              .line = ff_motion_line, .under = ff_motion_under,
+                                              .over = ff_motion_over, .clip = ff_motion_bound};
 
 #endif

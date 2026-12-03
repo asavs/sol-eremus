@@ -110,6 +110,8 @@ class WorldLoaderTests(unittest.TestCase):
 
     def run_probe(self, probe):
         text, _, keys = prepare_world(self.pack, self.select)
+        # 10 x 10 lands of 128 cells at MPU 2: the extent ClipX and ClipZ keep 10 m inside (World.h:761-782)
+        self.assertIn("static const f32 ff_world_extent[2] = {2560.0f, 2560.0f};", text)
         self.assertEqual(keys, {"5:17", "5:42"})
         (self.root / "private").mkdir()
         (self.root / "private/world.inc").write_text(text)

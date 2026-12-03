@@ -9,7 +9,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[3]
 
 
-def _world(height, nowalk=(), tiles=((0, 0),)):
+def _world(height, nowalk=(), tiles=((1, 1),)):
     flags = [0] * (129 * 129)
     for x, z in nowalk:
         flags[z * 129 + x] = 1
@@ -17,10 +17,37 @@ def _world(height, nowalk=(), tiles=((0, 0),)):
         "#define FF_OT_MOVER 5u",
         "static const i32 ff_world_mpu = 4;",
         "static const v3 ff_world_start = {0, 0, 0};",
+        "static const f32 ff_world_extent[2] = {65536.0f, 65536.0f};",
         "static const f32 ff_ground_0[129 * 129] = {" + ",".join([f"{height}f"] * (129 * 129)) + "};",
         "static const u8 ff_flags_0[129 * 129] = {" + ",".join(map(str, flags)) + "};",
         "static const FlyffTile ff_world_tiles[] = {" +
         ", ".join(f'{{{x}, {z}, "fixture", ff_ground_0, NULL, 0, ff_flags_0}}' for x, z in tiles) + "};",
+    ])
+
+
+def _boxes(*boxes):
+    """Authored boxes with both windings on every face, in the engine frame (z negated), one instance each; a box may
+    carry a model bound wider than its mesh as (lo, hi, bound_lo, bound_hi)."""
+    models, instances, verts, tris = [], [], [], []
+    quads = [(0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3)]
+    for i, box in enumerate(boxes):
+        lo, hi = tuple(map(float, box[0])), tuple(map(float, box[1]))
+        blo, bhi = (tuple(map(float, box[2])), tuple(map(float, box[3]))) if len(box) > 2 else (lo, hi)
+        corners = [(x, y, z) for z in (lo[2], hi[2]) for y in (lo[1], hi[1]) for x in (lo[0], hi[0])]
+        faces = []
+        for a, b, c, d in quads:
+            faces += [(a, b, c), (a, c, d), (a, c, b), (a, d, c)]
+        models.append(f"{{{8 * i}, 8, {len(faces) * i}, {len(faces)}, {{{blo[0]}f, {blo[1]}f, {blo[2]}f}}, "
+                      f"{{{bhi[0]}f, {bhi[1]}f, {bhi[2]}f}}}}")
+        instances.append(f"{{{i}, {{.position = {{0, 0, 0}}, .rotation = {{0, 0, 0, 1}}, .scale = {{1, 1, 1}}}}}}")
+        verts += [f"{v}f" for p in corners for v in p]
+        tris += [str(k) for f in faces for k in f]
+    return "\n".join([
+        f"#define FF_COLL_INSTANCES {len(boxes)}",
+        f"static const FfCollModel ff_coll_models[{len(boxes)}] = {{{', '.join(models)}}};",
+        f"static const FfCollInstance ff_coll_instances[{len(boxes)}] = {{{', '.join(instances)}}};",
+        f"static const f32 ff_coll_verts[] = {{{','.join(verts)}}};",
+        "static const u16 ff_coll_tris[] = {" + ",".join(tris) + "};",
     ])
 
 
@@ -56,7 +83,10 @@ NO_OBJECTS = "\n".join([
 @unittest.skipUnless(shutil.which("cc") and (ROOT / "hz/src/lib/hzmath.h").is_file(),
                      "requires a host C compiler and the Kaigen SDK math headers")
 class RouteTests(unittest.TestCase):
-    def route(self, world, objects, *args):
+    # the default fixture land is tile (1, 1), 512 m in from the world's corner, so its walks stay clear of the 10 m
+    # world edge; shift moves the arguments onto it and the waypoints back
+    def route(self, world, objects, *args, shift=512):
+        args = [a + shift for a in args[:4]] + list(args[4:])
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "private").mkdir()
@@ -71,12 +101,12 @@ class RouteTests(unittest.TestCase):
                                  env=dict(os.environ, ROUTE_CLEARANCE="0"))
         if run.returncode:
             return None
-        return [tuple(map(float, line.split())) for line in run.stdout.split("\n") if line]
+        return [tuple(float(v) - shift for v in line.split()) for line in run.stdout.split("\n") if line]
 
     def test_wall_on_raised_ground_is_walked_around(self):
         # terrain at 20 m and a wall from 20 to 24 m across server x = 100..101, z = 80..120; the knee probe runs at
         # the ground's height, not a fixed 100.8 m
-        wall = _box((100, 19, -120), (101, 24, -80))
+        wall = _box((612, 19, -632), (613, 24, -592))
         path = self.route(_world(20.0), wall, 95, 100, 106, 100, 0.3)
         self.assertIsNotNone(path)
         self.assertGreater(len(path), 1)
@@ -95,8 +125,41 @@ class RouteTests(unittest.TestCase):
         # empty level terrain: (100, 100) to (105, 100) and the same walk 8192 m further out in both axes, where a
         # 0.1 m step is 0.099609375 m in float, are both one straight click
         world = _world(0.0, tiles=((0, 0), (16, 16)))
-        self.assertEqual(self.route(world, NO_OBJECTS, 100, 100, 105, 100, 0.3), [(105.0, 100.0)])
-        self.assertEqual(self.route(world, NO_OBJECTS, 8292, 8292, 8297, 8292, 0.3), [(8297.0, 8292.0)])
+        self.assertEqual(self.route(world, NO_OBJECTS, 100, 100, 105, 100, 0.3, shift=0), [(105.0, 100.0)])
+        self.assertEqual(self.route(world, NO_OBJECTS, 8292, 8292, 8297, 8292, 0.3, shift=0), [(8297.0, 8292.0)])
+
+    def test_the_mover_stays_ten_metres_inside_the_world(self):
+        # ClipX keeps x at least WLD_EXTRA_WIDTH 10 m in (World.h:34, 761-782): a click at x = 5 never arrives
+        world = _world(0.0, tiles=((0, 0),))
+        self.assertIsNone(self.route(world, NO_OBJECTS, 12, 50, 5, 50, 0.3, shift=0))
+        self.assertEqual(self.route(world, NO_OBJECTS, 14, 50, 11, 50, 0.3, shift=0), [(11.0, 50.0)])
+
+    def over(self, objects):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "private").mkdir()
+            (root / "private/collision.inc").write_text(objects)
+            shutil.copyfile(ROOT / "src/flyff/collision.h", root / "collision.h")
+            subprocess.run(["cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter",
+                            "-Wno-unused-function", "-isystem", str(ROOT / "hz/src"), "-I", str(root),
+                            str(Path(__file__).with_name("collision_over_probe.c")), "-lm", "-o", str(root / "probe")],
+                           check=True)
+            hit, t = subprocess.run([root / "probe"], check=True, capture_output=True, text=True).stdout.split()
+        return int(hit), float(t)
+
+    def test_the_ceiling_tests_one_candidate_object(self):
+        # GetOverHeightForPlayer (WorldIntersect.cpp:356-400), from (0.5, 0, -0.5) up 1 m
+        roof = ((0, 0.6, -1), (1, 0.8, 0))
+        self.assertEqual(self.over(_boxes(roof)), (1, 0.6))
+        # the first box the segment meets without holding its start is the candidate: an off-mesh hit of its bound
+        # means no ceiling, though the roof listed after it would stop the head
+        ghost = ((5, 5, 5), (6, 6, 6), (0, 0.3, -1), (1, 2, 0))
+        self.assertEqual(self.over(_boxes(ghost, roof))[0], 0)
+        # a box holding the start stays a candidate only until one that does not is met
+        around = ((0, -1, -1), (1, 0.9, 0))
+        self.assertEqual(self.over(_boxes(around, roof)), (1, 0.6))
+        self.assertEqual(self.over(_boxes(roof, around)), (1, 0.6))
+        self.assertEqual(self.over(_boxes(around)), (1, 0.9))
 
     def test_window_edge(self):
         self.assertIsNone(self.route(_world(0.0), NO_OBJECTS, 2, 50, -3, 50, 0.3))

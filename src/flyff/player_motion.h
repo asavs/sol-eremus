@@ -45,6 +45,10 @@ typedef struct {
   // the static-object half of ProcessUnderCollision: the highest object face 1.5 m below from and its slide point
   // (zero for none)
   b32 (*under)(void *context, v3 from, f32 *top, v3 *slide);
+  // GetOverHeightForPlayer's object: the hit along the 1 m from from straight up as a fraction of it
+  b32 (*over)(void *context, v3 from, f32 *t);
+  // ClipX / ClipZ: one axis (0 x, 2 z) kept inside the world; none when null
+  f32 (*clip)(void *context, u32 axis, f32 value);
 } FfMotionWorld;
 
 // Elapsed time carries in whole 16 ms steps; clock holds the backlog in milliseconds. UpdateTime clamps it at
@@ -178,12 +182,14 @@ static void ff_motion_process(FfMotion *m, f32 speed, const FfMotionWorld *w) {
     m->blocked = probe.x != test.x || probe.z != test.z;
     delta = (v3){probe.x / 6.5f, 0, probe.z / 6.5f};
     m->pos.x += delta.x;
+    if (w->clip) m->pos.x = w->clip(w->context, 0, m->pos.x);
     u32 attr = w->attribute(w->context, m->pos.x, m->pos.z);
     if (attr == FF_ATTR_NOWALK || attr == FF_ATTR_NOMOVE) {
       m->pos.x -= delta.x;
       m->blocked = true;
     }
     m->pos.z += delta.z;
+    if (w->clip) m->pos.z = w->clip(w->context, 2, m->pos.z);
     attr = w->attribute(w->context, m->pos.x, m->pos.z);
     if (attr == FF_ATTR_NOWALK || attr == FF_ATTR_NOMOVE) {
       m->pos.z -= delta.z;
@@ -225,7 +231,7 @@ static void ff_motion_process(FfMotion *m, f32 speed, const FfMotionWorld *w) {
     // and the rise stops at -0.01 (ActionMoverCollision.cpp:364-384, WorldIntersect.cpp:356-405)
     v3 head = {m->pos.x, m->pos.y + 1.5f, m->pos.z};
     f32 t, ceiling = 65535.0f;
-    if (w->line && w->line(w->context, head, (v3){head.x, head.y + 1, head.z}, &t)) ceiling = head.y + t;
+    if (w->over && w->over(w->context, head, &t)) ceiling = head.y + t;
     m->pos.y += m->vy;
     if (m->pos.y + 1.5f > ceiling) {
       m->pos.y = ceiling - 1.5f;
@@ -440,8 +446,10 @@ static v3 ff_camera_target(v3 feet) {
 }
 
 // CWorld::CheckBound from the look-at point toward the eye: terrain in 0.1 m steps from 1 m out, a hit below the
-// land height + 0.6, and the nearest static object on the segment; whichever is nearer wins (World3D.cpp:1658-1776).
-// Water is not prepared, so its surface check is not ported.
+// land height + 0.6, and the nearest static object's collision mesh on the segment; whichever is nearer wins
+// (World3D.cpp:1658-1776; FindTouchTriLine defaults to the collision mesh, Object3D.h:360). Not ported: skipping
+// translucent models, dynamic OT_CTRL objects after a static miss, the water surface + 0.3 and the terrain fallback
+// outside the world (WorldIntersect.cpp:853-855, 891, 922-945; World3D.cpp:1671-1687, 1710-1721).
 static b32 ff_camera_bound(const FfMotionWorld *w, v3 eye, v3 look, v3 *out, f32 *length) {
   v3 d = v3_sub(eye, look);
   f32 full = v3_length(d);

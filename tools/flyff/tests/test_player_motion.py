@@ -550,6 +550,7 @@ class TerrainSlideTests(unittest.TestCase):
             "#define FF_OT_MOVER 5u",
             "static const i32 ff_world_mpu = 4;",
             "static const v3 ff_world_start = {0, 0, 0};",
+            "static const f32 ff_world_extent[2] = {65536.0f, 65536.0f};",
             "static const f32 ff_ground_0[129 * 129] = {" + ",".join(f"{h}.0f" for h in heights) + "};",
             'static const FlyffTile ff_world_tiles[] = {{0, 0, "fixture", ff_ground_0, NULL, 0, NULL}};', ""])
         with tempfile.TemporaryDirectory() as folder:
@@ -581,7 +582,8 @@ class TerrainSlideTests(unittest.TestCase):
         tiles = ['{0, 0, "low", ff_ground_low, NULL, 0, NULL}', '{1, 0, "high", ff_ground_high, NULL, 0, NULL}']
         for order in (tiles, tiles[::-1]):
             world = "\n".join(["#define FF_OT_MOVER 5u", "static const i32 ff_world_mpu = 4;",
-                               "static const v3 ff_world_start = {0, 0, 0};", low, high,
+                               "static const v3 ff_world_start = {0, 0, 0};",
+                               "static const f32 ff_world_extent[2] = {65536.0f, 65536.0f};", low, high,
                                "static const FlyffTile ff_world_tiles[] = {" + ", ".join(order) + "};", ""])
             with tempfile.TemporaryDirectory() as folder:
                 root = Path(folder)

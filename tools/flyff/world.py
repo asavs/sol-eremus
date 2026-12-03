@@ -116,6 +116,7 @@ class World:
     mpu: int
     tiles: dict
     focus: tuple
+    size: tuple
 
 
 def compile_world(pack, selection):
@@ -182,7 +183,7 @@ def compile_world(pack, selection):
             owner = (math.floor(p.position[0]/span), math.floor(-p.position[2]/span))
             if owner in tiles:
                 tiles[owner].placements.append(p)
-    return World(mpu, tiles, focus)
+    return World(mpu, tiles, focus, (width, depth))
 
 
 def running_language(pack):
@@ -240,7 +241,10 @@ def prepare_world(pack, selection):
     mover = _integer(define["data"]["symbols"]["OT_MOVER"], 0, 0xffffffff, "OT_MOVER") if define else 0xffffffff
     lines = [f"#define FF_OT_MOVER {mover}u",
              f"static const i32 ff_world_mpu = {world.mpu};",
-             f"static const v3 ff_world_start = {{{focus}}};"]
+             f"static const v3 ff_world_start = {{{focus}}};",
+             # WORLD_WIDTH and WORLD_HEIGHT times MPU: the native extent ClipX and ClipZ keep 10 m inside
+             f"static const f32 ff_world_extent[2] = {{{world.size[0] * 128 * world.mpu}.0f, "
+             f"{world.size[1] * 128 * world.mpu}.0f}};"]
     table = []
     refs, bindings = set(), set()
     for i, (coord, tile) in enumerate(sorted(world.tiles.items())):
