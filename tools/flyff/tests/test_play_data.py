@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from tools.flyff.play_data import MOTIONS, prepare_play
+from tools.flyff.play_data import MOTIONS, PLAYER_MOTIONS, prepare_play
 
 
 def ref(domain, symbol, ident):
@@ -141,7 +141,8 @@ class Authored:
         binding("MI_AUTHORED", mob)
         pm = b["motions"]
         combo = [("MTI_ATK2", 601), ("MTI_ATK3", 602), ("MTI_ATK4", 603)]
-        for token, ident in combo:
+        for token, ident in combo + [("MTI_BACK", 604), ("MTI_JUMP1", 605), ("MTI_JUMP2", 606), ("MTI_JUMP3", 607),
+                                     ("MTI_JUMP4", 608)]:
             pm[token] = {"id": ident, "source": "clip/" + token, "asset": "out/" + token}
         for token, ident in [
             ("MTI_AUTHORED", 9021),
@@ -337,6 +338,8 @@ class PlayDataTests(unittest.TestCase):
             {"MTI_AUTHORED", "MTI_TEST_SW", "MTI_TEST_KN", "MTI_TEST_SKILL0", "MTI_TEST_SKILL1"}
             <= set(updated["motions"])
         )
+        self.assertTrue({"MTI_BACK", "MTI_JUMP1", "MTI_JUMP2", "MTI_JUMP3", "MTI_JUMP4"} <= set(PLAYER_MOTIONS))
+        self.assertTrue(set(PLAYER_MOTIONS) <= set(updated["motions"]))
         if shutil.which("cc"):
             src = (
                 "typedef struct { float x,y,z; } v3;\n"
@@ -373,6 +376,8 @@ int main(void) {
         cases = [
             lambda p: p.docs["rgn"][-1].update(index=991),
             lambda p: p.models["bindings"]["47:931"]["motions"]["MTI_ATK1"].update(asset=None),
+            lambda p: p.models["bindings"][p.selection["player"]]["motions"].pop("MTI_JUMP4"),
+            lambda p: p.models["bindings"][p.selection["player"]]["motions"]["MTI_BACK"].update(asset=None),
             lambda p: p.tables["server", "propSkillAdd.csv"]["data"]["records"][0]["references"]["dwName"].update(
                 id=9999
             ),

@@ -85,6 +85,7 @@ typedef struct {
   v3 eye;
   f32 motion_clock;
   u32 player_seq;
+  i32 landing;
   f32 report_clock, parity_clock;
   v3 parity_last;
   FfEffects effects;

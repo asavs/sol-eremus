@@ -217,6 +217,25 @@ static void ff_motion_process(FfMotion *m, f32 speed, const FfMotionWorld *w) {
   }
 }
 
+// The avatar's clip for its mover state. OBJMSG_JUMP plays MTI_JUMP1 once, SJUMP1-2 hold MTI_JUMP2, SJUMP3 MTI_JUMP3,
+// and landing plays MTI_JUMP4 once; BMOVE is MTI_BACK and FMOVE WALK or RUN at once, but STAND swaps in MTI_STAND
+// only after a one-play clip ends, so landing is true while a landing on the spot still plays MTI_JUMP4
+// (ActionMoverState.cpp:41-75, 194-262, 370-409; ActionMoverMsg.cpp:516-519). loop is ANILOOP_LOOP.
+static const char *ff_motion_clip(const FfMotion *m, b32 landing, b32 *loop) {
+  *loop = false;
+  switch (m->jump) {
+  case FF_JUMP_TAKEOFF: return "MTI_JUMP1";
+  case FF_JUMP_RISE: return "MTI_JUMP2";
+  case FF_JUMP_FALL: return "MTI_JUMP3";
+  case FF_JUMP_LAND: return "MTI_JUMP4";
+  }
+  if (m->move == FF_MOVE_STAND && landing) return "MTI_JUMP4";
+  *loop = true;
+  if (m->move == FF_MOVE_BACK) return "MTI_BACK";
+  if (m->move == FF_MOVE_FORWARD) return m->walk ? "MTI_WALK" : "MTI_RUN";
+  return "MTI_STAND";
+}
+
 // a step whose messages arrive before its process, for callers that have no world step of their own
 static void ff_motion_step(FfMotion *m, FfMotionInput in, f32 speed, const FfMotionWorld *w) {
   ff_motion_command(m, in);

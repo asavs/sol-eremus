@@ -224,13 +224,19 @@ clicked:
                    in->buttons[KEY_PAGE_DOWN].is_pressed);
     ff_camera_frame(&s->cam, s->motion.angle, 4);
     s->eye = ff_camera_view(&s->cam, s->motion.pos, &ff_motion_world);
+    // MTI_JUMP4 plays once at 0.5 frames a step and ends on the step its frame passes the last key (Model.cpp:13-55)
+    if (s->motion.jump == FF_JUMP_LAND) {
+      const FfMotionDef *land = ff_model_motion_def(ff_player_type, ff_player_spec.id, "MTI_JUMP4");
+      s->landing = land ? (i32)(m_roundf(land->duration * 30) / 0.5f) + 1 : 0;
+    } else if (s->landing > 0) {
+      --s->landing;
+    }
   }
   s->focus = s->motion.pos;
   if (was_jump == FF_JUMP_NONE && s->motion.jump != FF_JUMP_NONE) log_info("Flaris: jump");
   s->heading = ff_motion_heading(&s->motion);
   s->navigating = s->motion.has_dest;
   if (s->navigating) s->destination = s->motion.dest;
-  b32 moving = s->motion.move != FF_MOVE_STAND;
   flyff_world_update(s->ecs,s->assets,&s->field,s->focus);
   report_first_window(s);
   if (before_kills != p->kills)
@@ -249,14 +255,10 @@ clicked:
   if (!s->player_live)
     s->player_live = ff_model_spawn_player(s->ecs,s->assets,actor_transform(s),&s->player);
   if (s->player_live) {
-    CString token = p->player_motion ? p->player_motion
-        : s->motion.jump == FF_JUMP_RISE || s->motion.jump == FF_JUMP_TAKEOFF ? "MTI_JUMP2"
-        : s->motion.jump == FF_JUMP_FALL ? "MTI_JUMP3"
-        : s->motion.move == FF_MOVE_BACK ? "MTI_BACK"
-        : (moving ? (walk ? "MTI_WALK" : "MTI_RUN") : "MTI_STAND");
+    b32 loop = false;
+    CString token = p->player_motion ? p->player_motion : (CString)ff_motion_clip(&s->motion, s->landing > 0, &loop);
     ff_model_set_transform(s->ecs,&s->player,actor_transform(s));
-    i32 playing = ff_model_play(s->ecs,s->assets,&s->player,token,!p->player_motion,
-                                s->player_seq != p->motion_seq);
+    i32 playing = ff_model_play(s->ecs,s->assets,&s->player,token,loop,s->player_seq != p->motion_seq);
     s->player_seq = p->motion_seq;
     // a swing's pose is the simulated frame clock, hit-stop included (Model.cpp:13-31), not render time
     if (playing == 1 && p->swing.active && p->player_motion) {

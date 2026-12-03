@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <string.h>
 #include "lib/hzmath.h"
 #include "player_motion.h"
 
@@ -71,6 +72,14 @@ static FfMotionWorld world(Flat *flat) {
 }
 
 #define SPEED 0.1f
+
+// STAND 0, WALK 1, RUN 2, BACK 3, JUMP1..4 11..14
+static int clip_code(const char *clip) {
+  static const char *names[] = {"MTI_STAND", "MTI_WALK", "MTI_RUN", "MTI_BACK"};
+  for (int i = 0; i < 4; ++i)
+    if (!strcmp(clip, names[i])) return i;
+  return 10 + (clip[8] - '0');
+}
 
 static f32 run_for(FfMotionInput in, i32 frames) {
   Flat flat = {.wall_x = 1e9f, .wall_z = 1e9f, .edge = 1e9f};
@@ -306,6 +315,31 @@ int main(void) {
   printf("edge_slide_x %.6f\nedge_slide_y %.6f\nedge_slide_ground %d\n", m.pos.x, m.pos.y, m.ground);
   flat.slope = false;
   flat.edge = 1e9f;
+
+  // clips in the client's order (process, then commands), a landing clip of 10 motion frames lasting 21 steps
+  for (i32 run = 0; run < 2; ++run) {
+    m = ff_motion_start((v3){0}, 0);
+    const char *last = "";
+    i32 landing = 0, loops = 0;
+    printf("clips_%s", run ? "running" : "standing");
+    for (i32 i = 0; i < 160; ++i) {
+      ff_motion_process(&m, SPEED, &w);
+      ff_motion_command(&m, (FfMotionInput){.ahead = run, .jump = i == 1});
+      if (m.jump == FF_JUMP_LAND) landing = 21;
+      else if (landing > 0) --landing;
+      b32 loop;
+      const char *clip = ff_motion_clip(&m, landing > 0, &loop);
+      loops |= loop << (clip[4] == 'J' ? 0 : 1);
+      if (strcmp(clip, last)) printf(" %d %d", i, clip_code(clip));
+      last = clip;
+    }
+    printf("\nclips_%s_loops %d\n", run ? "running" : "standing", loops);
+  }
+  m = ff_motion_start((v3){0}, 0);
+  ff_motion_command(&m, (FfMotionInput){.ahead = -1});
+  b32 back_loop;
+  int back_clip = clip_code(ff_motion_clip(&m, false, &back_loop));
+  printf("clip_back %d\nclip_back_loop %d\n", back_clip, back_loop);
 
   FfCamera c = ff_camera_start();
   printf("cam_start_distance %.6f\ncam_start_pitch %.6f\n", ff_camera_distance(&c), ff_camera_pitch(&c));

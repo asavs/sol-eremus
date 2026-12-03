@@ -238,6 +238,17 @@ class PlayerMotionTests(unittest.TestCase):
         self.assertAlmostEqual(self.v["drag_pitch_max"], 80)
         self.assertEqual(self.v["drag_roty_min"], -80)
 
+    def test_jump_back_and_landing_clips(self):
+        # OBJMSG_JUMP plays JUMP1 once; SJUMP1 -> SJUMP2 holds JUMP2 until vy <= 0, SJUMP3 holds JUMP3, landing plays
+        # JUMP4 once; STAND waits for a one-play clip's end, FMOVE takes RUN at once; BMOVE is MTI_BACK
+        # (ActionMoverMsg.cpp:516-519; ActionMoverState.cpp:41-75, 194-262, 370-409). Codes: STAND 0, RUN 2, BACK 3,
+        # JUMP1..4 11..14; the probe's landing clip lasts 21 steps.
+        land = self.v["jump_land_frame"] + 2
+        self.assertEqual(self.v["clips_standing"], [[0, 0, 1, 11, 2, 12, 43, 13, land, 14, land + 21, 0]])
+        self.assertEqual(self.v["clips_running"], [[0, 2, 1, 11, 2, 12, 43, 13, land, 14, land + 1, 2]])
+        self.assertEqual((self.v["clips_standing_loops"], self.v["clips_running_loops"]), (2, 2))
+        self.assertEqual((self.v["clip_back"], self.v["clip_back_loop"]), (3, 1))
+
     def test_static_object_platform_is_support(self):
         # ProcessUnderCollision's object half: the highest face within 1.5 m under a point 1 m above the feet wins
         # over lower terrain (ActionMoverCollision.cpp:290-295, WorldIntersect.cpp:1233-1322, 1376-1382)
