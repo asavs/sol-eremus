@@ -660,6 +660,31 @@ class TerrainSlideTests(unittest.TestCase):
         self.assertLess(sx, x)
 
 
+    def test_a_terrain_slide_ending_at_zero_height_is_no_slide(self):
+        # MPU 4, native height 3 * |x - 40|: a mover falling at x 40 lands on the trough's edge, whose slide point comes
+        # out at y 0, which ProcessUnderCollision reads as no slide (WorldIntersect.cpp:1356-1366, 1376-1379;
+        # ActionMoverCollision.cpp:326-347), so it stands on the ground, not on a slope
+        heights = [12 * abs(i - 10) for j in range(129) for i in range(129)]
+        world = "\n".join([
+            "#define FF_OT_MOVER 5u",
+            "static const i32 ff_world_mpu = 4;",
+            "static const v3 ff_world_start = {0, 0, 0};",
+            "static const f32 ff_world_extent[2] = {65536.0f, 65536.0f};",
+            "static const f32 ff_ground_0[129 * 129] = {" + ",".join(f"{h}.0f" for h in heights) + "};",
+            'static const FlyffTile ff_world_tiles[] = {{0, 0, "fixture", ff_ground_0, NULL, 0, NULL}};', ""])
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "private").mkdir()
+            (root / "private/world.inc").write_text(world)
+            for name in ("world.h", "player_motion.h"):
+                shutil.copyfile(ROOT / "src/flyff" / name, root / name)
+            (root / "probe.c").write_text(TROUGH_PROBE)
+            subprocess.run([*CC, "-I", str(root), str(root / "probe.c"), "-lm", "-o", str(root / "probe")], check=True)
+            out = subprocess.run([root / "probe"], check=True, capture_output=True, text=True).stdout.split()
+        fired, slide_y, x, y, z, ground = int(out[0]), *map(float, out[1:5]), int(out[5])
+        self.assertEqual((fired, slide_y), (1, 0))
+        self.assertEqual((x, y, z, ground), (40, 0, -102, 1))
+
     def test_a_cell_reads_its_corners_from_the_land_that_owns_it(self):
         # two flat lands, 0 m and 100 m, whose duplicated border vertices disagree: a cell takes every corner from
         # its own land (World.cpp:1192-1212, 1313-1328), so a point 1 m inside either side neither slides nor lifts,
@@ -699,6 +724,36 @@ int main(void) {
   b32 steep = flyff_world_land_slide(40.3f, -100.7f, &a);
   b32 gentle = flyff_world_land_slide(40.3f, -400.7f, &b);
   printf("%d %.6f %.6f %.6f %d\n", steep, a.x, a.y, a.z, gentle);
+  return 0;
+}
+"""
+
+
+TROUGH_PROBE = r"""
+#include <stdio.h>
+#include "lib/hzmath.h"
+typedef int EcsWorld, AssetSystem, FfModelInstance;
+void ff_model_release(EcsWorld *, AssetSystem *, FfModelInstance *);
+i32 ff_model_motion_id(EcsWorld *, AssetSystem *, FfModelInstance *, u32);
+i32 ff_model_play(EcsWorld *, AssetSystem *, FfModelInstance *, const char *, b32, b32);
+void ff_model_speed(EcsWorld *, FfModelInstance *, f32);
+b32 ff_model_spawn_binding(EcsWorld *, AssetSystem *, u32, u32, i32, Transform, FfModelInstance *);
+b32 ff_model_spawn_asset(EcsWorld *, AssetSystem *, CString, Transform, FfModelInstance *);
+#include "world.h"
+#include "player_motion.h"
+static b32 height(void *c, f32 x, f32 z, f32 *y) { return flyff_world_height(x, z, y); }
+static b32 land_slide(void *c, f32 x, f32 z, v3 *out) { return flyff_world_land_slide(x, z, out); }
+static v3 slide(void *c, v3 knee, v3 probe) { return probe; }
+static u32 attribute(void *c, f32 x, f32 z) { return 0; }
+int main(void) {
+  // the slide point itself, then one falling step through the motion process
+  v3 slid = {0};
+  b32 fired = flyff_world_land_slide(40, -102, &slid);
+  FfMotionWorld w = {.height = height, .land_slide = land_slide, .slide = slide, .attribute = attribute};
+  FfMotion m = ff_motion_start((v3){40, .125f, -102}, 0);
+  m.vy = -.125f;
+  ff_motion_process(&m, .1f, &w);
+  printf("%d %.6f %.6f %.6f %.6f %d\n", fired, slid.y, m.pos.x, m.pos.y, m.pos.z, m.ground);
   return 0;
 }
 """

@@ -150,8 +150,9 @@ static b32 flyff_world_ray_tri(const v3 *t, v3 origin, v3 dir, f32 *dist) {
 
 // The terrain half of CWorld::ProcessUnderCollision without __SLIDE_060502, which only the internal and test server
 // builds define (WorldIntersect.cpp:1233, 1332-1379; VersionCommon.h:262, 405, 465): under a face whose normal is
-// within 112 degrees of straight down (tilted past about 68 degrees), the feet land 0.2 m down the slope, stopped at
-// the first neighbouring face in that direction. x and z are ours; the grid and the result's z are negated to and from native.
+// within 112 degrees of straight down (tilted past about 68 degrees), the feet move along the 0.2 m down vector
+// projected onto the face, stopped at the first neighbouring face in that direction. x and z are ours; the grid and the
+// result's z are negated to and from native.
 static b32 flyff_world_land_slide(f32 x, f32 z, v3 *out) {
   v3 tris[54];
   if (!flyff_world_cell_tris(x, -z, tris)) return false;

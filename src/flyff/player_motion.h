@@ -228,7 +228,9 @@ static void ff_motion_process(FfMotion *m, f32 speed, const FfMotionWorld *w) {
     w->height(w->context, m->pos.x, m->pos.z, &h);
     f32 terrain = h;
     v3 slid = m->pos, object_slide;
-    b32 slide = w->land_slide && w->land_slide(w->context, m->pos.x, m->pos.z, &slid);
+    // a slide point at height zero is ProcessUnderCollision's no-slide value, for the terrain as for objects
+    // (WorldIntersect.cpp:1356-1366, 1376-1379)
+    b32 slide = w->land_slide && w->land_slide(w->context, m->pos.x, m->pos.z, &slid) && slid.y != 0;
     if (w->under && w->under(w->context, (v3){m->pos.x, m->pos.y + 1, m->pos.z}, &top, &object_slide) && top >= h) {
       h = top;
       slide = object_slide.y != 0;
