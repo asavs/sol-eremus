@@ -2092,6 +2092,54 @@ void test_ff_town_drop_rows(void) {
   lane_sync();
 }
 
+// the oracle's melee vectors (v15-vectors.json melee.wooden, melee.longsword, mob.swings_death_revival) for a
+// level-1 to 3 Vagrant with stats 15 against a Small Aibatt: every plain hit (no miss, block or critical) the port can
+// deal falls in the band the reference measured, and every value of each band is reachable. The bands sit one above
+// the event-free formula because CEventLua's attack term starts at 1 (EventFunc.lua:419-428); the Aibatt's own plain
+// hits on the starter kit, 10 and 11, sit one below it for the defense term (:438-447)
+void test_ff_town_melee_oracle(void) {
+  if (is_main_thread()) {
+    struct { CString weapon; i32 level, lo, hi; } want[] = {
+      {"II_WEA_SWO_WOODEN", 1, 15, 16}, {"II_WEA_SWO_WOODEN", 2, 16, 17}, {"II_WEA_SWO_LONG", 1, 33, 36},
+      {"II_WEA_SWO_LONG", 2, 34, 37},   {"II_WEA_SWO_LONG", 3, 35, 38},
+    };
+    for (u32 v = 0; v < ARRAY_SIZE(want); ++v) {
+      const FfItemProp *w = ff_item_prop(ff_item_id(want[v].weapon));
+      test_check_true(w != NULL);
+      u64 seen = 0;
+      b32 inside = true;
+      for (u32 seed = 1; seed <= 20000; ++seed) {
+        FfFighter f = {.level = want[v].level, .strength = 15, .stamina = 15, .dexterity = 15, .intelligence = 15,
+                       .weapon_min = w->ability_min, .weapon_max = w->ability_max, .seed = seed};
+        i32 d = ff_combat_basic(&f, &ff_mob_specs[0], false);
+        if (f.flags != FF_AF_GENERIC) continue;
+        inside = inside && d >= want[v].lo && d <= want[v].hi;
+        if (d >= want[v].lo && d <= want[v].hi) seen |= 1ull << (d - want[v].lo);
+      }
+      test_check_true(inside && seen == (1ull << (want[v].hi - want[v].lo + 1)) - 1);
+    }
+    i32 armor_min = 0, armor_max = 0;
+    CString kit[3] = {"II_ARM_M_VAG_SUIT01", "II_ARM_M_VAG_GAUNTLET01", "II_ARM_M_VAG_BOOTS01"};
+    for (u32 i = 0; i < 3; ++i) {
+      const FfItemProp *p = ff_item_prop(ff_item_id(kit[i]));
+      test_check_true(p != NULL);
+      if (p) armor_min += p->ability_min, armor_max += p->ability_max;
+    }
+    u64 seen = 0;
+    b32 inside = true;
+    for (u32 seed = 1; seed <= 20000; ++seed) {
+      FfFighter f = {.level = 1, .strength = 15, .stamina = 15, .dexterity = 15, .intelligence = 15,
+                     .armor_min = armor_min, .armor_max = armor_max, .seed = seed};
+      i32 d = ff_combat_basic(&f, &ff_mob_specs[0], true);
+      if (f.flags != FF_AF_GENERIC) continue;
+      inside = inside && d >= 10 && d <= 11;
+      if (d >= 10 && d <= 11) seen |= 1ull << (d - 10);
+    }
+    test_check_true(inside && seen == 3);
+  }
+  lane_sync();
+}
+
 // MI_LAWOLF1's DropKind rows (Mover.cpp:7939-8072) against words of the retail generator computed from pack v3 apart
 // from the port (dwCorrectionValue 13, m_adwExpDropLuck, m_anIndex[13] = 3): with its DropItem rows left out, the gate,
 // GetAt and Penya draws, then per row a candidate, an ability option 0-10 and a luck draw for it and each lower one,
@@ -2145,11 +2193,11 @@ void test_ff_town_hits(void) {
   local_shared v3 at;
   if (is_main_thread()) {
     struct { u32 seed; i32 damage; u32 flags, after; } want[] = {
-      {1, 32, FF_AF_GENERIC, 3295386429u},
+      {1, 33, FF_AF_GENERIC, 3295386429u},
       {11, 3, FF_AF_GENERIC | FF_AF_BLOCKING, 279744999u},
       {12, 0, FF_AF_MISS, 357293397u},
-      {58, 41, FF_AF_GENERIC | FF_AF_CRITICAL, 1882518727u},
-      {2530, 50, FF_AF_GENERIC | FF_AF_CRITICAL | FF_AF_FLYING, 3180757455u},
+      {58, 42, FF_AF_GENERIC | FF_AF_CRITICAL, 1882518727u},
+      {2530, 51, FF_AF_GENERIC | FF_AF_CRITICAL | FF_AF_FLYING, 3180757455u},
     };
     for (u32 v = 0; v < ARRAY_SIZE(want); ++v) {
       FfFighter f = {.level = 1, .strength = 15, .stamina = 15, .dexterity = 15, .intelligence = 15, .weapon_min = 12,

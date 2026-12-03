@@ -67,6 +67,12 @@ static i32 ff_combat_scaled(i32 value, i32 bp) {
   return (i32)(((i64)value * bp + 5000)/10000);
 }
 
+// CEventLua's attack and defense terms: GetAttackPower and GetDefensePower (EventFunc.lua:419-428, 438-447) start
+// their sums at 1, so with no event running a player still gets +1 attack after the ATK multiplier (CalcATK,
+// AttackArbiter.cpp:337-340) and +1 defense after the DEF multiplier (CalcDefense, MoverAttack.cpp:518-521); a monster
+// gets neither
+#define FF_EVENT_LUA_POWER 1
+
 static i32 ff_combat_basic(FfFighter *s, const FfMobSpec *m, b32 npc) {
   const FfJobSpec *j = &ff_job_specs[s->assist != 0];
   i32 la = npc ? m->level : s->level, ld = npc ? s->level : m->level;
@@ -88,13 +94,13 @@ static i32 ff_combat_basic(FfFighter *s, const FfMobSpec *m, b32 npc) {
     if ((i32)ff_fighter_roll(s,100) < 15 && !npc) s->flags |= FF_AF_FLYING;
   }
   i32 bp = npc ? m->npc_atk_bp : m->pc_atk_bp;
-  i32 power = ff_combat_scaled(lo + (hi>lo ? (i32)ff_fighter_roll(s,(u32)(hi-lo)) : 0),bp);
+  i32 power = ff_combat_scaled(lo + (hi>lo ? (i32)ff_fighter_roll(s,(u32)(hi-lo)) : 0),bp) + (npc ? 0 : FF_EVENT_LUA_POWER);
   if (npc && la>ld) power = (i32)(power*(1+.05f*(la-ld)));
   i32 sta = npc ? ff_fighter_stat(s,1) : m->sta;
   i32 core = (i32)((2*ld+sta/2)/2.8f-4+(sta-14)*(npc ? j->defense : 1))+(npc ? 0 : m->armor/4);
   // GetDefenseByItem(TRUE) (MoverAttack.cpp:214) rolls after the attack power, then DST_ADJDEF
   if (npc) core += (s->armor_min+(s->armor_max>s->armor_min ? (i32)ff_fighter_roll(s,(u32)(s->armor_max-s->armor_min)) : 0))/4+s->adj_def;
-  i32 d = MAX(0,power-ff_combat_scaled(MAX(0,core),bp));
+  i32 d = MAX(0,power-ff_combat_scaled(MAX(0,core),bp)-(npc ? FF_EVENT_LUA_POWER : 0));
   if (d > 0) {
     i32 roll = (i32)ff_fighter_roll(s,npc ? 80 : 100);
     // GetBlockFactor below 1 marks AF_BLOCKING (PostCalcGeneric, MoverAttack.cpp:1428-1436)
@@ -128,7 +134,7 @@ static i32 ff_combat_skill_damage(FfFighter *s, const FfSkillSpec *skill, i32 le
   i32 ref = (i32)(k->refer/10.f*str+k->rank*(str/50.f));
   i32 lo = ((s->weapon_min+5*(k->min+j->add_skill_min)+ref-20)*(16+k->rank))/13;
   i32 hi = ((s->weapon_max+5*(k->max+j->add_skill_max)+ref-20)*(16+k->rank))/13;
-  i32 power = lo+(i32)ff_fighter_roll(s,(u32)MAX(1,hi-lo+1));
+  i32 power = lo+(i32)ff_fighter_roll(s,(u32)MAX(1,hi-lo+1))+FF_EVENT_LUA_POWER;
   s->flags = FF_AF_MELEESKILL;
   return ff_combat_final(MAX(0,power-(i32)(m->armor/7.f+1)),m->level-s->level);
 }
