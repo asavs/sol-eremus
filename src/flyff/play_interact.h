@@ -116,8 +116,9 @@ static b32 ff_interact_step(FfInteraction *i, FfPlay *p, b32 held, v3 *destinati
     if (!held) { ff_interact_cancel(i); return false; }
     if (p->time < i->hold_at) return false;
   }
-  // UseFocusObj -> CMD_SetMeleeAttack, which an attack in progress refuses (WndWorld.cpp:8518-8526, MoverMsg.cpp:427-445)
-  if (!ff_play_movement_locked(p) && p->cmd < 0) ff_play_command(p,0);
+  // UseFocusObj refuses a jumping mover, then CMD_SetMeleeAttack an attack in progress (WndWorld.cpp:6197-6205,
+  // 6248-6256, 8518-8526; MoverMsg.cpp:427-445)
+  if (!p->jumping && !ff_play_movement_locked(p) && p->cmd < 0) ff_play_command(p,0);
   return false;
 }
 
@@ -160,6 +161,7 @@ static b32 ff_play_step(FfPlay *p, FfInteraction *i, FfMotion *m, FfMotionInput 
   }
   ff_play_face(p, m);
   ff_motion_process(m, speed, w);
+  p->jumping = m->jump != FF_JUMP_NONE;
   p->chain = held || i->mode == FF_INTERACT_AUTO;
   ff_play_tick(p, ecs, assets, m->pos, FF_STEP_SECONDS);
   ff_play_face(p, m);

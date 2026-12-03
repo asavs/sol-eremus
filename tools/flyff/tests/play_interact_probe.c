@@ -355,6 +355,25 @@ static void dispatch(void) {
   ff_play_step(&p, &in, &m, (FfMotionInput){.ahead = 1}, false, .1f, &w, NULL, &assets);
   assert(p.cmd < 0);
   ff_play_destroy(&p, NULL, &assets);
+  // a click on the selected target in mid-jump turns auto-attack on, but UseFocusObj refuses a jumping mover, so the
+  // first ATK1 is commanded after landing (WndWorld.cpp:6197-6205, 6248-6256)
+  arena(&p, &assets, &m, &w, &in);
+  ff_interact_move_key(&in);
+  ff_play_step(&p, &in, &m, (FfMotionInput){.jump = true}, false, .1f, &w, NULL, &assets);
+  ff_play_step(&p, &in, &m, (FfMotionInput){0}, false, .1f, &w, NULL, &assets);
+  assert(m.jump != FF_JUMP_NONE);
+  ff_interact_click(&in, &p, (FfPick){.mob = p.target});
+  assert(in.mode == FF_INTERACT_AUTO);
+  u32 airborne = 0;
+  while (m.jump != FF_JUMP_NONE && airborne < 200) {
+    ff_play_step(&p, &in, &m, (FfMotionInput){0}, false, .1f, &w, NULL, &assets), ++airborne;
+    assert(m.jump == FF_JUMP_NONE || (p.cmd < 0 && !p.swing.active));
+  }
+  for (u32 i = 0; i < 60 && !p.swing.active; ++i) ff_play_step(&p, &in, &m, (FfMotionInput){0}, false, .1f, &w, NULL, &assets);
+  assert(airborne > 40 && p.swing.active && m.pos.y == 0);
+  ff_play_step(&p, &in, &m, (FfMotionInput){.ahead = 1}, false, .1f, &w, NULL, &assets);
+  assert(p.cmd < 0);
+  ff_play_destroy(&p, NULL, &assets);
 }
 
 // a ground click is delivered with its mouse message, so the first world update after it already advances the
