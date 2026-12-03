@@ -76,6 +76,12 @@ class Paths(unittest.TestCase):
         self.assertGreater(g.goal_shift_m, 0)
         self.assertLess(path[-1][1], 40)
 
+    def test_a_start_on_blocked_ground_leaves_from_the_nearest_open_cell(self):
+        g = terrain()
+        path = g.path((30.5, 43.5), (30.5, 90.5))
+        self.assertIsNotNone(path)
+        self.assertGreater(g.start_shift_m, 0)
+
     def test_no_path_when_walled_in(self):
         cost = bytearray([1]) * 10000
         for i in range(100):

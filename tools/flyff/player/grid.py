@@ -114,7 +114,7 @@ class Grid:
                     out[name] = out.get(name, 0) + 1
         return out
 
-    def nearest_open(self, x, z, radius_m=20.0):
+    def nearest_open(self, x, z, radius_m=40.0):
         """The open cell nearest (x, z) within radius_m, for a goal that falls on blocked ground."""
         ci, cj = self.ij(x, z)
         r = int(radius_m / self.cell)
@@ -131,7 +131,7 @@ class Grid:
     def path(self, start, goal, level=1, movers=(), reach=2.0, margin_m=120.0, max_nodes=600000):
         """A* over 8-neighbour cells; returns the cell-centre path from start to within `reach` of goal, or None.
         A goal on blocked ground is moved to the nearest open cell; `self.goal_shift_m` says how far."""
-        self.goal_shift_m = 0.0
+        self.goal_shift_m = self.start_shift_m = 0.0
         gi, gj = self.ij(*goal)
         if self.inside(gi, gj) and (self.base(gi, gj) == BLOCKED or (gi, gj) in self.learned):
             moved = self.nearest_open(*goal)
@@ -140,6 +140,12 @@ class Grid:
             self.goal_shift_m = round(math.dist(moved, goal), 1)
             goal = moved
         si, sj = self.ij(*start)
+        if self.inside(si, sj) and self.base(si, sj) == BLOCKED:
+            moved = self.nearest_open(*start)
+            if moved is None:
+                return None
+            self.start_shift_m = round(math.dist(moved, start), 1)
+            start = moved
         gi, gj = self.ij(*goal)
         if not self.inside(si, sj) or not self.inside(gi, gj):
             return None
@@ -448,7 +454,7 @@ def main():
         si, sj = g.ij(*job["from"])
         print(json.dumps({"name": job["name"], "found": bool(path), "goal_cell": g.base(gi, gj) if g.inside(gi, gj) else None,
                           "start_cell": g.base(si, sj) if g.inside(si, sj) else None, "goal_shift_m": g.goal_shift_m,
-                          "around_goal": g.explain(*job["to"]), "around_start": g.explain(*job["from"]),
+                          "start_shift_m": getattr(g, "start_shift_m", 0.0), "around_goal": g.explain(*job["to"]), "around_start": g.explain(*job["from"]),
                           "length_m": round(sum(
             math.dist(path[k], path[k + 1]) for k in range(len(path) - 1)), 1) if path else None, "waypoints": wps}))
 
