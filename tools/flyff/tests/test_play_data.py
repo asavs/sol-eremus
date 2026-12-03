@@ -140,10 +140,15 @@ class Authored:
         )
         binding("MI_AUTHORED", mob)
         pm = b["motions"]
+        combo = [("MTI_ATK2", 601), ("MTI_ATK3", 602), ("MTI_ATK4", 603)]
+        for token, ident in combo:
+            pm[token] = {"id": ident, "source": "clip/" + token, "asset": "out/" + token}
         for token, ident in [
             ("MTI_AUTHORED", 9021),
             ("MTI_TEST_SW", pm["MTI_ATK1"]["id"] + 200),
             ("MTI_TEST_KN", pm["MTI_ATK1"]["id"] + 700),
+            *((f"MTI_TEST_SW{n}", i + 200) for n, (_, i) in enumerate(combo, 2)),
+            *((f"MTI_TEST_KN{n}", i + 700) for n, (_, i) in enumerate(combo, 2)),
         ]:
             pm[token] = {"id": ident, "source": "clip/" + token, "asset": "out/" + token}
         item = ref("item", "TEST_VIRTUAL", 729)

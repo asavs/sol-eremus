@@ -71,7 +71,7 @@ static void run(CString name, f32 speed, f32 hit, f32 last, i32 slot, i32 mode) 
     i32 hit_tick = 0, end_tick = 0;
     for (i32 tick = 1; tick < 1000 && !end_tick; ++tick) {
       ff_play_swing(&p);
-      if (!hit_tick && p.pending_slot < 0 && p.swinging) hit_tick = tick;
+      if (!hit_tick && p.pending_slot < 0 && p.swing.active) hit_tick = tick;
       if (!ff_play_movement_locked(&p)) end_tick = tick;
     }
     b32 damaged = p.impacts != impacts;

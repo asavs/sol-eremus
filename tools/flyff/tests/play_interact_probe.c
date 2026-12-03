@@ -1,4 +1,5 @@
 #include <stdlib.h>
+#include <string.h>
 #include "lib/hzmath.h"
 #include <assert.h>
 
@@ -61,7 +62,7 @@ static u32 probe_entities = 1;
 // lets the swing run out its client frames without its blow, then moves the clock on
 static void finish(FfPlay *p, f32 later) {
   p->pending_slot = -1;
-  while (p->swinging) ff_play_swing(p);
+  while (p->swing.active) ff_play_swing(p);
   p->time += later;
 }
 
@@ -76,7 +77,76 @@ static void bind(FfModelInstance *model, v3 at, f32 half) {
   model->draws = &probe_draws[entity];
 }
 
+static v3 sched_slide(void *c, v3 knee, v3 probe) { return probe; }
+static b32 sched_height(void *c, f32 x, f32 z, f32 *y) { *y = 0; return true; }
+static u32 sched_attribute(void *c, f32 x, f32 z) { return FF_ATTR_NONE; }
+static b32 sched_land_slide(void *c, f32 x, f32 z, v3 *out) { return false; }
+
+typedef struct { b32 swinging; i32 frame, move, mob_hp, seq; v3 pos; } Step;
+enum { SCHED_STEPS = 100, SCHED_PRESS = 50 };
+
+// the host loop at one render rate: inputs are sampled per render frame, the world runs in whole 16 ms steps;
+// auto-attack on a mob in reach until W is pressed at 0.8 s, which cancels it as the host does
+static u32 schedule(f32 frame_dt, Step *trace) {
+  AssetSystem assets = {0};
+  FfPlay p;
+  ff_play_init(&p, &assets);
+  ff_play_population(&p);
+  for (u32 i=0;i<p.count;i++) p.mobs[i].pos=p.mobs[i].home=(v3){400,0,400};
+  FfPlayMob *mob = p.mobs+1;
+  mob->pos = mob->home = (v3){0, 0, -5};
+  bind(&mob->model, mob->pos, .8f);
+  FfMotion m = ff_motion_start((v3){0, 0, -3.5f}, M_PI);
+  FfMotionWorld w = {.slide = sched_slide, .height = sched_height, .attribute = sched_attribute,
+                     .land_slide = sched_land_slide};
+  FfInteraction in = {0};
+  p.position = m.pos;
+  p.target = (i32)(mob-p.mobs);
+  ff_interact_click(&in, &p, (FfPick){.mob = p.target});
+  assert(in.mode == FF_INTERACT_AUTO);
+  f32 clock = 0;
+  u32 steps = 0;
+  while (steps < SCHED_STEPS) {
+    b32 w_down = steps >= SCHED_PRESS;
+    if (steps == SCHED_PRESS) ff_interact_cancel(&in);
+    FfMotionInput input = {.ahead = w_down};
+    for (u32 n = ff_motion_ticks(&clock, frame_dt); n && steps < SCHED_STEPS; --n, ++steps) {
+      ff_play_step(&p, &in, &m, input, false, .1f, &w, NULL, &assets);
+      trace[steps] = (Step){p.swing.active, p.swing.frame, m.move, mob->hp, p.motion_seq, m.pos};
+    }
+  }
+  ff_play_destroy(&p, NULL, &assets);
+  return steps;
+}
+
+static void schedules(void) {
+  static Step fine[SCHED_STEPS], coarse[SCHED_STEPS], uneven[SCHED_STEPS];
+  assert(schedule(.016f, fine) == SCHED_STEPS);
+  assert(schedule(.16f, coarse) == SCHED_STEPS);
+  assert(schedule(.08f, uneven) == SCHED_STEPS);
+  for (u32 i = 0; i < SCHED_STEPS; ++i) {
+    assert(!memcmp(&fine[i], &coarse[i], sizeof fine[i]));
+    assert(!memcmp(&fine[i], &uneven[i], sizeof fine[i]));
+  }
+  // auto-attack starts the next swing on the step the last one lets go, so it never idles a step between swings
+  i32 swings = 0;
+  for (u32 i = 0; i < SCHED_PRESS; ++i) {
+    assert(fine[i].swinging && fine[i].move == FF_MOVE_STAND);
+    if (i && fine[i].seq != fine[i-1].seq) ++swings;
+  }
+  assert(swings >= 1);
+  // the held W is refused while the swing locks the mover and takes effect on the step it releases
+  u32 release = SCHED_PRESS;
+  while (fine[release].swinging) {
+    assert(fine[release].move == FF_MOVE_STAND);
+    ++release;
+  }
+  assert(release < SCHED_STEPS - 1 && fine[release].move == FF_MOVE_FORWARD);
+  assert(fine[release].pos.z == fine[release-1].pos.z && fine[release+1].pos.z < fine[release].pos.z);
+}
+
 int main(void) {
+  schedules();
   AssetSystem assets = {0};
   FfPlay p;
   ff_play_init(&p, &assets);
@@ -110,19 +180,19 @@ int main(void) {
   v3 destination;
   p.position = (v3){0, 0, -4};
   p.target = -1;
-  assert(!ff_interact_step(&in, &p, true, &destination) && !p.swinging);
+  assert(!ff_interact_step(&in, &p, true, &destination) && !p.swing.active);
   ff_interact_click(&in, &p, (FfPick){.mob = (i32)(near-p.mobs)});
   assert(in.mode == FF_INTERACT_PRESSED && p.target == (i32)(near-p.mobs));
   assert(!ff_interact_step(&in, &p, false, &destination) && in.mode == FF_INTERACT_IDLE);
-  assert(p.target == (i32)(near-p.mobs) && !p.swinging);
+  assert(p.target == (i32)(near-p.mobs) && !p.swing.active);
 
   p.target = -1;
   ff_interact_click(&in, &p, (FfPick){.mob = (i32)(near-p.mobs)});
-  assert(in.mode == FF_INTERACT_PRESSED && !p.swinging);
-  assert(!ff_interact_step(&in, &p, true, &destination) && !p.swinging);
+  assert(in.mode == FF_INTERACT_PRESSED && !p.swing.active);
+  assert(!ff_interact_step(&in, &p, true, &destination) && !p.swing.active);
   p.time = in.hold_at + .01f;
   assert(!ff_interact_step(&in, &p, true, &destination));
-  assert(p.pending_slot == 0 && p.swinging && in.mode == FF_INTERACT_AUTO);
+  assert(p.pending_slot == 0 && p.swing.active && in.mode == FF_INTERACT_AUTO);
   assert(!ff_interact_step(&in, &p, false, &destination) && p.pending_slot == 0);
   finish(&p, .01f);
   assert(!ff_interact_step(&in, &p, false, &destination) && p.pending_slot == 0);

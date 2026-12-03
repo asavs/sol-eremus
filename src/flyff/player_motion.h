@@ -21,7 +21,7 @@ typedef struct {
   i32 move, jump, turn;
   // ground is m_bGround: 0 in the air, 1 standing, 2 landed on a slope steep enough to slide
   i32 ground;
-  b32 walk, has_dest, dest_x, dest_z, died, jump_latch;
+  b32 walk, has_dest, dest_x, dest_z, died, jump_latch, locked;
 } FfMotion;
 
 typedef struct {
@@ -90,8 +90,9 @@ static void ff_motion_follow(FfMotion *m) {
   if (m->jump == FF_JUMP_NONE) m->move = FF_MOVE_FORWARD;
 }
 
-// one 16 ms client step; speed is propMover fSpeed in metres per step
-static void ff_motion_step(FfMotion *m, FfMotionInput in, f32 speed, const FfMotionWorld *w) {
+// ControlPlayer's messages for one step; they change the mover's state, which the next ff_motion_process acts on
+// (CWndWorld::Process runs the world before ControlPlayer, WndWorld.cpp:8500, 8530-8557)
+static void ff_motion_command(FfMotion *m, FfMotionInput in) {
   // mid-jump move, turn and jump messages are refused, so the move held at takeoff continues
   // (ActionMoverMsg.cpp:356, 404, 420, 437, 499; ControlGround sends no STAND while jumping, WndWorldControlPlayer.cpp:455)
   b32 jumping = m->jump != FF_JUMP_NONE;
@@ -99,24 +100,29 @@ static void ff_motion_step(FfMotion *m, FfMotionInput in, f32 speed, const FfMot
   b32 jump = in.jump || m->jump_latch;
   m->jump_latch = false;
   m->walk = in.walk;
+  m->locked = in.locked;
   if (in.locked) {
     if (!jumping) m->move = FF_MOVE_STAND;
     m->turn = 0;
-  } else {
-    // an accepted move, turn or jump message calls ClearDest (WndWorldControlPlayer.cpp:468-498, 548-553)
-    if (in.ahead || (!jumping && (in.turn || jump))) m->has_dest = false;
-    if (m->has_dest) ff_motion_follow(m);
-    else if (!jumping) {
-      m->move = in.ahead > 0 ? FF_MOVE_FORWARD : in.ahead < 0 ? FF_MOVE_BACK : FF_MOVE_STAND;
-      m->turn = in.turn;
-    }
-    // OBJMSG_JUMP stops the turn and sets SJUMP1 (ActionMoverMsg.cpp:498-519)
-    if (jump && !jumping) {
-      m->jump = FF_JUMP_TAKEOFF;
-      m->turn = 0;
-    }
+    return;
   }
+  // an accepted move, turn or jump message calls ClearDest (WndWorldControlPlayer.cpp:468-498, 548-553)
+  if (in.ahead || (!jumping && (in.turn || jump))) m->has_dest = false;
+  if (!m->has_dest && !jumping) {
+    m->move = in.ahead > 0 ? FF_MOVE_FORWARD : in.ahead < 0 ? FF_MOVE_BACK : FF_MOVE_STAND;
+    m->turn = in.turn;
+  }
+  // OBJMSG_JUMP stops the turn and sets SJUMP1 (ActionMoverMsg.cpp:498-519)
+  if (jump && !jumping) {
+    m->jump = FF_JUMP_TAKEOFF;
+    m->turn = 0;
+  }
+}
 
+// the avatar's CMover::Process for one 16 ms step: ProcessMove toward a destination, then CActionMover's state and
+// collision; speed is propMover fSpeed in metres per step
+static void ff_motion_process(FfMotion *m, f32 speed, const FfMotionWorld *w) {
+  if (m->has_dest && !m->locked) ff_motion_follow(m);
   // FMOVE runs fSpeed and walks fSpeed/4; BMOVE backs at fSpeed/5 (ActionMoverState.cpp:194-257)
   f32 theta = ff_motion_heading(m);
   f32 step = m->move == FF_MOVE_FORWARD ? (m->walk ? speed / 4 : speed) : m->move == FF_MOVE_BACK ? -speed / 5 : 0;
@@ -154,7 +160,7 @@ static void ff_motion_step(FfMotion *m, FfMotionInput in, f32 speed, const FfMot
   if (m->vy < 0) {
     f32 h = m->pos.y;
     w->height(w->context, m->pos.x, m->pos.z, &h);
-    v3 slid;
+    v3 slid = m->pos;
     b32 slide = w->land_slide && w->land_slide(w->context, m->pos.x, m->pos.z, &slid);
     m->pos.y += m->vy;
     b32 land = false;
@@ -170,6 +176,62 @@ static void ff_motion_step(FfMotion *m, FfMotionInput in, f32 speed, const FfMot
   } else if (m->vy > 0) {
     m->pos.y += m->vy;
   }
+}
+
+// a step whose messages arrive before its process, for callers that have no world step of their own
+static void ff_motion_step(FfMotion *m, FfMotionInput in, f32 speed, const FfMotionWorld *w) {
+  ff_motion_command(m, in);
+  ff_motion_process(m, speed, w);
+}
+
+// The swing's CModel frame clock: m_fFrameOld and m_fFrameCurrent, the hit marker and last key in motion frames,
+// the per-step advance m_fPerSlerp 0.5 times m_fAniSpeed, m_nPause and m_bEndFrame (Model.h:125-134, Model.cpp:13-55)
+typedef struct {
+  b32 active, end, skill, pending;
+  f32 old, frame, hit, last, step;
+  i32 pause;
+} FfSwing;
+
+enum { FF_SWING_IDLE, FF_SWING_RUNNING, FF_SWING_RELEASED };
+
+// InitAnimate starts the old frame at -1, so a marker on frame 0 is crossed by the first check (Model.h:125-134)
+static FfSwing ff_swing_start(f32 hit, f32 last, f32 speed, b32 skill) {
+  return (FfSwing){.active = true, .skill = skill, .pending = true, .old = -1, .hit = hit, .last = last,
+                   .step = .5f * speed};
+}
+
+// CModel::FrameMove: no advance while paused; a one-play clip stops on its last key with the end flag set
+static void ff_swing_advance(FfSwing *w) {
+  if (w->pause) return;
+  w->old = w->frame;
+  w->frame += w->step;
+  if (w->frame > w->last) {
+    w->end = true;
+    w->frame = w->last;
+  }
+}
+
+// One step of the swing before FrameMove (Mover.cpp:3819, 3862):
+// - a basic swing lets go on the end flag the last advance left (ActionMoverState.cpp:809-814); a melee skill lets
+//   go once the frame reaches 65% of the frame count (ProcessStateMeleeSkill, l.614-619). Either returns
+//   FF_SWING_RELEASED without advancing, so a chained swing can be started and advanced in the same step;
+// - otherwise the hit-stop counts down, or a marker the last advance crossed calls contact (Bone.h:162-168). A
+//   basic swing that made contact holds the frame 5 steps (l.1080-1088, MoverActEvent.cpp:1693-1696) and a skill
+//   blow 4 (l.632-657).
+static i32 ff_swing_step(FfSwing *w, b32 (*contact)(void *context), void *context) {
+  if (!w->active) return FF_SWING_IDLE;
+  if (w->skill ? w->frame >= (w->last + 1) * 0.65f : w->end) {
+    w->active = false;
+    return FF_SWING_RELEASED;
+  }
+  if (w->pause > 0) --w->pause;
+  else if (w->pending && w->old < w->hit && w->hit <= w->frame) {
+    w->pending = false;
+    b32 touched = contact(context);
+    w->pause = w->skill ? 4 : touched ? 5 : 0;
+  }
+  ff_swing_advance(w);
+  return FF_SWING_RUNNING;
 }
 
 // CBackCamera in degrees: zoom 6 and m_fRoty -12 at start (Camera.cpp:116-121)

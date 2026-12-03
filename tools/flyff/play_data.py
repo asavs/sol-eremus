@@ -27,7 +27,7 @@ SCHEMA = {
     "Spawn": {"int": "spec count rgn_time seconds attack_count", "float": "x y z xmin zmin xmax zmax angle"},
     "Job": {
         "unsigned": "id item_id",
-        "const char *": "attack_motion",
+        "const char *": "attack_motion attack2_motion attack3_motion attack4_motion",
         "float": "hp mp fp defense block critical weapon reach speed weapon_speed hp_recovery mp_recovery fp_recovery",
         "int": "atk_min atk_max add_skill_min add_skill_max",
     },
@@ -495,10 +495,15 @@ def prepare_play(pack, selection):
             and (slot != "sword" or weapon["dwHanded"] == "HD_ONE"),
             "incompatible player weapon",
         )
-        attack_id = _motion(player, "MTI_ATK1") + offset
-        attack = _one(
-            (k for k, v in player["motions"].items() if v["id"] == attack_id), f"{job} combat attack slot"
-        )
+        # CMover::SetMotion moves MTI_ATK1..MTI_ATK4 to the weapon's combat slots (Mover.cpp:4864-4898)
+        combo = [
+            _one(
+                (k for k, v in player["motions"].items() if v["id"] == _motion(player, f"MTI_ATK{n}") + offset),
+                f"{job} combat attack {n} slot",
+            )
+            for n in range(1, 5)
+        ]
+        attack = combo[0]
         rows["Job"].append(
             {
                 "id": j["job"]["id"],
@@ -521,6 +526,9 @@ def prepare_play(pack, selection):
                 "add_skill_min": _optional_count(weapon["dwAddSkillMin"]),
                 "add_skill_max": _optional_count(weapon["dwAddSkillMax"]),
                 "attack_motion": attack,
+                "attack2_motion": combo[1],
+                "attack3_motion": combo[2],
+                "attack4_motion": combo[3],
             }
         )
         s, srefs, sid = _row(skill_sheet, "skill", skill)
@@ -575,7 +583,7 @@ def prepare_play(pack, selection):
             }
         )
         _need(region == "SRO_DIRECT" or rows["Skill"][-1]["range"] > 0, "missing area skill radius")
-        add_clips(player_key, [attack, motion])
+        add_clips(player_key, [*combo, motion])
     exp = _table(pack, "expTable.inc", "experience")
     _need(
         exp["levelColumns"] == ["entryExp", "pxp", "statPoints", "limitExp"]

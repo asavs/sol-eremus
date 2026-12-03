@@ -111,8 +111,8 @@ int main(void) {
   for (i32 i=0;i<18;i++) ff_play_tick(&p,NULL,&assets,p.position,.016f);
   assert(!p.kills);
   ff_play_tick(&p,NULL,&assets,p.position,.016f);
-  assert(p.kills==34 && hit_cues==34 && p.fp==fp-8 && p.target==-1 && p.swinging);
-  while (p.swinging) ff_play_tick(&p,NULL,&assets,p.position,.016f);
+  assert(p.kills==34 && hit_cues==34 && p.fp==fp-8 && p.target==-1 && p.swing.active);
+  while (p.swing.active) ff_play_tick(&p,NULL,&assets,p.position,.016f);
   p.seed=7;
   ff_play_drop_gold(&p,m,0);
   ff_play_coins(&p,NULL,&assets);

@@ -111,4 +111,33 @@ static b32 ff_interact_step(FfInteraction *i, FfPlay *p, b32 held, v3 *destinati
   if (ff_play_action(p,0)) i->mode = FF_INTERACT_AUTO;
   return false;
 }
+
+// One 16 ms client step in CWndWorld::Process order: the world first (the avatar's CMover::Process, then the swing,
+// its combo and the monsters), then ControlPlayer's commands under the lock the world left, which the next step's
+// process acts on (WndWorld.cpp:8500, 8530-8557). held is the left button. Returns true when the avatar walked onto
+// a DIE cell this step; DoDie belongs to the world server, so dying here is the local stand-in for its packet.
+static b32 ff_play_step(FfPlay *p, FfInteraction *i, FfMotion *m, FfMotionInput in, b32 held, f32 speed,
+                        const FfMotionWorld *w, EcsWorld *ecs, AssetSystem *assets) {
+  ff_motion_process(m, speed, w);
+  p->chain = held || i->mode == FF_INTERACT_AUTO;
+  ff_play_tick(p, ecs, assets, m->pos, FF_STEP_SECONDS);
+  b32 died = m->died && p->hp > 0;
+  m->died = false;
+  if (died) {
+    p->hp = 0;
+    p->pending_slot = p->target = -1;
+    ff_play_player_reaction(p, "MTI_DIE1");
+  }
+  v3 to;
+  if (ff_interact_step(i, p, held, &to) && (!m->has_dest || m->dest.x != to.x || m->dest.z != to.z))
+    ff_motion_set_dest(m, to);
+  in.locked = in.locked || ff_play_movement_locked(p);
+  ff_motion_command(m, in);
+  // a swinging mover faces its target
+  if (p->target >= 0 && (u32)p->target < p->count && p->hp > 0 && p->swing.active) {
+    v3 delta = v3_sub(p->mobs[p->target].pos, m->pos);
+    m->angle = ff_motion_angle(m_atan2f(delta.x, delta.z) * (180.0f / M_PI));
+  }
+  return died;
+}
 #endif

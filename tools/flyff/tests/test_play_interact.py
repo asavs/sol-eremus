@@ -16,9 +16,9 @@ class PlayInteractTests(unittest.TestCase):
             root = Path(tmp)
             (root / "private").mkdir()
             (root / "private/play.inc").write_text(_fixture())
-            for name in ("play_sim.h", "play_interact.h"):
+            for name in ("play_sim.h", "player_motion.h", "play_interact.h"):
                 shutil.copyfile(ROOT / "src/flyff" / name, root / name)
-            subprocess.run(["cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter",
+            subprocess.run(["cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-Wno-unused-function",
                             "-isystem", str(ROOT / "hz/src"), "-I", str(root),
                             str(Path(__file__).with_name("play_interact_probe.c")), "-lm",
                             "-o", str(root / "probe")], check=True)
@@ -40,7 +40,7 @@ def _fixture():
                    npc_atk_bp=10000, pc_def_bp=10000, pc_atk_bp=10000, npc_def_bp=10000,
                    gold_min=3, gold_max=6)
     job = authored("Job", id=31, item_id=402, hp=1.2, mp=.8, fp=1.2, critical=1,
-                   weapon=2, reach=2, atk_min=3, atk_max=7, attack_motion="fixture-swing")
+                   weapon=2, reach=2, speed=100, atk_min=3, atk_max=7, attack_motion="fixture-swing")
     skill = authored("Skill", id=251, level=3, rank=1, min=16, max=21,
                      fp=8, mp=1, cooldown_ms=500, cast_ms=2000, motion="fixture-skill", range=4, reach=2)
     groups = [authored("Spawn", spec=0, count=36, seconds=2, attack_count=4, xmin=20, xmax=40,

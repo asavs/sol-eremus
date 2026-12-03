@@ -207,6 +207,16 @@ static void ff_model_speed(EcsWorld *w, FfModelInstance *instance, f32 speed) {
   instance->playing_speed = speed;
 }
 
+// pins the playing clip to a time the caller's own clock computed; pair with speed 0 so playback does not run on
+static void ff_model_seek(EcsWorld *w, FfModelInstance *instance, f32 seconds) {
+  if (!instance->playing || !m_isfinitef(seconds)) return;
+  for (u32 i = 0; i < instance->count; ++i) {
+    EcsAnimationLayer *al = ecs_component_get_mut(w, instance->draws[i].entity, EcsAnimationLayer);
+    if (al && al->layer.current_index < al->layer.states.len)
+      al->layer.states.items[al->layer.current_index].time = seconds;
+  }
+}
+
 static b32 ff_model_motion(EcsWorld *w, AssetSystem *assets, FfModelInstance *instance, CString token) {
   if (ff_model_play(w, assets, instance, token, true, false) != 1) return false;
   ff_model_speed(w, instance, 1.0f);
