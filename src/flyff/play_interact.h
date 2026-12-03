@@ -7,9 +7,11 @@ typedef struct {
 } FfPick;
 
 enum { FF_INTERACT_IDLE, FF_INTERACT_PRESSED, FF_INTERACT_AUTO, FF_INTERACT_LOOT };
+// next is m_pNextTargetObj, a monster clicked while auto-attack was on (WndWorld.cpp:6911-6915)
 typedef struct {
-  u32 mode, mob_serial;
-  i32 mob;
+  u32 mode, mob_serial, next_serial;
+  i32 mob, next;
+  b32 has_next;
   u64 coin;
   f32 hold_at;
 } FfInteraction;
@@ -69,8 +71,13 @@ static void ff_interact_move_key(FfInteraction *i) {
 
 // Escape with a target in focus, during its key message: SetObjFocus(NULL), ClearDest of both the object and the point
 // destination, and auto-attack off (WndManager.cpp:3323-3360; Mover.h:1004-1011), so the next process has nothing to
-// arrive at (MoverMove.cpp:352-355); an accepted swing plays on
+// arrive at (MoverMove.cpp:352-355); an accepted swing plays on. With a next target queued, Escape drops only that
+// (WndManager.cpp:3328-3334)
 static void ff_play_escape(FfPlay *p, FfInteraction *i, FfMotion *m) {
+  if (i->has_next) {
+    i->has_next = false;
+    return;
+  }
   if (p->target < 0) return;
   p->target = p->cmd = -1;
   ff_interact_cancel(i);
@@ -85,6 +92,14 @@ static void ff_play_ground_click(FfMotion *m, v3 at, b32 ahead) {
 }
 
 static void ff_interact_click(FfInteraction *i, FfPlay *p, FfPick hit) {
+  // with auto-attack on, another monster becomes the next target and the focus stays (WndWorld.cpp:6378-6383, 6911-6915)
+  if (i->mode == FF_INTERACT_AUTO && p->hp > 0 && !hit.coin && hit.mob >= 0 && hit.mob != p->target &&
+      (u32)hit.mob < p->count && ff_play_targetable(&p->mobs[hit.mob])) {
+    i->has_next = true;
+    i->next = hit.mob;
+    i->next_serial = p->mobs[hit.mob].serial;
+    return;
+  }
   ff_interact_cancel(i);
   if (p->hp <= 0) return;
   if (hit.coin) {
@@ -132,6 +147,19 @@ static b32 ff_interact_step(FfInteraction *i, FfPlay *p, b32 held, v3 *destinati
   return false;
 }
 
+// the local stand-in for OnUseSkill as the world window takes it: an accepted skill with a sword or knuckles, neither
+// of them a self buff, turns auto-attack on under the default option (DPClient.cpp:3861-3888; HwOption.cpp:246-247;
+// propSkill.txt:3, 51). Returns true if the skill started.
+static b32 ff_interact_accept(FfInteraction *i, FfPlay *p) {
+  if (!ff_play_accept(p)) return false;
+  if (p->target >= 0 && i->mode != FF_INTERACT_AUTO) {
+    i->mode = FF_INTERACT_AUTO;
+    i->mob = p->target;
+    i->mob_serial = p->mobs[p->target].serial;
+  }
+  return true;
+}
+
 // The avatar's animation layer at a render sample: the clip token, looping or not, and for a swing its frame on the
 // simulated clock, hit-stop included (Model.cpp:13-31); seek is negative when the clip plays on its own clock
 static CString ff_play_pose(const FfPlay *p, const FfMotion *m, b32 landing, b32 *loop, f32 *seek) {
@@ -173,7 +201,15 @@ static b32 ff_play_step(FfPlay *p, FfInteraction *i, FfMotion *m, FfMotionInput 
   ff_motion_process(m, speed, w);
   p->jumping = m->jump != FF_JUMP_NONE;
   p->chain = held || i->mode == FF_INTERACT_AUTO;
+  i32 focus = p->target;
   ff_play_tick(p, ecs, assets, m->pos, FF_STEP_SECONDS);
+  // the player's kill of the focus moves it to a queued next target and turns auto-attack off
+  // (DPClient.cpp:1937-1948; WndWorld.cpp:6389-6419)
+  if (focus >= 0 && p->target < 0 && p->hp > 0 && i->has_next) {
+    if ((u32)i->next < p->count && p->mobs[i->next].serial == i->next_serial && ff_play_targetable(&p->mobs[i->next]))
+      p->target = i->next;
+    ff_interact_cancel(i);
+  }
   ff_play_face(p, m);
   b32 died = m->died && p->hp > 0;
   m->died = false;

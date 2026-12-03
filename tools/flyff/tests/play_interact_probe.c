@@ -392,6 +392,21 @@ static void dispatch(void) {
   ff_play_step(&p, &in, &m, (FfMotionInput){.walk = true}, false, .1f, &w, NULL, &assets);
   assert(m.walk);
   ff_play_destroy(&p, NULL, &assets);
+  // auto-attack on mob 1 and a click on mob 2: focus stays, mob 2 is next; Escape drops only the next target; queued
+  // again, the kill of mob 1 moves the focus to mob 2 with auto-attack off (WndWorld.cpp:6389-6419, 6911-6915;
+  // WndManager.cpp:3328-3334; DPClient.cpp:1937-1948)
+  arena(&p, &assets, &m, &w, &in);
+  p.mobs[2].pos = p.mobs[2].home = (v3){4, 0, -6};
+  bind(&p.mobs[2].model, p.mobs[2].pos, .8f);
+  ff_interact_click(&in, &p, (FfPick){.mob = 2});
+  assert(in.mode == FF_INTERACT_AUTO && p.target == 1 && in.has_next && in.next == 2);
+  ff_play_escape(&p, &in, &m);
+  assert(in.mode == FF_INTERACT_AUTO && p.target == 1 && !in.has_next);
+  ff_interact_click(&in, &p, (FfPick){.mob = 2});
+  p.mobs[1].hp = 1;
+  for (u32 i = 0; i < 600 && p.target == 1; ++i) ff_play_step(&p, &in, &m, (FfMotionInput){0}, false, .1f, &w, NULL, &assets);
+  assert(p.mobs[1].hp <= 0 && p.target == 2 && in.mode == FF_INTERACT_IDLE && !in.has_next);
+  ff_play_destroy(&p, NULL, &assets);
   // a click on the selected target in mid-jump turns auto-attack on, but UseFocusObj refuses a jumping mover, so the
   // first ATK1 is commanded after landing (WndWorld.cpp:6197-6205, 6248-6256)
   arena(&p, &assets, &m, &w, &in);
@@ -553,6 +568,19 @@ static void skills(void) {
   }
   assert(p.request_slot == 1 && p.cmd < 0 && p.skill_timer_at == sent + 1);
   ff_play_destroy(&p, NULL, &assets);
+  // with auto-attack off, an accepted skill turns it on, so an ATK1 follows the skill with no button held
+  // (DPClient.cpp:3861-3888; HwOption.cpp:246-247)
+  skilled(&p, &assets, &m, &w, &in);
+  ff_interact_cancel(&in);
+  p.skill_timer_stop = true;
+  assert(ff_play_use(&p, 1));
+  ff_play_step(&p, &in, &m, (FfMotionInput){0}, false, .1f, &w, NULL, &assets);
+  assert(p.request_slot == 1 && in.mode == FF_INTERACT_IDLE);
+  assert(ff_interact_accept(&in, &p) && p.swing.active && p.pending_slot == 1 && in.mode == FF_INTERACT_AUTO);
+  for (u32 i = 0; i < 300 && !(p.swing.active && p.pending_slot == 0); ++i)
+    ff_play_step(&p, &in, &m, (FfMotionInput){0}, false, .1f, &w, NULL, &assets);
+  assert(p.swing.active && p.pending_slot == 0);
+  ff_play_destroy(&p, NULL, &assets);
   // an attack in progress reserves a known skill before focus is checked, and the reservation vetoes the chain
   skilled(&p, &assets, &m, &w, &in);
   p.skill_timer_stop = true;
@@ -713,6 +741,10 @@ int main(int argc, char **argv) {
   --near->serial;
 
   far->pos = far->home = (v3){0, 1, -10};
+  // with auto-attack on another monster is queued as the next target and the focus stays (WndWorld.cpp:6911-6915)
+  ff_interact_click(&in, &p, (FfPick){.mob = (i32)(far-p.mobs)});
+  assert(in.mode == FF_INTERACT_AUTO && p.target == (i32)(near-p.mobs) && in.has_next && in.next == (i32)(far-p.mobs));
+  ff_interact_cancel(&in);
   ff_interact_click(&in, &p, (FfPick){.mob = (i32)(far-p.mobs)});
   assert(in.mode == FF_INTERACT_PRESSED && p.target == (i32)(far-p.mobs));
   far->serial = 77;

@@ -243,7 +243,7 @@ clicked:
     input.clear = s->queued.clear;
     s->queued.clear = false;
     // no server in this build: a skill request is accepted before the next step, the earliest OnUseSkill could land
-    ff_play_accept(p);
+    ff_interact_accept(&s->interact, p);
     ff_play_hud_step(&s->hud, p);
     if (ff_play_step(p, &s->interact, &s->motion, input, s->keys.down[MOUSE_LEFT], ff_player_spec.speed,
                      &ff_motion_world, s->ecs, s->assets))
