@@ -64,7 +64,7 @@ class RouteTests(unittest.TestCase):
             for name in ("world.h", "collision.h", "player_motion.h", "motion_world.h"):
                 shutil.copyfile(ROOT / "src/flyff" / name, root / name)
             subprocess.run(["cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Wno-unused-parameter",
-                            "-Wno-unused-function", "-isystem", str(ROOT / "hz/src"), "-I", str(root),
+                            "-Wno-unused-function", "-Wno-type-limits", "-isystem", str(ROOT / "hz/src"), "-I", str(root),
                             str(ROOT / "tools/flyff/parity/route.c"), "-lm", "-o", str(root / "route")], check=True)
             run = subprocess.run([str(root / "route"), *map(str, args)], capture_output=True, text=True,
                                  env=dict(os.environ, ROUTE_CLEARANCE="0"))

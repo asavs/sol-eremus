@@ -145,8 +145,12 @@ static void schedules(void) {
   assert(fine[release].pos.z == fine[release-1].pos.z && fine[release+1].pos.z < fine[release].pos.z);
 }
 
-int main(void) {
-  schedules();
+int main(int argc, char **argv) {
+  if (argc > 1) {
+    schedules();
+    return 0;
+  }
+  UNUSED(argv);
   AssetSystem assets = {0};
   FfPlay p;
   ff_play_init(&p, &assets);

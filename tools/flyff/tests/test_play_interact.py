@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[3]
 @unittest.skipUnless(shutil.which("cc") and (ROOT / "hz/src/lib/hzmath.h").is_file(),
                      "requires a host C compiler and Kaigen math headers")
 class PlayInteractTests(unittest.TestCase):
-    def test_click_targeting_and_loot(self):
+    def run_probe(self, *args):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "private").mkdir()
@@ -22,7 +22,15 @@ class PlayInteractTests(unittest.TestCase):
                             "-isystem", str(ROOT / "hz/src"), "-I", str(root),
                             str(Path(__file__).with_name("play_interact_probe.c")), "-lm",
                             "-o", str(root / "probe")], check=True)
-            subprocess.run([root / "probe"], check=True)
+            subprocess.run([root / "probe", *args], check=True)
+
+    def test_click_targeting_and_loot(self):
+        self.run_probe()
+
+    def test_coarse_and_fine_render_frames_step_identically(self):
+        # ff_play_step at 16, 80 and 160 ms render frames: identical per-step traces, auto-attack starting the next
+        # swing on the release step, and a held W refused until the swing releases (WndWorld.cpp:8500, 8530-8557)
+        self.run_probe("schedules")
 
 
 def _fixture():
