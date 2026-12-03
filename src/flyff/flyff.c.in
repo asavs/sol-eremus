@@ -48,6 +48,7 @@ HZ_APP_API size_t app_state_size(void) { return 1; }
 #include "npcs.h"
 #include "items.h"
 #include "play_items.h"
+#include "build_ui.h"
 #endif
 
 const HzAppConfig hz_app_config = {.window_title = "FlyFF local preview", .window_width = 1024, .window_height = 768};
@@ -76,6 +77,9 @@ typedef struct {
   FfGuide guide;
   FfApplets applets;
   FfNpcs town;
+  FfQuests quests;
+  u32 quest_rng;
+  i64 quest_exp;
   FfPlayHud hud;
   FfEquipment equipped;
   FfItemUi items;
@@ -86,6 +90,7 @@ typedef struct {
   f32 report_clock, parity_clock;
   v3 parity_last;
   FfEffects effects;
+  FfBuild build;
 #endif
 } FlyffRuntime;
 
@@ -220,6 +225,11 @@ static void scene_step(FlyffRuntime *s, AppMemory *memory) {
     ff_item_ui_npc(&s->items, &s->applets, s->town.item_npc, s->town.item_command);
     s->town.item_command = 0;
   }
+  if (s->town.buff_request) {
+    const FfNpc *buffer = &ff_npcs[s->town.buff_request - 1];
+    ff_buffs_npc(&s->build.buffs, &s->play, buffer->key, buffer->position, s->focus);
+    s->town.buff_request = 0;
+  }
   s->report_clock += memory->dt;
   if (s->report_clock >= 1.0f) {
     s->report_clock = 0;
@@ -291,6 +301,7 @@ static void scene_step(FlyffRuntime *s, AppMemory *memory) {
       break;
     }
   }
+  ff_quests_on_move(&s->quests, 1, s->focus.x, -s->focus.z);
   s->parity_clock += memory->dt;
   if (s->parity_clock >= 0.25f) {
     s->parity_clock = 0;
@@ -299,6 +310,7 @@ static void scene_step(FlyffRuntime *s, AppMemory *memory) {
   FfAppletView view = ff_applet_view(s);
   if (!play_blocked) ff_item_ui_input(&s->items, &s->applets, &s->play, &s->hud, in, cw, ch, memory->dt,
                                      ff_item_ui_presses(&memory->input_events));
+  ff_build_input(&s->build, &s->applets, &s->play, in, memory->dt, !play_blocked && !tutorial_over);
   if (play_blocked || !tutorial_over)
     ff_applets_input(&s->applets, &view, in, cw, ch, play_blocked);
   else if (!ff_applet_chat_keys(&s->applets, in) && !ff_applet_keys(&s->applets, in) &&
@@ -455,6 +467,7 @@ HZ_APP_API void app_update_and_render(AppMemory *memory) {
     ff_applets_draw(&s->applets, &s->media, &view, (f32)memory->canvas_width,
                     (f32)memory->canvas_height);
     ff_item_ui_draw(&s->items, &s->applets, (f32)memory->canvas_width, (f32)memory->canvas_height);
+    ff_build_draw(&s->build, &s->applets, &s->play);
     ff_npcs_draw(&s->town, &s->media, s->ui, s->input.mouse_pos.x, s->input.mouse_pos.y);
     ff_tutorial_draw(&s->tutorial, &s->media, s->ui, (f32)memory->canvas_width,
                      (f32)memory->canvas_height);

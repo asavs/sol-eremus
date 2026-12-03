@@ -9,6 +9,8 @@
 
 #include "models.h"
 #include "world.h"
+#include "items.h"
+#include "quests.h"
 
 typedef struct { CString caption; u32 id; CString symbol; } FfNpcMenu;
 typedef struct {
@@ -36,7 +38,9 @@ enum { FF_NPC_SAY, FF_NPC_ADDKEY, FF_NPC_SPEAK, FF_NPC_EXIT, FF_NPC_LAUNCHQUEST,
 
 enum { FF_NPC_PAGES = 8, FF_NPC_PAGE_TEXT = 1200, FF_NPC_KEYS = 32, FF_NPC_MENU_MAX = 32, FF_NPC_Z = 600 };
 
-typedef struct { CString word, key; FfAppletRect rect; } FfNpcKey;
+typedef struct { CString word, key; FfAppletRect rect; u32 quest; } FfNpcKey;
+enum { FF_NPC_ANSWERS = 6, FF_NPC_QLIST_NEW = 0, FF_NPC_QLIST_CURRENT = 1 };
+typedef struct { u16 id; b32 next_level, complete; FfAppletRect rect; } FfNpcQuestRow;
 
 typedef struct {
   i32 menu_npc, menu_items[FF_NPC_MENU_MAX], menu_count, menu_hover;
@@ -51,6 +55,15 @@ typedef struct {
   i32 open_window;
   u32 item_command;
   i32 item_npc;
+  u32 buff_request;
+  // the quest half: the character's quests, the dwParam2 of the running script, answer buttons and the two quest lists
+  FfQuests *quests;
+  u32 quest;
+  FfNpcKey answers[FF_NPC_ANSWERS];
+  i32 answer_count, answer_hover;
+  FfNpcQuestRow rows[2][FF_QUEST_LIST_MAX];
+  i32 row_count[2], list, empty_list, row_hover;
+  FfQuestLists lists;
   // what the last dialog said and the last popup menu listed, for the parity runner
   i32 parity_npc, parity_say[FF_NPC_KEYS], parity_says, parity_speak[FF_NPC_KEYS], parity_speaks;
   CString parity_keys[FF_NPC_KEYS];
@@ -59,7 +72,7 @@ typedef struct {
 
 static void ff_npcs_init(FfNpcs *n) {
   *n = (FfNpcs){.menu_npc = -1, .dialog_npc = -1, .key_selected = -1, .key_hover = -1, .menu_hover = -1,
-                .parity_npc = -1, .parity_menu = -1};
+                .parity_npc = -1, .parity_menu = -1, .list = -1, .empty_list = -1, .answer_hover = -1, .row_hover = -1};
 }
 
 static b32 ff_npc_streq(CString a, CString b) {
@@ -161,38 +174,152 @@ static void ff_npc_say(FfNpcs *n, CString text) {
 }
 
 // CWndDialog::AddKeyButton (WndDialog.cpp L689-708) ignores a word that is already listed
-static void ff_npc_add_key(FfNpcs *n, CString word, CString key) {
+static void ff_npc_add_key(FfNpcs *n, CString word, CString key, u32 quest) {
   for (i32 i = 0; i < n->key_count; ++i)
     if (ff_npc_streq(n->keys[i].word, word)) return;
-  if (n->key_count < FF_NPC_KEYS) n->keys[n->key_count++] = (FfNpcKey){word, key, {0, 0, 0, 0}};
+  if (n->key_count < FF_NPC_KEYS) n->keys[n->key_count++] = (FfNpcKey){word, key, {0, 0, 0, 0}, quest};
   n->laid_out = 0;
   for (i32 i = 0; i < n->parity_shown; ++i)
     if (ff_npc_streq(n->parity_keys[i], key)) return;
   if (n->parity_shown < FF_NPC_KEYS) n->parity_keys[n->parity_shown++] = key;
 }
 
-static void ff_npc_run(FfNpcs *n, FfApplets *a, CString key, i32 depth);
+static void ff_npc_run(FfNpcs *n, FfApplets *a, CString key, u32 quest, i32 depth);
 
-// __QuestEnd (ScriptHelper.cpp L518-662): keys from #addKey, then the quest lists, then the greeting
-static void ff_npc_quest_end(FfNpcs *n, FfApplets *a, i32 depth) {
-  const FfNpc *npc = &ff_npcs[n->dialog_npc];
+// CWndDialog::RemoveAllKeyButton (WndDialog.cpp L710-719): the keys and both quest lists
+static void ff_npc_remove_all_keys(FfNpcs *n) {
   n->key_count = 0;
-  ff_npc_run(n, a, "#addKey", depth + 1);
-  if (npc->source_quests) {
-    log_info("Flaris: npc % quest list not evaluated (% source quests); greeting not run", fmt_cstr(npc->key),
-             fmt_u32(npc->source_quests));
-    return;
-  }
-  ff_npc_run(n, a, "#noQuest", depth + 1);
+  n->row_count[0] = n->row_count[1] = 0;
+  n->list = -1;
+  n->laid_out = 0;
 }
 
-static void ff_npc_run(FfNpcs *n, FfApplets *a, CString key, i32 depth) {
+// CWndDialog::AddAnswerButton (WndDialog.cpp L742-753)
+static void ff_npc_add_answer(FfNpcs *n, CString word, CString key, u32 quest) {
+  if (n->answer_count < FF_NPC_ANSWERS) n->answers[n->answer_count++] = (FfNpcKey){word, key, {0, 0, 0, 0}, quest};
+}
+
+// AddNewQuestList / AddCurrentQuestList (WndDialog.cpp L1003-1040): one key per list, then the row
+static void ff_npc_add_quest_row(FfNpcs *n, i32 list, u16 id, b32 next_level, b32 complete) {
+  CString caption = list == FF_NPC_QLIST_NEW ? ff_quest_text.new_quest : ff_quest_text.current_quest;
+  ff_npc_add_key(n, caption, caption, 0);
+  if (n->row_count[list] < FF_QUEST_LIST_MAX) n->rows[list][n->row_count[list]++] = (FfNpcQuestRow){id, next_level, complete, {0}};
+}
+
+// __SayQuest (ScriptHelper.cpp L193-209): a quest's own dialog line, skipped when empty
+static void ff_npc_say_quest(FfNpcs *n, u32 quest, i32 index) {
+  const FfQuestProp *p = ff_quest_prop(quest);
+  if (p && p->dialog[index] && p->dialog[index][0]) ff_npc_say(n, p->dialog[index]);
+}
+
+// the list send of __QuestEnd and __QuestBeginYes (ScriptHelper.cpp L578-585, L828-836)
+static b32 ff_npc_send_quest_lists(FfNpcs *n, b32 current_needs_running, FfQuestLists *l) {
+  ff_quest_lists(n->quests, ff_npcs[n->dialog_npc].key, current_needs_running, l);
+  for (i32 i = 0; i < l->count[FF_QUEST_LIST_NEW]; ++i) ff_npc_add_quest_row(n, FF_NPC_QLIST_NEW, l->ids[FF_QUEST_LIST_NEW][i], false, false);
+  for (i32 i = 0; i < l->count[FF_QUEST_LIST_NEXT]; ++i) ff_npc_add_quest_row(n, FF_NPC_QLIST_NEW, l->ids[FF_QUEST_LIST_NEXT][i], true, false);
+  for (i32 i = 0; i < l->count[FF_QUEST_LIST_END]; ++i) ff_npc_add_quest_row(n, FF_NPC_QLIST_CURRENT, l->ids[FF_QUEST_LIST_END][i], false, true);
+  for (i32 i = 0; i < l->count[FF_QUEST_LIST_CURRENT]; ++i)
+    ff_npc_add_quest_row(n, FF_NPC_QLIST_CURRENT, l->ids[FF_QUEST_LIST_CURRENT][i], false, false);
+  return l->count[FF_QUEST_LIST_NEW] > 0;
+}
+
+// __QuestBegin (ScriptHelper.cpp L496-516, __VER 15)
+static void ff_npc_quest_begin(FfNpcs *n, FfApplets *a, u32 quest, i32 depth) {
+  for (i32 i = FF_QSAY_BEGIN1; i <= FF_QSAY_BEGIN5; ++i) ff_npc_say_quest(n, quest, i);
+  ff_npc_add_answer(n, "__YES__", "QUEST_BEGIN_YES", quest);
+  ff_npc_add_answer(n, "__NO__", "QUEST_BEGIN_NO", quest);
+  ff_npc_run(n, a, "#questBegin", quest, depth + 1);
+}
+
+// __QuestEnd (ScriptHelper.cpp L518-662, __IMPROVE_QUEST_INTERFACE)
+static void ff_npc_quest_end(FfNpcs *n, FfApplets *a, u32 quest, b32 butt_ok, i32 depth) {
+  const FfNpc *npc = &ff_npcs[n->dialog_npc];
+  FfQuests *q = n->quests;
+  ff_npc_remove_all_keys(n);
+  ff_npc_run(n, a, "#addKey", 0, depth + 1);
+  if (!q) return;
+  FfQuestLists *l = &n->lists;
+  b32 new_quest = ff_npc_send_quest_lists(n, true, l);
+  b32 dialog_text = true, complete_check = true;
+  const FfQuestProp *p = quest ? ff_quest_prop(quest) : NULL;
+  FfQuest *running = quest ? ff_quest_get(q, quest) : NULL;
+  if (running && running->state != FF_QS_END && p) {
+    complete_check = false;
+    if (!butt_ok) {
+      b32 done = ff_quest_str_ieq(p->end_character, npc->key) && ff_quest_end_condition(q, quest);
+      for (i32 i = 0; i < 3; ++i) ff_npc_say_quest(n, quest, (done ? FF_QSAY_END_COMPLETE1 : FF_QSAY_END_FAILURE1) + i);
+      ff_npc_add_answer(n, "__OK__", done ? "QUEST_END_COMPLETE" : "QUEST_END_FAIL", quest);
+      dialog_text = false;
+    }
+  }
+  for (u32 i = 0; complete_check && i < q->quest_count; ++i) {
+    FfQuest *it = &q->quests[i];
+    const FfQuestProp *ip = ff_quest_prop(it->id);
+    if (!ip || !ff_quest_str_ieq(ip->end_character, npc->key) || it->state == FF_QS_END || !ff_quest_end_condition(q, it->id)) continue;
+    for (i32 k = 0; k < 3; ++k) ff_npc_say_quest(n, it->id, FF_QSAY_END_COMPLETE1 + k);
+    ff_npc_add_answer(n, "__OK__", "QUEST_END_COMPLETE", it->id);
+    dialog_text = false;
+    break;
+  }
+  if (!dialog_text) return;
+  if (new_quest && l->count[FF_QUEST_LIST_NEW] == 1 && complete_check) ff_npc_quest_begin(n, a, l->ids[FF_QUEST_LIST_NEW][0], depth);
+  else ff_npc_run(n, a, new_quest ? "#yesQuest" : "#noQuest", 0, depth + 1);
+}
+
+// __QuestBeginYes (ScriptHelper.cpp L756-840)
+static void ff_npc_quest_begin_yes(FfNpcs *n, FfApplets *a, u32 quest, i32 depth) {
+  FfQuests *q = n->quests;
+  if (!q || !ff_quest_begin_condition(q, quest)) return;
+  ff_npc_say_quest(n, quest, FF_QSAY_BEGIN_YES);
+  ff_quest_run(q, quest);
+  ff_npc_remove_all_keys(n);
+  ff_npc_run(n, a, "#addKey", 0, depth + 1);
+  ff_npc_send_quest_lists(n, false, &n->lists);
+  ff_npc_run(n, a, "#questBeginYes", quest, depth + 1);
+}
+
+// __QuestEndComplete (ScriptHelper.cpp L848-880); pack_max comes from the item table
+static u32 ff_npc_pack_max(u32 item) {
+  const FfItemProp *p = ff_item_prop(item);
+  return p ? (u32)p->pack_max : 1;
+}
+
+static void ff_npc_quest_end_complete(FfNpcs *n, FfApplets *a, u32 quest, i32 depth) {
+  FfQuests *q = n->quests;
+  if (!q || !ff_quest_get(q, quest) || ff_quest_complete(q, quest) || !ff_quest_end_condition(q, quest)) return;
+  if (!ff_quest_end(q, quest, true, ff_npc_pack_max)) {
+    // __EndQuest (ScriptHelper.cpp L294-300): TID_QUEST_NOINVENTORYSPACE, then FUNCTYPE_EXIT destroys the dialog
+    ff_applets_line(a, ff_quest_text.no_space, 0xffffffff);
+    n->dialog_npc = -1;
+    return;
+  }
+  ff_npc_run(n, a, "#questEndComplete", quest, depth + 1);
+  ff_npc_quest_end(n, a, quest, true, depth);
+}
+
+// RunPredefineKey (ScriptHelper.cpp L56-96): true when the key was one of the quest keys
+static b32 ff_npc_predefined(FfNpcs *n, FfApplets *a, CString key, u32 quest, i32 depth) {
+  if (ff_npc_streq(key, "QUEST_END")) ff_npc_quest_end(n, a, quest, false, depth);
+  else if (ff_npc_streq(key, "QUEST_BEGIN")) ff_npc_quest_begin(n, a, quest, depth);
+  else if (ff_npc_streq(key, "QUEST_BEGIN_YES")) ff_npc_quest_begin_yes(n, a, quest, depth);
+  else if (ff_npc_streq(key, "QUEST_BEGIN_NO")) {
+    ff_npc_say_quest(n, quest, FF_QSAY_BEGIN_NO);
+    ff_npc_run(n, a, "#questBeginNo", quest, depth + 1);
+  } else if (ff_npc_streq(key, "QUEST_END_COMPLETE")) ff_npc_quest_end_complete(n, a, quest, depth);
+  else if (ff_npc_streq(key, "QUEST_END_FAIL")) ff_npc_quest_end(n, a, quest, true, depth);
+  else return false;
+  return true;
+}
+
+static void ff_npc_run(FfNpcs *n, FfApplets *a, CString key, u32 quest, i32 depth) {
   if (n->dialog_npc < 0 || depth > 4) return;
   const FfNpc *npc = &ff_npcs[n->dialog_npc];
   if (npc->script < 0) {
     log_info("Flaris: npc % has no translated dialog script; key % not run", fmt_cstr(npc->key), fmt_cstr(key));
     return;
   }
+  if (ff_npc_predefined(n, a, key, quest, depth)) return;
+  n->quest = quest;
   const FfNpcFn *fn = ff_npc_find(npc->script, key);
   CString name = ff_npc_scripts[npc->script].name;
   if (!fn) {
@@ -219,7 +346,7 @@ static void ff_npc_run(FfNpcs *n, FfApplets *a, CString key, i32 depth) {
         log_info("Flaris: npc key error % %", fmt_cstr(name), fmt_cstr(k));
         break;
       }
-      ff_npc_add_key(n, word, k);
+      ff_npc_add_key(n, word, k, 0);
       break;
     }
     case FF_NPC_SPEAK: {
@@ -236,10 +363,10 @@ static void ff_npc_run(FfNpcs *n, FfApplets *a, CString key, i32 depth) {
       n->dialog_npc = -1;
       break;
     case FF_NPC_LAUNCHQUEST:
-      ff_npc_quest_end(n, a, depth);
+      ff_npc_quest_end(n, a, 0, false, depth);
       break;
     case FF_NPC_REMOVEALLKEY:
-      n->key_count = 0;
+      ff_npc_remove_all_keys(n);
       break;
     case FF_NPC_REMOVEKEY:
       for (i32 k = 0; k < n->key_count; ++k)
@@ -254,11 +381,13 @@ static void ff_npc_run(FfNpcs *n, FfApplets *a, CString key, i32 depth) {
   n->laid_out = 0;
 }
 
-// CWndDialog::RunScript after BeginText: the page list empties and further clicks wait one second
-static void ff_npc_request(FfNpcs *n, FfApplets *a, CString key) {
+// CWndDialog::BeginText + RunScript: pages and answer buttons empty and further clicks wait one second
+static void ff_npc_request(FfNpcs *n, FfApplets *a, CString key, u32 quest) {
   n->page_count = n->page = 0;
+  n->answer_count = 0;
+  n->empty_list = -1;
   n->timer = 1.0f;
-  ff_npc_run(n, a, key && key[0] ? key : "#init", 0);
+  ff_npc_run(n, a, key && key[0] ? key : "#init", quest, 0);
 }
 
 // ---------- client half ----------
@@ -273,13 +402,14 @@ static void ff_npc_command(FfNpcs *n, FfApplets *a, i32 npc, u32 id) {
     n->dialog_npc = npc;
     n->key_count = 0;
     n->key_selected = -1;
+    n->list = n->empty_list = -1;
     n->say = false;
     n->group = ff_npc_dialog.group;
     n->placed = false;
     n->parity_npc = npc;
     n->parity_says = n->parity_speaks = n->parity_shown = 0;
     log_info("Flaris: npc dialog open % (%)", fmt_cstr(def->key), fmt_cstr(def->script >= 0 ? ff_npc_scripts[def->script].name : "no script"));
-    ff_npc_request(n, a, "");
+    ff_npc_request(n, a, "", 0);
     return;
   }
   if (id == FF_MMI_BANKING || id == FF_MMI_TRADE) {
@@ -288,6 +418,13 @@ static void ff_npc_command(FfNpcs *n, FfApplets *a, i32 npc, u32 id) {
     log_info("Flaris: npc command % on %", fmt_cstr(id == FF_MMI_TRADE ? "trade" : "banking"), fmt_cstr(def->key));
     return;
   }
+  // MMI_NPC_BUFF sends SendNPCBuff and opens nothing (WndWorld.cpp:5132); the cast is server-side (buffs.h)
+  for (u32 i = 0; i < def->menu_count; ++i)
+    if (ff_npc_menus[def->first_menu + i].id == id && ff_npc_streq(ff_npc_menus[def->first_menu + i].symbol, "MMI_NPC_BUFF")) {
+      n->buff_request = (u32)npc + 1;
+      log_info("Flaris: npc command buff on %", fmt_cstr(def->key));
+      return;
+    }
   log_info("Flaris: npc command % on % not run", fmt_u32(id), fmt_cstr(def->key));
 }
 
@@ -400,14 +537,47 @@ static b32 ff_npcs_input(FfNpcs *n, FfApplets *a, const InputSystem *in, f32 w, 
       log_info("Flaris: npc dialog page %/%", fmt_i32(n->page + 1), fmt_i32(n->page_count));
       return true;
     }
-    // CWndDialog::OnLButtonUp (WndDialog.cpp L348-399): keys wait for the one-second script timer
-    if (n->key_hover >= 0 && n->timer <= 0) {
+    if (n->timer > 0) return true;
+    // CWndDialog::OnChildNotify WIDC_OK/YES/NO (WndDialog.cpp L930-940): an answer runs its key with its quest
+    // CWndDialog::UpdateButtonEnable (WndDialog.cpp L808-819): answers show only on the last page
+    for (i32 i = 0; i < n->answer_count && n->page + 1 >= n->page_count; ++i)
+      if (ff_applet_inside(n->answers[i].rect, x, y)) {
+        FfNpcKey k = n->answers[i];
+        log_info("Flaris: npc answer % (%) quest %", fmt_cstr(k.word), fmt_cstr(k.key), fmt_u32(k.quest));
+        ff_npc_request(n, a, k.key, k.quest);
+        return true;
+      }
+    // WIDC_CUSTOM1 (WndDialog.cpp L944-985): a quest row runs QUEST_BEGIN or QUEST_END; next-level rows do nothing
+    if (n->list >= 0)
+      for (i32 i = 0; i < n->row_count[n->list]; ++i) {
+        const FfNpcQuestRow *r = &n->rows[n->list][i];
+        if (!ff_applet_inside(r->rect, x, y) || r->next_level) continue;
+        log_info("Flaris: npc quest row %", fmt_u32(r->id));
+        CString key = n->list == FF_NPC_QLIST_NEW ? "QUEST_BEGIN" : "QUEST_END";
+        n->list = -1;
+        n->say = false;
+        ff_npc_request(n, a, key, r->id);
+        return true;
+      }
+    // CWndDialog::OnLButtonUp (WndDialog.cpp L348-399): a quest key opens its list, any other key runs its script
+    if (n->key_hover >= 0) {
       FfNpcKey k = n->keys[n->key_hover];
       n->key_selected = n->key_hover;
       n->group = k.word;
       n->say = false;
       log_info("Flaris: npc key % (%)", fmt_cstr(k.word), fmt_cstr(k.key));
-      ff_npc_request(n, a, k.key);
+      i32 list = ff_npc_streq(k.word, ff_quest_text.new_quest) ? FF_NPC_QLIST_NEW
+               : ff_npc_streq(k.word, ff_quest_text.current_quest) ? FF_NPC_QLIST_CURRENT : -1;
+      if (list >= 0) {
+        n->page_count = n->page = 0;
+        n->answer_count = 0;
+        n->list = n->row_count[list] ? list : -1;
+        n->empty_list = n->row_count[list] ? -1 : list;
+        n->laid_out = 0;
+        return true;
+      }
+      n->list = n->empty_list = -1;
+      ff_npc_request(n, a, k.key, k.quest);
     }
   }
   return true;
@@ -424,6 +594,12 @@ static void ff_npc_layout_keys(FfNpcs *n, UISystem *ui) {
     n->keys[i].rect = r;
     x = r.x - area.x + cx;
   }
+  // CWndAnswer buttons sit along the bottom right of the text area; list rows fill it from the top
+  FfAppletRect t = ff_npc_at(n, ff_npc_dialog.text);
+  for (i32 i = 0; i < n->answer_count; ++i)
+    n->answers[i].rect = (FfAppletRect){t.x + t.w - 64 * (n->answer_count - i), t.y + t.h - 22, 60, 20};
+  for (i32 l = 0; l < 2; ++l)
+    for (i32 i = 0; i < n->row_count[l]; ++i) n->rows[l][i].rect = (FfAppletRect){t.x, t.y + i * 18, t.w, 16};
   if (n->laid_out) return;
   n->laid_out = 1;
   for (i32 i = 0; i < n->key_count; ++i)
@@ -477,6 +653,38 @@ static void ff_npcs_draw(FfNpcs *n, const FfMedia *m, UISystem *ui, f32 mx, f32 
                   (i16)(z + 1));
       if (i == n->key_hover)
         ff_tut_fill((f32)k->rect.x, (f32)k->rect.y + 14, (f32)k->rect.w - 16, 1, color, (i16)(z + 1));
+    }
+    for (i32 i = 0; i < n->answer_count && n->page + 1 >= n->page_count; ++i) {
+      const FfNpcKey *k = &n->answers[i];
+      CString word = ff_npc_streq(k->word, "__YES__") ? "Yes" : ff_npc_streq(k->word, "__NO__") ? "No" : "OK";
+      b32 over = ff_applet_inside(k->rect, mx, my);
+      ff_tut_fill((f32)k->rect.x, (f32)k->rect.y, (f32)k->rect.w, (f32)k->rect.h, over ? 0xffd8c8b8u : 0xffe8dccfu, (i16)(z + 2));
+      f32 ww = ff_tut_width(ui, word, ff_tut_strlen(word), 12);
+      ff_tut_text((f32)k->rect.x + ((f32)k->rect.w - ww) / 2, (f32)k->rect.y + 3, ww + 2, 16, word, ff_tut_strlen(word),
+                  0xff000000u, 700, 12, (i16)(z + 3));
+    }
+    // RenderNewQuestListIcon / RenderCurrentQuestListIcon (WndDialog.cpp L129-132): green new, red next level,
+    // yellow complete, gray running; the paper icons are drawn as their colour swatch
+    if (n->list >= 0)
+      for (i32 i = 0; i < n->row_count[n->list]; ++i) {
+        const FfNpcQuestRow *r = &n->rows[n->list][i];
+        const FfQuestProp *p = ff_quest_prop(r->id);
+        // AddQuestList (WndDialog.cpp L1053-1073): "[min~max] title"; a current row turns complete once its end conditions hold
+        Allocator ta = FF_APPLET_ALLOC();
+        String title = str_format(&ta, "[%~%] %", fmt_i32(p ? p->level_min : 0), fmt_i32(p ? p->level_max : 0),
+                                  fmt_cstr(p ? p->title : ""));
+        b32 complete = n->list == FF_NPC_QLIST_CURRENT && n->quests && ff_quest_end_condition(n->quests, r->id);
+        u32 icon = n->list == FF_NPC_QLIST_NEW ? (r->next_level ? 0xffc04040u : 0xff40a040u) : complete ? 0xffd0b020u : 0xff909090u;
+        b32 over = ff_applet_inside(r->rect, mx, my);
+        ff_tut_fill((f32)r->rect.x + 2, (f32)r->rect.y + 3, 10, 10, icon, (i16)(z + 2));
+        ff_tut_text((f32)r->rect.x + 16, (f32)r->rect.y, (f32)r->rect.w - 16, 16, title.value, (u32)title.len,
+                    over && !r->next_level ? 0xff1010ffu : 0xff000000u, 0, 12, (i16)(z + 2));
+      }
+    else if (n->empty_list >= 0) {
+      // WndDialog.cpp L76-79: the empty list says so in the text area
+      FfAppletRect t = ff_npc_at(n, ff_npc_dialog.text);
+      CString s = n->empty_list == FF_NPC_QLIST_NEW ? ff_quest_text.empty_new : ff_quest_text.empty_current;
+      ff_tut_text((f32)t.x + 10, (f32)t.y + 10, (f32)t.w - 10, 16, s, ff_tut_strlen(s), 0xff000000u, 0, 12, (i16)(z + 1));
     }
   }
   if (n->menu_npc >= 0) {

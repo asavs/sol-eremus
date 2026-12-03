@@ -1,8 +1,52 @@
 #ifndef FLYFF_PLAY_CONTROLS_H
 #define FLYFF_PLAY_CONTROLS_H
 
+// the character the quest rules read and change (CUser on the world server)
+static i32 ff_qh_level(void *c) { return ((FlyffRuntime *)c)->play.level; }
+static i32 ff_qh_job(void *c) { return ((FlyffRuntime *)c)->play.assist ? 3 : 0; }
+static i32 ff_qh_sex(void *c) { (void)c; return 0; }
+static i64 ff_qh_gold(void *c) { return ff_items_penya(&((FlyffRuntime *)c)->items.items); }
+static i32 ff_qh_exp_percent(void *c) {
+  FfPlay *p = &((FlyffRuntime *)c)->play;
+  // GetExpPercent (MoverParam.cpp L484-490): hundredths of a percent
+  return p->next_xp ? (i32)(p->xp * 10000 / p->next_xp) : 0;
+}
+static i32 ff_qh_item_count(void *c, u32 item) { return ff_items_quest_count(&((FlyffRuntime *)c)->items.items, item); }
+static i32 ff_qh_skill_level(void *c, u32 skill) {
+  const FfSkills *sk = &((FlyffRuntime *)c)->build.skills;
+  for (i32 i = 0; i < FF_JOB_SKILL_COUNT; ++i)
+    if (ff_job_skills[i].id == skill) return sk->level[i];
+  return 0;
+}
+static i32 ff_qh_empty_slots(void *c) {
+  const FfItemContainer *bag = &((FlyffRuntime *)c)->items.items.bag;
+  i32 n = 0;
+  for (u32 i = 0; i < bag->size; ++i) n += !bag->slots[i].item;
+  return n;
+}
+static b32 ff_qh_create_item(void *c, u32 item, i32 count) { return ff_items_create(&((FlyffRuntime *)c)->items.items, item, count); }
+static void ff_qh_remove_item(void *c, u32 item, i32 count) { ff_items_quest_remove(&((FlyffRuntime *)c)->items.items, item, count); }
+static void ff_qh_add_gold(void *c, i32 amount) { ff_items_add_penya(&((FlyffRuntime *)c)->items.items, amount); }
+static void ff_qh_add_exp(void *c, i64 amount) {
+  FlyffRuntime *s = c;
+  s->quest_exp += amount;
+  ff_play_gain(&s->play, amount);
+}
+static void ff_qh_add_skill_points(void *c, i32 amount) { ((FlyffRuntime *)c)->play.skill_points += amount; }
+static u32 ff_qh_random(void *c, u32 bound) {
+  FlyffRuntime *s = c;
+  s->quest_rng = s->quest_rng * 1664525u + 1013904223u;
+  return bound ? (s->quest_rng >> 8) % bound : 0;
+}
+static void ff_qh_event(void *c, CString kind, u32 quest, i32 a, i32 b) {
+  (void)c;
+  const FfQuestProp *p = ff_quest_prop(quest);
+  log_info("Flaris: quest % % (%) % %", fmt_cstr(kind), fmt_u32(quest), fmt_cstr(p ? p->symbol : ""), fmt_i32(a), fmt_i32(b));
+}
+
 static void ff_game_cue(void *context, u32 actor, i32 cue, CString motion, u32 attacker) {
   FlyffRuntime *s = context;
+  if (cue == FF_CUE_DIE && actor != ff_player_spec.id) ff_quests_on_kill(&s->quests, actor);
   if (cue == FF_CUE_LEVEL) {
     ff_media_level(&s->media);
     log_info("Flaris: level %; % stat points", fmt_i32(s->play.level), fmt_i32(s->play.stat_points));
@@ -34,6 +78,12 @@ static void ff_play_start_session(FlyffRuntime *s, b32 assist) {
   ff_applets_start(&s->applets);
   ff_npcs_init(&s->town);
   ff_item_ui_start(&s->items, &s->play);
+  s->build = (FfBuild){0};
+  ff_quests_init(&s->quests, (FfQuestHost){s, ff_qh_level, ff_qh_job, ff_qh_sex, ff_qh_gold, ff_qh_exp_percent, ff_qh_item_count,
+                                           ff_qh_skill_level, ff_qh_empty_slots, ff_qh_create_item, ff_qh_remove_item,
+                                           ff_qh_add_gold, ff_qh_add_exp, ff_qh_add_skill_points, ff_qh_random, ff_qh_event});
+  s->town.quests = &s->quests;
+  s->quest_exp = 0;
   if (!ff_coll_ready) ff_collision_init();
   ff_tutorial_start(&s->tutorial, 1, 0, assist ? 2 : 0, 0);
   log_info("Flaris: % session; % native respawn groups", fmt_cstr(assist ? "Assist training" : "Vagrant"),

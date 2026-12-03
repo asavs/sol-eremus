@@ -13,10 +13,12 @@ ROOT = Path(__file__).resolve().parents[3]
 ID_OF = {"APP_STATUS1":577,"APP_NAVIGATOR":1000,"APP_CHARACTER3":764,"APP_INVENTORY":1003,
          "APP_VENDOR_REVISION":591,"APP_QUEST_EX_LIST":859,"APP_MOTION":172,"APP_PARTY":195,
          "APP_MESSENGER_EX":302,"APP_MAP":228,"APP_COMMON_BANK":396,"APP_COMMUNICATION_CHAT":1014,
-         "APP_SHOPEX":280,"APP_CONFIRM_BUYEX":306,"APP_CONFIRM_SELL":114,"APP_CONFIRM_BANK":256}
+         "APP_SHOPEX":280,"APP_CONFIRM_BUYEX":306,"APP_CONFIRM_SELL":114,"APP_CONFIRM_BANK":256,
+         "APP_SKILL3":622,"APP_STATE_CONFIRM":287,"APP_QUEITMWARNING":482}
 SIZES = {577:(220,112), 1000:(144,160), 764:(208,512), 1003:(240,464), 591:(448,464),
          859:(336,416), 172:(304,320), 195:(448,336), 302:(352,368), 228:(300,300),
-         396:(528,256), 1014:(528,128), 280:(272,416), 306:(272,208), 114:(272,176), 256:(272,176)}
+         396:(528,256), 1014:(528,128), 280:(272,416), 306:(272,208), 114:(272,176), 256:(272,176),
+         622:(256,624), 287:(304,128), 482:(320,160)}
 CONTROLS = {1003:[("WIDC_INVENTORY","WTYPE_TABCTRL",(8,250,226,400)),
                  ("WIDC_GOLD_NUM","WTYPE_STATIC",(102,404,206,424)),
                  ("WIDC_GOLD","WTYPE_CUSTOM",(72,403,93,424))],
@@ -99,7 +101,7 @@ class GuideAppletTests(unittest.TestCase):
 
     def test_windows_controls_menu_and_close_come_from_the_catalog(self):
         text, refs, textures = self.prepare()
-        self.assertIn("FF_APPLET_WINDOW_COUNT = 16", text)
+        self.assertIn("FF_APPLET_WINDOW_COUNT = 19", text)
         for symbol, _ in APPLETS:
             self.assertIn(f'"{symbol}"', text)
         self.assertIn('{1003,5,{12,272,218,150},"WIDC_INVENTORY",', text)         # grid area, inset applied

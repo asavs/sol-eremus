@@ -30,6 +30,9 @@ APPLETS = [
     ("APP_CONFIRM_SELL", None),
     ("APP_CONFIRM_BANK", None),
     ("APP_COMMUNICATION_CHAT", None),
+    ("APP_SKILL3", "K"),
+    ("APP_STATE_CONFIRM", None),
+    ("APP_QUEITMWARNING", None),
 ]
 
 VALUES = {"WIDC_GOLD_NUM", "WIDC_LEVEL", "WIDC_EXP", "WIDC_POINT", "WIDC_NAME",
