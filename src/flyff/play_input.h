@@ -24,11 +24,13 @@ static void ff_keys_update(FfKeys *k, const AppInputEvents *events) {
 }
 
 // the camera's mouse messages: a right drag the frame held the button for is credited even when the button was let
-// go in it, and each wheel message is one notch by its sign, clamped on its own (WndWorld.cpp:7346-7387, 7549-7584);
-// returns the right button's level after them, which the recentre before each world update reads
+// go in it, but only a draw with mouse motion is a drag, since its pitch clamp runs on the motion message alone
+// (WndWorld.cpp:7515-7519, 7539, 7580-7584); each wheel message is one notch by its sign, clamped on its own
+// (WndWorld.cpp:7346-7387, 7549-7584); returns the right button's level after them, which the recentre before each world update reads
 // (WndWorld.cpp:8003-8009)
 static b32 ff_camera_messages(FfCamera *cam, const InputSystem *in, const AppInputEvents *events, const FfKeys *keys) {
-  if (in->buttons[MOUSE_RIGHT].is_pressed) ff_camera_drag(cam, in->mouse_delta.x, in->mouse_delta.y);
+  if (in->buttons[MOUSE_RIGHT].is_pressed && (in->mouse_delta.x || in->mouse_delta.y))
+    ff_camera_drag(cam, in->mouse_delta.x, in->mouse_delta.y);
   for (u32 i = 0; i < events->len; ++i) {
     const AppInputEvent *e = &events->events[i];
     if (e->type == INPUT_EVENT_SCROLL && e->scroll.delta_y != 0) ff_camera_wheel(cam, e->scroll.delta_y > 0 ? 1 : -1);

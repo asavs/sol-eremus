@@ -489,7 +489,7 @@ static b32 ff_camera_bound(const FfMotionWorld *w, v3 eye, v3 look, v3 *out, f32
       break;
     }
   }
-  f32 t;
+  f32 t = 1;
   b32 object = w->line && w->line(w->context, look, eye, &t);
   if (!land && !object) return false;
   v3 hit = p;

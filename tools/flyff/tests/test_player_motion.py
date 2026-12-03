@@ -271,6 +271,12 @@ class PlayerMotionTests(unittest.TestCase):
         self.assertAlmostEqual(v["drag_release"][0][0], 2, places=5)
         self.assertAlmostEqual(v["drag_release_w"][0][1], -30, places=5)
 
+    def test_a_held_right_button_without_motion_is_not_a_drag(self):
+        # the wheel only changes zoom and the drag's pitch clamp needs a motion message (WndWorld.cpp:7346-7387, 7515-7519,
+        # 7539, 7580-7584): at zoom 6 and stored pitch 56 with the right button held still, + then - leaves pitch 80
+        v = run_probe("play_input_probe.c", "player_motion.h", "play_input.h")
+        self.assertEqual(v["still_wheel_pitch"][0], [80, 6])
+
     def test_a_release_and_repress_in_one_draw_stays_down_on_the_next_draws(self):
         # each key message writes the level that holds until the next one (Neuz.cpp:1444, 1500): W down, then up and down
         # again in one draw, then a draw with no messages leaves W down throughout; a focus loss drops it

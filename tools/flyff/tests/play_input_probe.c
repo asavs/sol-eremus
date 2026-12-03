@@ -75,7 +75,24 @@ static void levels(CString name, b32 lose_focus) {
   printf("\n");
 }
 
+// the right button held with no motion while the wheel goes + then - over two draws at zoom 6 and stored pitch 56:
+// prints the effective pitch after them
+static void still_wheel(void) {
+  FfCamera cam = ff_camera_start();
+  cam.zoom = 6;
+  cam.roty = 56;
+  FfKeys keys = {.down = {[MOUSE_RIGHT] = true}};
+  InputSystem in = {0};
+  in.buttons[MOUSE_RIGHT].is_pressed = true;
+  for (i32 notch = 1; notch >= -1; notch -= 2) {
+    AppInputEvents batch = {.len = 1, .events = {{.type = INPUT_EVENT_SCROLL, .scroll = {0, (f32)notch}}}};
+    ff_camera_messages(&cam, &in, &batch, &keys);
+  }
+  printf("still_wheel_pitch %.6f %.6f\n", ff_camera_pitch(&cam), cam.zoom);
+}
+
 int main(void) {
+  still_wheel();
   levels("repress", false);
   levels("repress_focus_lost", true);
   const AppInputEvent wheel[] = {{.type = INPUT_EVENT_SCROLL, .scroll = {0, 1}},
