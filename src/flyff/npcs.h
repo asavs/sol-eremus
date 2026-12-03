@@ -252,7 +252,7 @@ static void ff_npc_quest_begin_yes(FfNpcs *n, FfApplets *a, u32 quest, i32 depth
   FfQuests *q = n->quests;
   UNUSED(a);
   if (!q || n->waiting_op || !ff_quest_begin_condition(q, quest)) return;
-  ff_town_ask(n->asks, FF_REQ_QUEST_BEGIN, (u32)n->dialog_npc, quest, 0, 0);
+  if (!ff_town_ask(n->asks, FF_REQ_QUEST_BEGIN, (u32)n->dialog_npc, quest, 0, 0)) return;
   n->waiting_op = FF_REQ_QUEST_BEGIN, n->waiting_quest = quest, n->waiting_depth = depth;
 }
 
@@ -262,7 +262,7 @@ static void ff_npc_quest_end_complete(FfNpcs *n, FfApplets *a, u32 quest, i32 de
   FfQuests *q = n->quests;
   UNUSED(a);
   if (!q || n->waiting_op || !ff_quest_get(q, quest) || ff_quest_complete(q, quest) || !ff_quest_end_condition(q, quest)) return;
-  ff_town_ask(n->asks, FF_REQ_QUEST_END, (u32)n->dialog_npc, quest, 0, 0);
+  if (!ff_town_ask(n->asks, FF_REQ_QUEST_END, (u32)n->dialog_npc, quest, 0, 0)) return;
   n->waiting_op = FF_REQ_QUEST_END, n->waiting_quest = quest, n->waiting_depth = depth;
 }
 

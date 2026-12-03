@@ -13,6 +13,7 @@
 #include "npc_data.h"
 #include "build_rules.h"
 #include "combat.h"
+#include "play_equipment.h"
 #include "models.h"
 #include "world.h"
 #include "collision.h"
@@ -27,7 +28,6 @@ _Static_assert(FF_JOB_SKILL_COUNT <= FF_TOWN_SKILLS, "town skills");
 #define FF_TOWN_ROSTER 1024 // characters a server keeps; a new player past it is refused with FF_TID_FULL
 #define FF_TOWN_SPACE ((aabb){{0.0f, -1000.0f, -16384.0f}, {16384.0f, 4000.0f, 0.0f}}) // Madrigal: x east, z south of 0
 #define FF_TOWN_MENU_RANGE_SQ 1024.0f // MAX_LEN_MOVER_MENU (npchecker.h:4), squared metres
-#define FF_TOWN_PICKUP_RANGE 4.0f
 #define FF_TOWN_DROP_SECONDS 180.0f
 #define FF_TOWN_TUTORIAL_MAX 16 // the last chapter (nLevel) of the client's Guide.inc; S300 needs 16 (quests.h)
 #define FF_TOWN_ATTACK_MODE 10.0 // IsAttackMode: m_nAtkCnt under SEC1 * 10 (__RECOVERY10, Mover.cpp:9227-9233)
@@ -219,18 +219,25 @@ typedef struct FfTownSide {
 typedef struct FfTownAsks {
   u32 op[16], a[16], b[16], c[16], d[16];
   u32 first, count;
-  u32 seq;  // the sequence number of the last request sent
-  b32 sent; // the first is out under seq
+  u32 seq;       // the sequence number of the last request sent
+  b32 sent;      // the first is out under seq
+  b32 declined;  // a request found the queue full: the HUD says so once
 } FfTownAsks;
 
-static void ff_town_ask(FfTownAsks *q, u32 op, u32 a, u32 b, u32 c, u32 d) {
-  if (!q) return;
+// the next request sequence: one past the last, never 0, which means no request
+static u32 ff_town_next_seq(u32 seq) { return seq + 1 ? seq + 1 : 1; }
+
+// false when the queue is full: nothing is queued, so the caller keeps its control live instead of waiting
+static b32 ff_town_ask(FfTownAsks *q, u32 op, u32 a, u32 b, u32 c, u32 d) {
+  if (!q) return false;
   if (q->count == ARRAY_SIZE(q->op)) {
-    log_warn("Flaris: request % dropped: % already waiting", fmt_u32(op), fmt_u32(q->count));
-    return;
+    log_warn("Flaris: request % declined: % already waiting", fmt_u32(op), fmt_u32(q->count));
+    q->declined = true;
+    return false;
   }
   u32 at = (q->first + q->count++) % ARRAY_SIZE(q->op);
   q->op[at] = op, q->a[at] = a, q->b[at] = b, q->c[at] = c, q->d[at] = d;
+  return true;
 }
 
 // every input tick: the request the server has not answered yet, or the next one once ack reached the last
@@ -240,7 +247,7 @@ static void ff_town_ask_send(FfTownAsks *q, FfInput *in, u32 ack) {
     --q->count;
     q->sent = false;
   }
-  if (q->count && !q->sent) q->seq = q->seq + 1 ? q->seq + 1 : 1, q->sent = true;
+  if (q->count && !q->sent) q->seq = ff_town_next_seq(q->seq), q->sent = true;
   in->seq = q->seq;
   if (!q->sent) return;
   u32 at = q->first;
@@ -258,7 +265,6 @@ typedef struct FfTownSeen {
   FfQuestLog quests;
   FfCharacter character;
   FfProgress progress;
-  u32 drops[FF_TOWN_GROUND]; // serials of the ground things the client has placed
   i32 tutorial; // the guide chapter last sent
   b32 guest_sent;   // the waiting session has named the guest key
   b32 session_shown; // why the server refused the session is on the HUD
@@ -457,10 +463,10 @@ typedef struct FfMobEnemies {
   i32 total;
 } FfMobEnemies;
 
-// server: the entity of each thing on the ground, 0 where a slot is free
+// server: the entity of each thing on the ground, 0 where a slot is free; it grows as the ground fills
 ECS_COMPONENT_TYPEDEF(FfTownGround);
 typedef struct FfTownGround {
-  EcsEntity *entity;
+  DynArray(EcsEntity) entity;
   u32 next_serial;
 } FfTownGround;
 
@@ -514,8 +520,7 @@ typedef struct {
   FfCharacter character_before;
   FfProgress progress_before;
   FfTownGround *ground;
-  u32 placed_count; // ground slots this request filled, emptied again if it is refused
-  u32 placed[8];
+  DynArray(u32) placed; // ground slots this request filled, emptied again if it is refused
   u32 taken; // the ground slot + 1 a pickup emptied, restored if it is refused
   FfGround taken_before;
   FfFeed feed_before;
@@ -530,22 +535,18 @@ typedef struct {
 
 // a ground slot's thing as its own ghost: it appears to every viewer near it and goes when its entity does
 static void ff_town_ground_add(EcsWorld *w, FfTownGround *ground, u32 slot, FfGround g) {
-  ground->entity[slot] = ecs_entity_create(w);
-  ecs_component_set(w, ground->entity[slot], FfGround, g);
-  ecs_component_set(w, ground->entity[slot], NetGhost, {.type = NET_GHOST_ID(FfGroundGhost)});
+  if (slot == ground->entity.len) dyn_arr_append(ground->entity, 0);
+  EcsEntity e = ground->entity.items[slot] = ecs_entity_create(w);
+  ecs_component_set(w, e, FfGround, g);
+  ecs_component_set(w, e, NetGhost, {.type = NET_GHOST_ID(FfGroundGhost)});
 }
 
 // a CItem added to the world (ADDOBJ) for every viewer: Penya scattered up to a metre on x and z as DropItem places it
 // (xRandomF(2.0f) - 1.0f, Mover.cpp:7912-7914), a quest item at its holder's feet (:7505); gone after MIN(3)
-// (CItem::Process, Item.cpp:553). v15 keeps any number on the ground; with every slot here taken the new one is not
-// made rather than replacing one
+// (CItem::Process, Item.cpp:553). v15 keeps any number on the ground, and so does this: a free slot or a new one
 static u32 ff_town_drop(FfTownCtx *x, FfGround g, b32 scatter) {
-  u32 slot = FF_TOWN_GROUND;
-  for (u32 i = 0; i < FF_TOWN_GROUND && slot == FF_TOWN_GROUND; ++i) slot = x->ground->entity[i] ? slot : i;
-  if (slot == FF_TOWN_GROUND || x->placed_count == ARRAY_SIZE(x->placed)) {
-    log_warn("Flaris: % of item % not dropped: the ground is full", fmt_i32(g.amount), fmt_u32(g.item));
-    return 0;
-  }
+  u32 slot = x->ground->entity.len;
+  for (u32 i = 0; i < x->ground->entity.len && slot == x->ground->entity.len; ++i) slot = x->ground->entity.items[i] ? slot : i;
   g.serial = ++x->ground->next_serial ? x->ground->next_serial : ++x->ground->next_serial;
   // xRandomF is the C library's rand() (xUtil.cpp:54), not xRandom's generator, so the scatter leaves the drop dice alone
   if (scatter) {
@@ -556,7 +557,7 @@ static u32 ff_town_drop(FfTownCtx *x, FfGround g, b32 scatter) {
   }
   g.dropped = x->now, g.expires = x->now + FF_TOWN_DROP_SECONDS;
   ff_town_ground_add(x->world, x->ground, slot, g);
-  x->placed[x->placed_count++] = slot;
+  dyn_arr_append(x->placed, slot);
   return g.serial;
 }
 
@@ -654,9 +655,9 @@ static void ff_town_commit(FfTownCtx *x, u32 refused, u32 op) {
   *x->p.character = x->character_before, *x->p.progress = x->progress_before;
   *x->p.feed = x->feed_before;
   *x->p.avatar = x->avatar_before;
-  for (u32 i = 0; i < x->placed_count; ++i) {
-    ecs_entity_destroy(x->world, x->ground->entity[x->placed[i]]);
-    x->ground->entity[x->placed[i]] = 0;
+  for (u32 i = 0; i < x->placed.len; ++i) {
+    ecs_entity_destroy(x->world, x->ground->entity.items[x->placed.items[i]]);
+    x->ground->entity.items[x->placed.items[i]] = 0;
   }
   if (x->taken) ff_town_ground_add(x->world, x->ground, x->taken - 1, x->taken_before);
   ff_town_items_load(&x->items, x->p.purse, x->p.bank, x->p.gear);
@@ -977,11 +978,15 @@ static void ff_town_die(FfTownCtx *x, const FfTownKill *k, i32 hit, b32 loot, b3
 // CUser::DoPickItem (User.cpp:7055) after CMover::IsLoot (MoverActEvent.cpp:2193-2236): a held item is only ever its
 // holder's; another's drop is refused for SEC(7) unless its owner has left the world. Party members are not ported
 static u32 ff_town_pickup(FfTownCtx *x, u32 serial) {
-  for (u32 i = 0; serial && i < FF_TOWN_GROUND; ++i) {
-    FfGround *g = x->ground->entity[i] ? ecs_component_get_mut(x->world, x->ground->entity[i], FfGround) : NULL;
+  for (u32 i = 0; serial && i < x->ground->entity.len; ++i) {
+    EcsEntity e = x->ground->entity.items[i];
+    FfGround *g = e ? ecs_component_get_mut(x->world, e, FfGround) : NULL;
     if (!g || g->serial != serial) continue;
     if (g->expires < x->now) return FF_TID_INVALID;
-    if (v3_distancesq(g->pos, x->p.body->pos) > FF_TOWN_PICKUP_RANGE * FF_TOWN_PICKUP_RANGE) return FF_TID_RANGE;
+    // the mover reaches the CItem as it reaches any object (IsRangeObj, Obj.cpp:794-815) at the item's mesh radius, from
+    // where the server put it: the client draws it there and asks from the same reach (ff_play_coin_in_range)
+    f32 radius = g->item ? ff_equipment_ground_radius(g->item) : ff_equipment_gold_radius(g->amount);
+    if (!ff_combat_reach(x->p.body->pos, g->pos, 0, ff_player_spec.radius, radius)) return FF_TID_RANGE;
     if (g->holder && g->holder != x->p.avatar->slot + 1) return FF_TID_PRIORITY;
     b32 owned = g->owner && g->owner != x->self && ecs_component_get(x->world, g->owner, FfAvatar);
     if (owned && x->now - g->dropped < FF_TOWN_LOOT_SECONDS) return FF_TID_PRIORITY;
@@ -989,8 +994,8 @@ static u32 ff_town_pickup(FfTownCtx *x, u32 serial) {
     if (!g->item && !ff_items_add_penya(&x->items, g->amount)) return FF_TID_INVALID;
     ff_town_feed(x->p.feed, g->item ? FF_FEED_ITEM : FF_FEED_PENYA, g->item, g->amount);
     x->taken = i + 1, x->taken_before = *g;
-    ecs_entity_destroy(x->world, x->ground->entity[i]);
-    x->ground->entity[i] = 0;
+    ecs_entity_destroy(x->world, e);
+    x->ground->entity.items[i] = 0;
     return 0;
   }
   return FF_TID_INVALID;
@@ -1159,11 +1164,11 @@ ecs_system(ff_town_mobs, EcsInOut(FfMob), EcsResInOut(FfTownMobs), EcsResInOut(F
 ecs_system(ff_town_ground, EcsResInOut(FfTownGround), EcsResIn(NetSimTime), ecs_deps(EcsExternIn(FfGround))) {
   FfTownGround *ground = ecs_sys_get_resource_mut(FfTownGround);
   f32 now = (f32)net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step) / 60.0f;
-  for (u32 i = 0; i < FF_TOWN_GROUND; ++i) {
-    const FfGround *g = ground->entity[i] ? ecs_component_get(it->world, ground->entity[i], FfGround) : NULL;
+  for (u32 i = 0; i < ground->entity.len; ++i) {
+    const FfGround *g = ground->entity.items[i] ? ecs_component_get(it->world, ground->entity.items[i], FfGround) : NULL;
     if (!g || g->expires >= now) continue;
-    ecs_entity_destroy(it->world, ground->entity[i]);
-    ground->entity[i] = 0;
+    ecs_entity_destroy(it->world, ground->entity.items[i]);
+    ground->entity.items[i] = 0;
   }
 }
 
@@ -1182,12 +1187,14 @@ ecs_system(ff_town_tick, EcsIn(FfInput), EcsInOut(FfAvatar), EcsInOut(FfBody), E
     FfTownCtx *x = ALLOC(&ta.allocator, FfTownCtx);
     *x = (FfTownCtx){.p = FF_TOWN_PARTS_OF(i), .world = it->world, .self = it->entities[i],
                      .mobs = ecs_sys_get_resource(FfTownMobs), .fight = ecs_sys_get_resource_mut(FfTownFight), .now = (f32)now,
-                     .ground = ecs_sys_get_resource_mut(FfTownGround), .stride = ecs_component_get_mut(it->world, it->entities[i], FfStride)};
+                     .ground = ecs_sys_get_resource_mut(FfTownGround), .stride = ecs_component_get_mut(it->world, it->entities[i], FfStride),
+                     .placed = dyn_arr_new_alloc(&ta.allocator, u32, 8)};
     FfTownParts p = x->p;
     // a bank session ends out of its banker's reach: v15 checks IsCloseNpc on every bank packet (DPSrvr.cpp:3442)
     if (p.avatar->bank_npc && !ff_town_npc_close(p.avatar->bank_npc - 1, FF_MMI_BANKING, p.body->pos))
       p.avatar->bank_npc = p.bank->open = 0;
-    b32 asked = in->seq && in->seq != p.avatar->applied;
+    // requests are taken in sequence: only the one after the last taken, so a repeat or a stale one is never run twice
+    b32 asked = in->seq && in->seq == ff_town_next_seq(p.avatar->applied);
     b32 fought = x->stride->contacts != p.avatar->contacts || x->stride->releases != p.avatar->releases;
     if (now < p.avatar->attack_mode) p.avatar->recovery_at = now + 3;
     // the bag, bank, gear and quest book are opened only for a request, a recovery due or a patrol area entered; an
@@ -1205,7 +1212,7 @@ ecs_system(ff_town_tick, EcsIn(FfInput), EcsInOut(FfAvatar), EcsInOut(FfBody), E
     ff_town_commit(x, 0, 0);
     if (asked) {
       // the request is its own transaction: a refusal takes back only what it changed, and the hits it queued
-      x->placed_count = x->taken = 0;
+      x->placed.len = x->taken = 0;
       ff_town_open(x);
       u32 hits = x->fight->count;
       u32 refused = ff_town_request(x, in, now);
@@ -1311,7 +1318,7 @@ ecs_system(ff_town_credit, EcsInOut(FfAvatar), EcsInOut(FfBody), EcsInOut(FfGear
       TempAllocator ta = tctx_temp_allocator_begin(NULL);
       FfTownCtx *x = ALLOC(&ta.allocator, FfTownCtx);
       *x = (FfTownCtx){.p = FF_TOWN_PARTS_OF(i), .world = it->world, .self = self, .now = now,
-                       .ground = ecs_sys_get_resource_mut(FfTownGround)};
+                       .ground = ecs_sys_get_resource_mut(FfTownGround), .placed = dyn_arr_new_alloc(&ta.allocator, u32, 8)};
       ff_town_open(x);
       ff_town_die(x, kill, hit, loot, killer);
       ff_town_commit(x, 0, FF_REQ_ATTACK);
@@ -1510,7 +1517,7 @@ static b32 ff_town_server_init(EcsWorld *w, Allocator *al, CString roster_path) 
     }
   }
   ecs_resource_set(w, FfTownMobs, {.entity = entity, .rng = 0x6d6f6273ull});
-  ecs_resource_set(w, FfTownGround, {.entity = ALLOC_ARRAY(al, EcsEntity, FF_TOWN_GROUND)});
+  ecs_resource_set(w, FfTownGround, {.entity = dyn_arr_new_alloc(al, EcsEntity, 64)});
   return true;
 }
 

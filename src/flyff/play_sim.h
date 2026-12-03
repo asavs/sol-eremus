@@ -29,6 +29,7 @@ typedef struct FfPlayCoin {
   i32 amount;
   f32 expires;
   b32 asked; // remote: a pickup request is out for it
+  b32 seen;  // remote: the server still has it this frame
 } FfPlayCoin;
 
 typedef struct {
@@ -382,18 +383,17 @@ static void ff_play_player_reaction(FfPlay *s, CString token) {
 // the clock a coin's expiry counts in: the server's in network play, the sim's otherwise
 static f32 ff_play_coin_clock(const FfPlay *s) { return s->remote ? s->server_time : s->time; }
 
-// a Penya pile or item where the server put it and until when it keeps it; it stands on the ground the client draws (the
-// server has no terrain), so it waits until that terrain is loaded: false until then
-static b32 ff_play_place_coin(FfPlay *s, u64 serial, u32 item, i32 amount, v3 pos, f32 expires) {
-  if (!flyff_world_height(pos.x,pos.z,&pos.y)) return false;
+// a Penya pile or item exactly where the server put it and until when it keeps it: its mesh may appear later, its place
+// and reach do not change
+static FfPlayCoin *ff_play_place_coin(FfPlay *s, u64 serial, u32 item, i32 amount, v3 pos, f32 expires) {
   FfPlayCoin *coin=ALLOC_ARRAY(s->allocator,FfPlayCoin,1);
   *coin=(FfPlayCoin){.next=s->coins,.serial=serial,.item=item,.amount=amount,.expires=expires,.pos=pos};
   s->coins=coin;
-  return true;
+  return coin;
 }
 
 static b32 ff_play_coin_live(const FfPlay *s, const FfPlayCoin *c) {
-  return c->model.count && c->amount > 0 && ff_play_coin_clock(s) <= c->expires;
+  return c->amount > 0 && ff_play_coin_clock(s) <= c->expires;
 }
 
 static b32 ff_play_coin_in_range(const FfPlay *s, const FfPlayCoin *c) {

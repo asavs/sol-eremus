@@ -210,8 +210,13 @@ static b32 ff_town_predicted(FlyffRuntime *s, FfMotion *m) {
 // main lane, before the netcode samples input: the owned avatar's input, then what the server says it holds
 static void ff_town_client(FlyffRuntime *s) {
   if (!s->net) return;
-  for (u32 i = 0; i < s->play.picked_count; ++i) ff_town_ask(&s->asks, FF_REQ_PICKUP, s->play.picked[i], 0, 0, 0);
+  for (u32 i = 0; i < s->play.picked_count; ++i) {
+    if (ff_town_ask(&s->asks, FF_REQ_PICKUP, s->play.picked[i], 0, 0, 0)) continue;
+    for (FfPlayCoin *c = s->play.coins; c; c = c->next) c->asked = c->asked && c->serial != s->play.picked[i];
+  }
   s->play.picked_count = 0;
+  // a request the full queue declined is not waiting for any answer: the player is told and may ask again
+  if (s->asks.declined) ff_hud_message(&s->hud, &s->play, "Too many requests are waiting. Try again."), s->asks.declined = false;
   EcsEntity own = 0, waiting = 0;
   ecs_query_foreach(ecs_query(s->ecs, EcsIn(NetGhost), EcsWith(FfInput)), it) {
     const NetGhost *g = ecs_iter_get_component(&it, NetGhost, 0);
@@ -265,8 +270,8 @@ static void ff_town_client(FlyffRuntime *s) {
   // it does (DPClient.cpp:3843-3888); a refusal drops it (ff_town_refused)
   FfPlay *p = &s->play;
   if (p->request_slot >= 0 && !s->seen.skill_asked) {
-    ff_town_ask(&s->asks, FF_REQ_ATTACK, (u32)p->request_target, p->request_serial, (u32)p->request_slot, 0);
-    s->seen.skill_asked = true;
+    s->seen.skill_asked = ff_town_ask(&s->asks, FF_REQ_ATTACK, (u32)p->request_target, p->request_serial, (u32)p->request_slot, 0);
+    if (!s->seen.skill_asked) p->request_slot = -1;
     s->seen.skill_swings = stride->swings;
   }
   if (s->seen.skill_asked && stride->swings != s->seen.skill_swings && (stride->flags & FF_STRIDE_SWING_SKILL)) {
@@ -286,32 +291,25 @@ static void ff_town_client(FlyffRuntime *s) {
   // the ground under them is loaded, taken or expired ones go
   f32 fraction = 0;
   s->play.server_time = (f32)netcode_client_server_tick(netcode_client(s->net), &fraction) / 60.0f;
-  TempAllocator ta = tctx_temp_allocator_begin(NULL);
-  u32 *placed = ALLOC_ARRAY(&ta.allocator, u32, FF_TOWN_GROUND), placed_count = 0;
+  for (FfPlayCoin *c = s->play.coins; c; c = c->next) c->seen = false;
   ecs_query_foreach(ecs_query(s->ecs, EcsIn(FfGround)), it) {
     const FfGround *g = ecs_iter_get_component(&it, FfGround, 0);
-    for (i32 i = 0; i < it.count && placed_count < FF_TOWN_GROUND; i++) {
+    for (i32 i = 0; i < it.count; i++) {
       if (!g[i].serial) continue;
-      b32 known = false;
-      for (u32 k = 0; k < FF_TOWN_GROUND && !known; ++k) known = s->seen.drops[k] == g[i].serial;
-      if (known || ff_play_place_coin(&s->play, g[i].serial, g[i].item, g[i].amount, g[i].pos, g[i].expires))
-        placed[placed_count++] = g[i].serial;
+      FfPlayCoin *c = s->play.coins;
+      while (c && c->serial != g[i].serial) c = c->next;
+      if (!c) c = ff_play_place_coin(&s->play, g[i].serial, g[i].item, g[i].amount, g[i].pos, g[i].expires);
+      c->seen = true;
     }
   }
-  for (FfPlayCoin *c = s->play.coins; c; c = c->next) {
-    b32 live = false;
-    for (u32 k = 0; k < placed_count && !live; ++k) live = placed[k] == c->serial;
-    if (!live) c->amount = 0;
-  }
-  for (u32 i = 0; i < FF_TOWN_GROUND; ++i) s->seen.drops[i] = i < placed_count ? placed[i] : 0;
-  tctx_temp_allocator_end(ta);
+  for (FfPlayCoin *c = s->play.coins; c; c = c->next)
+    if (!c->seen) c->amount = 0;
   ff_town_mobs_client(s);
   // a returning character's guide resumes after the chapter the server kept, which the quest precheck reads
   if (progress->tutorial > s->tutorial.completed)
     ff_tutorial_start(&s->tutorial, character->level, progress->tutorial, s->tutorial.mode, s->tutorial.family);
   if (s->tutorial.completed > MAX(s->seen.tutorial, progress->tutorial)) {
-    s->seen.tutorial = s->tutorial.completed;
-    ff_town_ask(&s->asks, FF_REQ_TUTORIAL, (u32)s->tutorial.completed, 0, 0, 0);
+    if (ff_town_ask(&s->asks, FF_REQ_TUTORIAL, (u32)s->tutorial.completed, 0, 0, 0)) s->seen.tutorial = s->tutorial.completed;
   }
   b32 refused = false;
   u32 refused_op = 0;
