@@ -438,6 +438,8 @@ def cmd_run(a):
     side = make_side(a)
     scenario = next((s for s in scen if s["id"] == a.scenario), None)
     goal = a.goal or (scenario or {}).get("intent")
+    if a.food_key and not (run.read("policy.json") or {}).get("food_key"):
+        run.bump("policy.json", check_policy(dict(run.read("policy.json") or {}, food_key=a.food_key)), "operator")
     if scenario:
         side.call("begin", scenario["id"])
     eng = Engine(side, run, make_providers(a, run), places_from(scen), goal=goal,
@@ -548,6 +550,7 @@ def main(argv=None):
     p.add_argument("--budget", type=float, default=3600)
     p.add_argument("--decision", default="agent", help="agent | typesafe | direct:MODEL")
     p.add_argument("--budget-usd", type=float, default=0.5)
+    p.add_argument("--food-key", help="hotkey holding food when the side does not report the taskbar, e.g. F2")
     p.set_defaults(fn=cmd_run)
     p = sub.add_parser("dry-run")
     p.add_argument("feed")
