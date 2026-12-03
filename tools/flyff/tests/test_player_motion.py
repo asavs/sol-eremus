@@ -271,6 +271,18 @@ class PlayerMotionTests(unittest.TestCase):
         self.assertAlmostEqual(v["drag_release"][0][0], 2, places=5)
         self.assertAlmostEqual(v["drag_release_w"][0][1], -30, places=5)
 
+    def test_die_is_read_only_on_a_step_with_horizontal_motion(self):
+        # ProcessCollisionGround reads the cell after Z only inside its moved branch (ActionMoverCollision.cpp:135,
+        # 251-274): standing on a DIE cell or jumping in place and landing reports nothing and leaves the mover on the
+        # ground with no other penalty; walking forward reports it on the step whose Z crosses into the cell
+        self.assertEqual(self.v["die_standing"], 0)
+        died, steps, y, ground = self.v["die_jump_in_place"][0]
+        self.assertEqual((died, y, ground), (0, 0, 1))
+        self.assertGreater(steps, 40)
+        entry, z = self.v["die_entry"][0]
+        self.assertEqual(entry, 3)
+        self.assertAlmostEqual(z, -0.25 + 3 * SPEED, places=5)
+
     def test_camera_wheel_and_key_clamps(self):
         self.assertEqual(self.v["wheel_one"], 6.5)
         self.assertEqual(self.v["wheel_max"], 7)

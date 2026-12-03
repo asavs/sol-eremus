@@ -9,7 +9,7 @@ typedef struct {
   v3 knee, probe;
   b32 slope;
   v3 slope_at;
-  b32 obstacle, roof, platform;
+  b32 obstacle, roof, platform, die;
   f32 obstacle_z, roof_y, platform_y, edge;
 } Flat;
 
@@ -34,8 +34,10 @@ static b32 height(void *context, f32 x, f32 z, f32 *y) {
   return x < ((Flat *)context)->edge;
 }
 
+// NOWALK past wall_x; with die, every cell at z >= 0 is DIE
 static u32 attribute(void *context, f32 x, f32 z) {
-  return x >= ((Flat *)context)->wall_x ? FF_ATTR_NOWALK : FF_ATTR_NONE;
+  Flat *flat = context;
+  return x >= flat->wall_x ? FF_ATTR_NOWALK : flat->die && z >= 0 ? FF_ATTR_DIE : FF_ATTR_NONE;
 }
 
 // static objects: a wall filling the plane z = obstacle_z and a roof filling y = roof_y
@@ -97,7 +99,31 @@ static f32 run_for(FfMotionInput in, i32 frames) {
   return m.pos.z;
 }
 
+// the DIE signal is read after Z only on a step with horizontal motion (ActionMoverCollision.cpp:135, 251-274):
+// standing or jumping in place on a DIE cell reports nothing, walking onto one does; prints died after standing,
+// after a jump in place has landed (and the steps that took), and the step and z of the walk's entry
+static void die_cells(void) {
+  Flat flat = {.wall_x = 1e9f, .wall_z = 1e9f, .edge = 1e9f, .die = true};
+  FfMotionWorld w = world(&flat);
+  FfMotion m = ff_motion_start((v3){0, 0, 5}, 0);
+  b32 died = false;
+  for (i32 i = 0; i < 5; ++i) ff_motion_step(&m, (FfMotionInput){0}, SPEED, &w), died |= m.died;
+  printf("die_standing %d\n", died);
+  ff_motion_step(&m, (FfMotionInput){.jump = true}, SPEED, &w);
+  i32 steps = 1;
+  for (; steps < 200 && m.jump != FF_JUMP_NONE; ++steps) ff_motion_step(&m, (FfMotionInput){0}, SPEED, &w), died |= m.died;
+  printf("die_jump_in_place %d %d %.6f %d\n", died, steps, m.pos.y, m.ground);
+  m = ff_motion_start((v3){0, 0, -0.25f}, 0);
+  i32 entry = -1;
+  for (i32 i = 0; i < 10 && entry < 0; ++i) {
+    ff_motion_step(&m, (FfMotionInput){.ahead = 1}, SPEED, &w);
+    if (m.died) entry = i;
+  }
+  printf("die_entry %d %.6f\n", entry, m.pos.z);
+}
+
 int main(void) {
+  die_cells();
   Flat flat = {.wall_x = 1e9f, .wall_z = 1e9f, .edge = 1e9f};
   FfMotionWorld w = world(&flat);
 
