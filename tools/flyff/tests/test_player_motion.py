@@ -22,7 +22,8 @@ from tools.flyff.world import GRID, prepare_world
 
 
 ROOT = Path(__file__).resolve().parents[3]
-SPEED = 6.0 / 60
+SPEED = 0.1
+STEP = 0.016
 SPEED_F32 = 0.1
 CC = ["cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter",
       "-Wno-unused-function", "-isystem", str(ROOT / "hz/src")]
@@ -81,7 +82,8 @@ class PlayerMotionTests(unittest.TestCase):
         self.assertEqual(self.v["jump_apex_frame"], apex_frame)
         self.assertEqual(self.v["jump_land_frame"], frame)
         self.assertEqual(frame, exact_landing)
-        self.assertAlmostEqual(self.v["jump_land_frame"] / 60, 80 / 60)
+        # 80 steps of 16 ms (timer.cpp:516-523)
+        self.assertAlmostEqual(self.v["jump_land_frame"] * STEP, 1.28)
         self.assertEqual(self.v["jump_state_after_landing"], 0)
 
     def test_run_walk_and_back_distance_over_60_frames(self):
@@ -110,7 +112,7 @@ class PlayerMotionTests(unittest.TestCase):
             terminal = terminal or (frame if vy <= -0.5 else 0)
             falling = falling or (frame if vy < -0.1 else 0)
         self.assertEqual(self.v["terminal_vy"], -0.5)
-        self.assertEqual(self.v["terminal_dy"] * 60, -30)
+        self.assertAlmostEqual(self.v["terminal_dy"] / STEP, -31.25, places=4)
         self.assertEqual(self.v["terminal_frame"], terminal)
         self.assertEqual(self.v["fall_state_frame"], falling)
 
@@ -158,11 +160,12 @@ class PlayerMotionTests(unittest.TestCase):
         self.assertGreater(z, 1 - 6.5 * SPEED / 6.5)
 
     def test_accumulator_carries_every_frame(self):
-        # one tick per 1/60 s however the render frames split it, up to the client's 1000 ms backlog clamp
-        # (timer.cpp:489-514); MAX_SKIP_FRAME (timer.h:134) is never read
+        # one step per 16 ms however the render frames split it, up to the client's 1000 ms backlog clamp
+        # (timer.cpp:489-523); MAX_SKIP_FRAME (timer.h:134) is never read
         self.assertEqual(self.v["ticks_5x200"], self.v["ticks_60x16_7"])
-        self.assertEqual(self.v["ticks_5x200"], 60)
-        self.assertEqual(self.v["ticks_900ms"], 54)
+        self.assertEqual(self.v["ticks_5x200"], 62)
+        self.assertEqual(self.v["ticks_900ms"], 56)
+        self.assertEqual(self.v["ticks_2s_batches"], 125)
         self.assertEqual((self.v["ticks_hitch"], self.v["clock_after_hitch"]), (1, 0))
 
     def test_space_tapped_inside_a_render_frame_still_jumps(self):
@@ -236,7 +239,7 @@ class PlayerAttackTests(unittest.TestCase):
         groups = [authored("Spawn", spec=0, count=1, seconds=2, attack_count=4, xmin=20, xmax=40, zmin=-50, zmax=-40)]
         levels = [authored("Level", xp=30 + i, cap=25, points=3) for i in range(61)]
         rows = dict(Mob=[mob], Spawn=groups, Job=[job, dict(job, id=33, item_id=404)], Skill=[skill, dict(skill, id=253)],
-                    Level=levels, Player=[authored("Player", id=55, radius=.5, speed=6)])
+                    Level=levels, Player=[authored("Player", id=55, radius=.5, speed=.1)])
         cls.v = run_probe("player_attack_probe.c", "play_sim.h", play=_emit(rows, [(12, 0, -49), (14, 0, -53)]))
 
     def test_bare_melee_range_is_israngeobj_with_zero_arrival_range(self):

@@ -147,6 +147,11 @@ int main(void) {
   u32 hitch = ff_motion_ticks(&clock, 2.5f);
   printf("ticks_hitch %u\nclock_after_hitch %.6f\n", hitch, clock);
   clock = 0;
+  u32 batches = 0;
+  for (i32 i = 0; i < 4; ++i) batches += ff_motion_ticks(&clock, 0.3f);
+  batches += ff_motion_ticks(&clock, 0.8f);
+  printf("ticks_2s_batches %u\n", batches);
+  clock = 0;
   u32 long_frame = ff_motion_ticks(&clock, 0.9f);
   printf("ticks_900ms %u\n", long_frame);
 

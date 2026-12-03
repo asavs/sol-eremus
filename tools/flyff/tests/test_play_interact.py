@@ -48,5 +48,5 @@ def _fixture():
     levels = [authored("Level", xp=30+i, cap=25, points=3) for i in range(61)]
     rows = dict(Mob=[mob], Spawn=groups, Job=[job, dict(job, id=33, item_id=404)],
                 Skill=[skill, dict(skill, id=253, level=28)],
-                Level=levels, Player=[authored("Player", id=55, radius=.5, speed=6)])
+                Level=levels, Player=[authored("Player", id=55, radius=.5, speed=.1)])
     return _emit(rows, [(12, 0, -49), (14, 0, -53)])

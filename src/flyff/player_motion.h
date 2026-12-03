@@ -3,10 +3,13 @@
 
 #include "lib/hzmath.h"
 
-// The active mover's CActionMover frame on the v15 client: FRAME_PER_SEC 60 (timer.h:133), metres per frame and
-// angles in degrees. Our z is the native z negated, so the native angle is our yaw with forward (sin, cos).
+// The active mover's CActionMover step on the v15 client, metres and degrees per step. With frame skip on (the
+// default, Neuz.cpp:1795-1798) every main-loop pass runs one FrameMove and SetFST then spends the integer
+// 1000 / FRAME_PER_SEC = 16 ms of the backlog (d3dapp.cpp:1650, 1685; timer.cpp:516-523), so a step is 16 ms.
+// Our z is the native z negated, so the native angle is our yaw with forward (sin, cos).
 
-#define FF_MOTION_HZ 60.0f
+#define FF_STEP_MS 16.0f
+#define FF_STEP_SECONDS (FF_STEP_MS / 1000.0f)
 
 enum { FF_MOVE_STAND, FF_MOVE_FORWARD, FF_MOVE_BACK };
 enum { FF_JUMP_NONE, FF_JUMP_TAKEOFF, FF_JUMP_RISE, FF_JUMP_FALL, FF_JUMP_LAND };
@@ -34,17 +37,17 @@ typedef struct {
   b32 (*land_slide)(void *context, f32 x, f32 z, v3 *out);
 } FfMotionWorld;
 
-// Elapsed time carries in whole 60 Hz client frames. UpdateTime clamps the backlog at 1000 ms and IsDrawTiming
-// drops it once it gets there (timer.cpp:489-514); MAX_SKIP_FRAME 4 (timer.h:134) is defined but never used.
-// clock counts frames, so the whole part leaves exactly.
+// Elapsed time carries in whole 16 ms steps; clock holds the backlog in milliseconds. UpdateTime clamps it at
+// 1000 ms and IsDrawTiming drops it once it gets there (timer.cpp:489-514); MAX_SKIP_FRAME 4 (timer.h:134) is
+// defined but never used.
 static u32 ff_motion_ticks(f32 *clock, f32 dt) {
-  *clock += m_maxf(dt, 0) * FF_MOTION_HZ;
-  if (*clock >= FF_MOTION_HZ) {
+  *clock += m_maxf(dt, 0) * 1000.0f;
+  if (*clock >= 1000.0f) {
     *clock = 0;
     return 1;
   }
-  u32 ticks = (u32)*clock;
-  *clock -= (f32)ticks;
+  u32 ticks = (u32)(*clock / FF_STEP_MS);
+  *clock -= (f32)ticks * FF_STEP_MS;
   return ticks;
 }
 
@@ -87,7 +90,7 @@ static void ff_motion_follow(FfMotion *m) {
   if (m->jump == FF_JUMP_NONE) m->move = FF_MOVE_FORWARD;
 }
 
-// one 1/60 s client frame; speed is propMover fSpeed in metres per frame
+// one 16 ms client step; speed is propMover fSpeed in metres per step
 static void ff_motion_step(FfMotion *m, FfMotionInput in, f32 speed, const FfMotionWorld *w) {
   // mid-jump move, turn and jump messages are refused, so the move held at takeoff continues
   // (ActionMoverMsg.cpp:356, 404, 420, 437, 499; ControlGround sends no STAND while jumping, WndWorldControlPlayer.cpp:455)

@@ -238,9 +238,9 @@ clicked:
   // one client frame per tick: the world (swing, mobs, the DIE cell) runs, then the movement message under the
   // lock it left (WndWorld.cpp CWndWorld::Process runs the world before ControlPlayer)
   for (u32 ticks = ff_motion_ticks(&s->motion_clock, memory->dt); ticks; --ticks) {
-    ff_play_tick(p,s->ecs,s->assets,s->focus,1 / FF_MOTION_HZ);
+    ff_play_tick(p,s->ecs,s->assets,s->focus,FF_STEP_SECONDS);
     input.locked = s->hud.confirm_reset || ff_play_movement_locked(p);
-    ff_motion_step(&s->motion, input, ff_player_spec.speed / FF_MOTION_HZ, &world);
+    ff_motion_step(&s->motion, input, ff_player_spec.speed, &world);
     ff_camera_keys(&s->cam, cam_right, cam_up, in->buttons[KEY_PAGE_UP].is_pressed,
                    in->buttons[KEY_PAGE_DOWN].is_pressed);
     ff_camera_frame(&s->cam, s->motion.angle);

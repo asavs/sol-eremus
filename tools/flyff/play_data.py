@@ -368,7 +368,7 @@ def prepare_play(pack, selection):
     rows["Player"].append(
         {
             "id": player_id,
-            "speed": 60 * _num(p["fSpeed"]),
+            "speed": _num(p["fSpeed"]),
             "radius": _radius(pack, models, parts, _num(player["scale"])),
         }
     )
