@@ -386,10 +386,11 @@ static void ff_town_pools(FfCharacter *c, FfProgress *g, const FfItems *items, b
   g->fp = refill ? fp : MIN(g->fp, fp);
 }
 
-// the server's dice: the whole u32 range, so a bound past 2^24 (a quest drop's 3,000,000,000) is honoured
+// xRandom (xUtil.h:14-23): the 32-bit generator's next word modulo the bound, so under a 300,000,000 threshold of
+// 3,000,000,000 lie the words below it and those from 3e9 to 3.3e9
 static u32 ff_town_roll(u64 *rng, u32 bound) {
-  *rng = *rng * 6364136223846793005ull + 1442695040888963407ull;
-  return (u32)(((*rng >> 32) * (u64)bound) >> 32);
+  *rng = (u32)*rng * 1103515245u + 12345u;
+  return (u32)*rng % bound;
 }
 
 // ---------- a new Vagrant ----------
@@ -531,15 +532,18 @@ static void ff_town_ground_add(EcsWorld *w, FfTownGround *ground, u32 slot, FfGr
 static u32 ff_town_drop(FfTownCtx *x, FfGround g, b32 scatter) {
   u32 slot = FF_TOWN_GROUND;
   for (u32 i = 0; i < FF_TOWN_GROUND && slot == FF_TOWN_GROUND; ++i) slot = x->ground->entity[i] ? slot : i;
-  if (scatter) {
-    g.pos.x += (f32)ff_town_roll(&x->p.avatar->rng, 20001) / 10000.0f - 1.0f;
-    g.pos.z += (f32)ff_town_roll(&x->p.avatar->rng, 20001) / 10000.0f - 1.0f;
-  }
   if (slot == FF_TOWN_GROUND || x->placed_count == ARRAY_SIZE(x->placed)) {
     log_warn("Flaris: % of item % not dropped: the ground is full", fmt_i32(g.amount), fmt_u32(g.item));
     return 0;
   }
   g.serial = ++x->ground->next_serial ? x->ground->next_serial : ++x->ground->next_serial;
+  // xRandomF is the C library's rand() (xUtil.cpp:54), not xRandom's generator, so the scatter leaves the drop dice alone
+  if (scatter) {
+    u32 h = g.serial * 0x9e3779b9u;
+    h ^= h >> 15, h *= 0x85ebca6bu, h ^= h >> 13;
+    g.pos.x += (f32)(h & 0xffffu) / 32768.0f - 1.0f;
+    g.pos.z += (f32)(h >> 16) / 32768.0f - 1.0f;
+  }
   g.dropped = x->now, g.expires = x->now + FF_TOWN_DROP_SECONDS;
   ff_town_ground_add(x->world, x->ground, slot, g);
   x->placed[x->placed_count++] = slot;
@@ -595,8 +599,10 @@ static void ff_town_qh_event(void *c, CString kind, u32 quest, i32 a, i32 b) {
   if (cstr_equal(kind, "quest_begin") || cstr_equal(kind, "quest_state") || cstr_equal(kind, "quest_complete"))
     ff_town_feed(x->p.feed, FF_FEED_QUEST, quest, cstr_equal(kind, "quest_begin") ? FF_QS_BEGIN : a);
   // CreateItem failed: the item lies at the character's feet for it alone (m_idHolder, Mover.cpp:7495-7507)
-  if (cstr_equal(kind, "quest_item_no_space"))
+  if (cstr_equal(kind, "quest_item_no_space")) {
+    ff_town_roll(&x->p.avatar->rng, 360);  // SetAngle(xRandom(360)), :7506
     ff_town_drop(x, (FfGround){.item = (u32)a, .amount = b, .holder = x->p.avatar->slot + 1, .pos = x->p.body->pos}, false);
+  }
 }
 static i32 ff_town_qh_tutorial(void *c) { return ((FfTownCtx *)c)->p.progress->tutorial; }
 
@@ -901,17 +907,20 @@ static i64 ff_town_exp_share(i32 xp, i32 hit, i32 total, i32 level, i32 mob_leve
 }
 
 // CMover::DropItem's one loop (Mover.cpp:7718-7934; nloop stays 1 with no party mode or SCR_GET buff): the level
-// gate xRandom(100) < nProbability, then the generator in order. DropGold heads it (propMoverEx.inc), passes GetAt
-// always (dwProbability 0xFFFFFFFF, Project.cpp:2862) and scales by nPenyaRate; each DropItem row drops on
-// xRandom(3000000000) < dwProbability (Project.cpp:171-200) with xRandom(dwNumber) + 1 of it, and the loop ends once
-// Maxitem counted rows have dropped (:7834-7853). DropKind needs m_adwExpDropLuck and is not ported. Returns the
-// count written to out: Penya as item 0
+// gate xRandom(100) < nProbability, then the generator in order, propMoverEx's rows and then LoadDropEvent's level-range
+// rows (Project.cpp:3612-3654). Every row draws GetAt's xRandom(3000000000) (Project.cpp:171-200): DropGold heads it
+// and always passes (dwProbability 0xFFFFFFFF, :2862), then draws its amount and scales by nPenyaRate, nothing when that
+// is 0 (:7858-7866); a DropItem row drops below dwProbability with xRandom(dwNumber) + 1 of it, and the loop ends once
+// Maxitem counted rows have dropped (:7834-7853). GenRandomOptItem draws nothing below level 9 (play_data.py) and
+// DropKind is not ported (the converter refuses it outside DROPKIND_DEFERRED). Returns the count written to out, in drop
+// order: Penya as item 0
 static u32 ff_town_loot(u64 *rng, i32 delta, const FfMobSpec *m, const FfMobDropSpec *rows, u32 row_count, i32 spec,
                         FfGround *out) {
   i32 chance = delta <= 1 ? 100 : delta == 2 ? 80 : delta <= 4 ? 60 : delta <= 7 ? 30 : 10;
   i32 rate = delta <= 2 ? 100 : delta <= 4 ? 80 : delta <= 7 ? 65 : 50;
   if ((i32)ff_town_roll(rng, 100) >= chance) return 0;
   u32 n = 0;
+  ff_town_roll(rng, 3000000000u);
   i32 amount = m->gold_min + (m->gold_max > m->gold_min ? (i32)ff_town_roll(rng, (u32)(m->gold_max - m->gold_min)) : 0);
   amount = amount * rate / 100;
   if (amount > 0) out[n++] = (FfGround){.amount = amount};
@@ -936,6 +945,8 @@ static void ff_town_die(FfTownCtx *x, const FfTownKill *k, i32 hit, b32 loot, b3
   i64 share = ff_town_exp_share(m->xp, hit, k->total, c->level, m->level, ff_level_specs[c->level].cap);
   if (share > 0) ff_town_gain(c, x->p.progress, x->p.feed, share);
   if (loot) {
+    // the quest items first, by the drop owner's quests (QuestItemGenerator, Mover.cpp:7408-7525), then the generator
+    ff_quests_on_kill_items(&x->quests, m->id);
     TempAllocator ta = tctx_temp_allocator_begin(NULL);
     FfGround *found = ALLOC_ARRAY(&ta.allocator, FfGround, FF_MOBDROP_SPEC_COUNT + 1);
     u32 n = ff_town_loot(&x->p.avatar->rng, c->level - m->level, m, ff_mobdrop_specs, FF_MOBDROP_SPEC_COUNT, (i32)k->spec, found);
@@ -944,8 +955,6 @@ static void ff_town_die(FfTownCtx *x, const FfTownKill *k, i32 hit, b32 loot, b3
       ff_town_drop(x, found[i], true);
     }
     tctx_temp_allocator_end(ta);
-    // the quest items go by the drop owner's quests (QuestItemGenerator, Mover.cpp:7408-7525)
-    ff_quests_on_kill_items(&x->quests, m->id);
   }
   if (killer) ff_quests_on_kill(&x->quests, m->id);
   ff_town_pools(c, x->p.progress, &x->items, c->level > level);

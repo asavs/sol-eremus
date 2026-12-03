@@ -92,6 +92,75 @@ def _row(sheet, domain, key):
     return fields, record["references"], ident
 
 
+# movers kept in the profile whose DropKind rows (Mover.cpp:7939-8010) are listed as not ported: their DropItem rows,
+# Penya and quest items drop; the measured Small Aibatt has none
+DROPKIND_DEFERRED = {"MI_BURUDENG1", "MI_PUKEPUKE1"}
+
+# the world server's language and sub-language (WORLDSERVER/WorldServer.rc:137-138: IDS_LANG 1, IDS_SUBLANG 0)
+SERVER_LANGUAGE = (1, 0)
+LANGUAGES = {"LANG_KOR": 0, "LANG_ENG": 1, "LANG_JAP": 2, "LANG_CHI": 3, "LANG_THA": 4, "LANG_TWN": 5, "LANG_GER": 6,
+             "LANG_SPA": 7, "LANG_FRE": 8, "LANG_HK": 9, "LANG_POR": 10, "LANG_VTN": 11, "LANG_RUS": 12}
+
+
+def _world_drop_except(pack):
+    """CProject::m_setExcept (LoadExcept, Project.cpp:4646-4730): items whose worldDrop is 0 in the server's language"""
+    out, lang, item = set(), None, None
+    for record in _table(pack, "except.txt", "regionalExceptions")["records"]:
+        values = record["values"]
+        if values and values[0] in LANGUAGES and len(values) > 1:
+            lang = (LANGUAGES[values[0]], values[1])
+        elif record.get("references", {}).get("0", {}).get("domain") == "item":
+            item = record["references"]["0"]["id"]
+        elif values and values[0] == "worldDrop" and lang == SERVER_LANGUAGE and values[2] == 0:
+            out.add(item)
+    return out
+
+
+def mover_drop_items(pack, movers):
+    """(id, symbol) of every item the movers can drop: their DropItem and QuestItem rows and the level-range event rows
+    LoadDropEvent adds to their generator (Project.cpp:3612-3654)"""
+    drops = pack.catalog("tables")["drops"]["monsters"]
+    out = {(row["item"]["id"], row["item"]["symbol"]) for m in drops.values() if m["symbol"] in movers
+           for row in [*m["items"], *m["questItems"]]}
+    mover_sheet, item_sheet = _table(pack, "propMover.txt", "movers"), _table(pack, "propItem.txt", "items")
+    levels = [_row(mover_sheet, "mover", symbol)[0]["dwLevel"] for symbol in movers]
+    out |= {(e["id"], e["symbol"]) for e in _event_drops(pack, item_sheet) if any(e["low"] <= l <= e["high"] for l in levels)}
+    return sorted(out)
+
+
+def _random_opt_floor(pack):
+    """the lowest nLevel among propItemEtc.inc's RandomOptItem rows (Project.cpp:4214-4231); CRandomOptItemGen::Arrange
+    leaves m_anIndex[l] -1 while no row has nLevel <= l + 1 (:4482-4514), so GenRandomOptItem draws nothing for a
+    mover of a lower level (:4530-4542)"""
+    tokens = _table(pack, "propItemEtc.inc", "itemEtc")["tokens"]
+    levels = [int(tokens[i + 3]) for i, t in enumerate(tokens) if t == "RandomOptItem"]
+    _need(levels, "propItemEtc.inc has no RandomOptItem rows")
+    return min(levels)
+
+
+def _event_drops(pack, item_sheet):
+    """CProject::LoadDropEvent (Project.cpp:3612-3654): each DropItem(item, probability, level, number, min, max) in
+    file order, the Buff Breaker's probability halved outside Korea, items in m_setExcept skipped"""
+    tokens = _table(pack, "propDropEvent.inc", "eventDrops")["tokens"]
+    excepted = _world_drop_except(pack)
+    out, i = [], 0
+    while i < len(tokens):
+        if tokens[i] != "DropItem":
+            i += 1
+            continue
+        args = tokens[i + 2 : i + 13 : 2]
+        _need(tokens[i + 1] == "(" and tokens[i + 13] == ")", "malformed DropItem event row")
+        item, _, iid = _row(item_sheet, "item", args[0])
+        probability = int(args[1])
+        if iid["symbol"] == "II_GEN_SKILL_BUFFBREAKER" and SERVER_LANGUAGE[0] != 0:
+            probability = int(probability * 0.5)
+        if iid["id"] not in excepted:
+            out.append(dict(item=item, id=_uint(iid["id"]), symbol=iid["symbol"], probability=probability, number=int(args[3]),
+                            low=int(args[4]), high=int(args[5])))
+        i += 14
+    return out
+
+
 def _ref(fields, refs, field, domain):
     r = refs[field]
     _need(
@@ -344,6 +413,8 @@ def prepare_play(pack, selection):
     names = _table(pack, "propMover.txt.txt", "locale")["strings"]
     rules = _table(pack, "propMoverEx.inc", "moverRules")
     drops = pack.catalog("tables")["drops"]
+    event_drops = _event_drops(pack, item_sheet)
+    random_opt_floor = _random_opt_floor(pack)
     _need(drops["probabilityDenominator"] == 3000000000, "drop probabilities are not out of xRandom(3000000000)")
     elements = _attributes(pack)
     models = pack.catalog("models")
@@ -437,8 +508,24 @@ def prepare_play(pack, selection):
             drop is not None and drop["symbol"] == symbol and drop["gold"] == {"min": lo, "max": hi},
             f"{symbol}: drop table does not match its rules block",
         )
-        for row in drop["items"]:
+        # DropKind (Mover.cpp:7939-8010) needs m_adwExpDropLuck and the rare item-kind arrays; it is deferred, so a
+        # mover with DropKind rows is outside the supported starters and is refused rather than given a partial table
+        _need(not drop["kinds"] or symbol in DROPKIND_DEFERRED, f"{symbol}: DropKind rows are not ported")
+        # LoadDropEvent appends each row to every mover whose level is in its range, after propMoverEx's own rows
+        events = [
+            {"count": e["number"], "item": {"id": e["id"]}, "probability": e["probability"], "kind": e["item"]["dwItemKind1"]}
+            for e in event_drops
+            if e["low"] <= m["dwLevel"] <= e["high"]
+        ]
+        for row in drop["items"] + events:
             _need(row["count"] == -1 or row["count"] >= 1, f"{symbol}: invalid drop count")
+            # GenRandomOptItem draws for weapons and armour only (Project.cpp:4517-4523), and only from a mover level
+            # some RandomOptItem row reaches; below that a weapon or armour drop takes no option and no draw
+            kind = row.get("kind") or _row(item_sheet, "item", _uint(row["item"]["id"]))[0]["dwItemKind1"]
+            _need(
+                kind not in ("IK1_WEAPON", "IK1_ARMOR") or m["dwLevel"] + 1 < random_opt_floor,
+                f"{symbol}: a random-option drop is not ported",
+            )
             rows["MobDrop"].append(
                 {
                     "spec": n,

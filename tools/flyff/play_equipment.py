@@ -3,7 +3,7 @@
 import math
 
 from .models import _glb
-from .play_data import _need, _one, _radius, _row, _uint
+from .play_data import _need, _one, _radius, _row, _uint, mover_drop_items
 from .world import _cstring, _float
 
 
@@ -94,12 +94,8 @@ def prepare_equipment(pack, selection):
         previous = upper
         scale, radius = on_ground(mesh)
         tiers.append(f"  {{{idx}u,{upper}u,{_float(scale)},{_float(radius)}}},")
-    # every item a selected mover can drop, its own or a quest's (DropItem and QuestItem rows of the drop table), lies
-    # on the ground as its OT_ITEM mesh (CItem, ADDOBJ in Mover.cpp:7827, 7503)
-    drops = pack.catalog("tables")["drops"]["monsters"]
-    dropped = sorted({(row["item"]["id"], row["item"]["symbol"]) for m in drops.values() if m["symbol"] in cfg["movers"]
-                      for row in [*m["items"], *m["questItems"]]})
-    for ident, symbol in dropped:
+    # every item a selected mover can drop lies on the ground as its OT_ITEM mesh (CItem, ADDOBJ in Mover.cpp:7827, 7503)
+    for ident, symbol in mover_drop_items(pack, cfg["movers"]):
         idx, _server, _client, mesh = item(symbol)
         _need(idx == ident, f"drop table id disagrees with propItem for {symbol}")
         scale, radius = on_ground(mesh)

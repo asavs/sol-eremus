@@ -708,14 +708,14 @@ void test_ff_town_refusals(void) {
     test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_LACKMONEY);
     test_check_true(memcmp(FT_SERVER(s, 0, FfPurse), &before, sizeof before) == 0);
     test_check_true(memcmp(FT_CLIENT(s, 0, FfPurse), &before, sizeof before) == 0);
-    // the server's dice cover a quest drop's 3,000,000,000: about a tenth under 300,000,000, most past 2^24
+    // xRandom(3000000000) is a 32-bit word modulo the bound: 600,000,000 of 2^32 words land under 300,000,000 (13.97%)
     u64 rng = 7;
     u32 low = 0, high = 0;
     for (u32 i = 0; i < 10000; ++i) {
       u32 r = ff_town_roll(&rng, 3000000000u);
       low += r < 300000000u, high += r > 16777215u;
     }
-    test_check_true(low > 800 && low < 1200 && high > 9900);
+    test_check_true(low > 1250 && low < 1550 && high > 9900);
     ft_destroy(s);
   }
   lane_sync();
@@ -1688,7 +1688,7 @@ void test_ff_town_loot(void) {
     u32 n = ff_town_loot(&rng, 0, &m, rows, 5, 7, out);
     test_check_true(n == 4 && !out[0].item && out[0].amount >= 6 && out[0].amount <= 8);
     test_check_true(out[1].item == 11 && out[1].amount >= 1 && out[1].amount <= 3 && out[2].item == 12 && out[3].item == 13);
-    // the Small Aibatt's own rows: Penya 6-9 every time a gate passes, a Twinklestone at 300000000 / 3e9
+    // the Small Aibatt's own rows: Penya 6-9 every time a gate passes, a Twinklestone on 13.97% of the words
     test_check_true(ff_mob_specs[0].gold_min == 6 && ff_mob_specs[0].gold_max == 9 && ff_mob_specs[0].max_item == 2);
     for (i32 g = 0; g < 5; ++g) {
       i32 gap = g == 0 ? 0 : g == 1 ? 2 : g == 2 ? 3 : g == 3 ? 5 : 8;
@@ -1706,7 +1706,7 @@ void test_ff_town_loot(void) {
       }
       test_check_true(bounded);
       test_check_true(passed >= 200 * gate - 400 && passed <= 200 * gate + 400);
-      test_check_true(gems >= passed / 10 - 300 && gems <= passed / 10 + 300);
+      test_check_true(gems >= passed * 1397 / 10000 - 300 && gems <= passed * 1397 / 10000 + 300);
     }
     tctx_temp_allocator_end(ta);
   }
@@ -2030,5 +2030,46 @@ void test_ff_town_marker_refusal(void) {
   ft_marker_and_refusal(s, false);
   ft_marker_and_refusal(s, true);
   if (is_main_thread()) ft_destroy(s);
+  lane_sync();
+}
+
+// review r3 item 4: the Small Aibatt's generator as v15 builds it, propMoverEx.inc:76-81 then propDropEvent.inc:1265's
+// Lollipop for levels 1-4, and kills against words of the retail generator computed apart from the port
+// (g_next * 1103515245 + 12345, xUtil.h:14-23): the gate, GetAt's draw for every row, gold, rows in order, Maxitem
+void test_ff_town_drop_rows(void) {
+  if (is_main_thread()) {
+    u32 gem = ff_item_id("II_GEN_GEM_GEM_TWINKLESTONE"), lollipop = ff_item_id("II_GEN_FOO_INS_LOLLIPOP");
+    for (i32 spec = 0; spec < 2; ++spec) {
+      u32 n = 0, at[2] = {0};
+      for (u32 i = 0; i < FF_MOBDROP_SPEC_COUNT; ++i)
+        if (ff_mobdrop_specs[i].spec == spec) at[MIN(n, 1u)] = n < 2 ? i : at[1], ++n;
+      test_check_true(n == 2);
+      test_check_true(ff_mobdrop_specs[at[0]].item == gem && ff_mobdrop_specs[at[0]].counted == 1);
+      test_check_true(ff_mobdrop_specs[at[0]].probability == (spec == 0 ? 300000000u : 200000000u));
+      test_check_true(ff_mobdrop_specs[at[1]].item == lollipop && ff_mobdrop_specs[at[1]].counted == 0);
+      test_check_true(ff_mobdrop_specs[at[1]].probability == 700000000u && ff_mobdrop_specs[at[1]].count == 1);
+    }
+    test_check_true(ff_mob_specs[0].level == 1 && ff_mob_specs[0].max_item == 2);
+    // the word before 3,100,000,000: modulo 3e9 it is 100,000,000, under the gem threshold
+    u64 rng = 1703117187u;
+    test_check_true(ff_town_roll(&rng, 3000000000u) == 100000000u && rng == 3100000000u);
+    TempAllocator ta = tctx_temp_allocator_begin(NULL);
+    FfGround *out = ALLOC_ARRAY(&ta.allocator, FfGround, FF_MOBDROP_SPEC_COUNT + 1);
+    struct { u64 seed; i32 delta; u32 n, item[3]; i32 amount[3]; u64 after; } want[] = {
+      {1, 0, 2, {0, gem}, {7, 1}, 2516284547u},  // the gem row's word is 3,295,386,429
+      {3, 0, 2, {0, lollipop}, {8, 1}, 1035215989u},
+      {58, 0, 3, {0, gem, lollipop}, {6, 1, 1}, 0},
+      {2, 0, 1, {0}, {8}, 3840747375u},
+      {1, 2, 0, {0}, {0}, 1103527590u},  // 1,103,527,590 % 100 is 90, past the 80 gate
+    };
+    for (u32 v = 0; v < ARRAY_SIZE(want); ++v) {
+      rng = want[v].seed;
+      u32 n = ff_town_loot(&rng, want[v].delta, &ff_mob_specs[0], ff_mobdrop_specs, FF_MOBDROP_SPEC_COUNT, 0, out);
+      test_check_true(n == want[v].n);
+      for (u32 i = 0; i < n && i < 3; ++i) test_check_true(out[i].item == want[v].item[i] && out[i].amount == want[v].amount[i]);
+      if (want[v].after) test_check_true(rng == want[v].after);
+    }
+    tctx_temp_allocator_end(ta);
+  }
   lane_sync();
 }

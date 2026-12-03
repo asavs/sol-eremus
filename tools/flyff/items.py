@@ -1,6 +1,6 @@
 """Project propItem.txt into private/items.inc: the item rows the item systems read (src/flyff/items.h)."""
 
-from .play_data import _need, _uint
+from .play_data import _need, _uint, mover_drop_items
 from .world import _cstring
 
 
@@ -148,9 +148,7 @@ def prepare_item_icons(pack, selection, textures):
     client = {symbol: ident for ident, symbol, _ in item_rows(pack, "client")}
     server = {ident: symbol for ident, symbol, _ in item_rows(pack)}
     wanted = {ident for tabs in vendor_stock(pack).values() for items in tabs.values() for ident, _s, _c in items}
-    drops = pack.catalog("tables")["drops"]["monsters"]
-    movers = selection["gameplay"]["movers"]
-    wanted |= {row["item"]["id"] for m in drops.values() if m["symbol"] in movers for row in [*m["items"], *m["questItems"]]}
+    wanted |= {ident for ident, _symbol in mover_drop_items(pack, selection["gameplay"]["movers"])}
     quests, _sources, quest_drops = load_quests(pack)
     for q in quests.values():
         for key in ("begin_items", "begin_not", "end_one", "end_items", "rewards"):
