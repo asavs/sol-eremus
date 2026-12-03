@@ -154,7 +154,13 @@ static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_ov
     ff_play_hud_interrupt(&s->hud);
     p->cmd = p->next_action = -1;
     v3 origin, dir, hit;
-    b32 ahead = in->buttons[KEY_W].is_pressed || in->buttons[KEY_S].is_pressed;
+    // ControlPlayer during this message reads each key as the messages before it left it
+    const AppInputEvents *events = &memory->input_events;
+    u32 at = ff_key_down_message(events, MOUSE_LEFT);
+    FfMotionInput keys = ff_motion_keys(ff_key_at(&s->keys, events, KEY_W, at), ff_key_at(&s->keys, events, KEY_S, at),
+                                        ff_key_at(&s->keys, events, KEY_A, at), ff_key_at(&s->keys, events, KEY_D, at),
+                                        ff_key_at(&s->keys, events, KEY_X, at),
+                                        ff_key_at(&s->keys, events, KEY_SPACE, at));
     origin = s->camera.pos;
     dir = ff_camera_pick_ray(origin, ff_camera_target(s->focus), (f32)memory->canvas_width,
                              (f32)memory->canvas_height, in->mouse_pos.x, in->mouse_pos.y);
@@ -173,7 +179,7 @@ static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_ov
                                                 (f32)memory->canvas_width,(f32)memory->canvas_height);
       // in range ShowMoverMenu calls ClearDest; out of range SetDestObj walks to the NPC
       b32 walk_to = !ff_npc_click(&s->town,&s->applets,s->ui,npc,s->focus,!p->assist,bound);
-      if (walk_to) ff_play_ground_click(&s->motion,ff_npcs[npc].position,ahead);
+      if (walk_to) ff_play_ground_click(p,&s->interact,&s->motion,keys,ff_npcs[npc].position);
       s->queued.clear = !walk_to;
       if (walk_to) {
         log_info("Flaris: npc click -> walk to %", fmt_cstr(ff_npcs[npc].key));
@@ -183,7 +189,7 @@ static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_ov
     ff_interact_click(&s->interact,p,pick);
     b32 walk_to = s->interact.mode == FF_INTERACT_IDLE && ground;
     if (walk_to) {
-      ff_play_ground_click(&s->motion,hit,ahead);
+      ff_play_ground_click(p,&s->interact,&s->motion,keys,hit);
       s->queued.clear = false;
     }
     if (s->interact.mode == FF_INTERACT_LOOT) {

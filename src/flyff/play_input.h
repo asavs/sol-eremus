@@ -10,17 +10,38 @@
 // (Neuz.cpp:1444, 1500). The host's release is two-phase and clears is_pressed on the next frame even when the key went
 // down again in the same frame (Kaigen wiki/engine/input.md:112-118), so the levels are folded from the ordered
 // messages instead; a focus loss, whose releases the host synthesizes without messages, drops every level first
+// was holds the levels before this frame's messages
 typedef struct {
-  b32 down[KEY_MAX];
+  b32 down[KEY_MAX], was[KEY_MAX];
 } FfKeys;
 
 static void ff_keys_update(FfKeys *k, const AppInputEvents *events) {
   if (events->focus_lost) *k = (FfKeys){0};
+  for (u32 key = 0; key < KEY_MAX; ++key) k->was[key] = k->down[key];
   for (u32 i = 0; i < events->len; ++i) {
     const AppInputEvent *e = &events->events[i];
     if ((e->type == INPUT_EVENT_KEYDOWN || e->type == INPUT_EVENT_KEYUP) && e->key.type < KEY_MAX)
       k->down[e->key.type] = e->type == INPUT_EVENT_KEYDOWN;
   }
+}
+
+// a key's level as the frame's message at index at found it, after the messages before it
+static b32 ff_key_at(const FfKeys *k, const AppInputEvents *events, u32 key, u32 at) {
+  b32 level = k->was[key];
+  for (u32 i = 0; i < at && i < events->len; ++i) {
+    const AppInputEvent *e = &events->events[i];
+    if ((e->type == INPUT_EVENT_KEYDOWN || e->type == INPUT_EVENT_KEYUP) && e->key.type == key)
+      level = e->type == INPUT_EVENT_KEYDOWN;
+  }
+  return level;
+}
+
+// the index of the frame's last down message for key, or the message count when there is none
+static u32 ff_key_down_message(const AppInputEvents *events, u32 key) {
+  u32 at = events->len;
+  for (u32 i = 0; i < events->len; ++i)
+    if (events->events[i].type == INPUT_EVENT_KEYDOWN && events->events[i].key.type == key) at = i;
+  return at;
 }
 
 // the camera's mouse messages: a right drag the frame held the button for is credited even when the button was let

@@ -407,7 +407,7 @@ static void dispatch(void) {
   // (WndWorld.cpp:8515-8537; WndWorldControlPlayer.cpp:523-553)
   arena(&p, &assets, &m, &w, &in);
   ff_play_escape(&p, &in, &m);
-  ff_play_ground_click(&m, (v3){0, 0, 20}, false);
+  ff_play_ground_click(&p, &in, &m, (FfMotionInput){0}, (v3){0, 0, 20});
   ff_play_step(&p, &in, &m, (FfMotionInput){.walk = true}, true, .1f, &w, NULL, &assets);
   for (u32 i = 0; i < 3; ++i) ff_play_step(&p, &in, &m, (FfMotionInput){0}, true, .1f, &w, NULL, &assets);
   assert(!m.walk && m.has_dest && m.move == FF_MOVE_FORWARD);
@@ -467,12 +467,35 @@ static void click(void) {
   FfInteraction in = {0};
   FfMotion m = ff_motion_start((v3){0, 0, 50}, 0);
   p.position = m.pos;
-  ff_play_ground_click(&m, (v3){0, 0, 55}, false);
+  ff_play_ground_click(&p, &in, &m, (FfMotionInput){0}, (v3){0, 0, 55});
   ff_play_step(&p, &in, &m, (FfMotionInput){0}, true, .1f, &w, NULL, &assets);
   assert(m.pos.x == 0 && m.pos.z == 50 + .1f && m.has_dest && m.move == FF_MOVE_FORWARD);
-  FfMotion held = ff_motion_start((v3){0, 0, 50}, 0);
-  ff_play_ground_click(&held, (v3){0, 0, 55}, true);
-  assert(!held.has_dest);
+  // from rest with W down at the message and L held after it: the button is dropped, FORWARD goes out with the
+  // message, and the held W runs on through the steps while L stays physically down (WndWorldControlPlayer.cpp:151-155,
+  // 383-402, 422-431)
+  m = ff_motion_start((v3){0, 0, 50}, 0);
+  in = (FfInteraction){0};
+  ff_play_ground_click(&p, &in, &m, (FfMotionInput){.ahead = 1}, (v3){0, 0, 55});
+  assert(!m.has_dest && m.move == FF_MOVE_FORWARD && in.dropped);
+  for (u32 i = 0; i < 10; ++i) ff_play_step(&p, &in, &m, (FfMotionInput){.ahead = 1}, true, .1f, &w, NULL, &assets);
+  assert(m.pos.z > 50 + .95f && m.move == FF_MOVE_FORWARD && in.dropped);
+  // W let go with L still physically down: the logically released button leaves ControlPlayer to stop the mover
+  ff_play_step(&p, &in, &m, (FfMotionInput){0}, true, .1f, &w, NULL, &assets);
+  ff_play_step(&p, &in, &m, (FfMotionInput){0}, true, .1f, &w, NULL, &assets);
+  assert(m.move == FF_MOVE_STAND && in.dropped);
+  ff_play_step(&p, &in, &m, (FfMotionInput){0}, false, .1f, &w, NULL, &assets);
+  assert(!in.dropped);
+  // Space already down at the message: the jump goes out before the next world update and clears the point
+  // (WndWorldControlPlayer.cpp:468-498, 548-553)
+  m = ff_motion_start((v3){0, 0, 50}, 0);
+  ff_play_ground_click(&p, &in, &m, (FfMotionInput){.jump = true}, (v3){0, 0, 55});
+  assert(!m.has_dest && m.jump == FF_JUMP_TAKEOFF && !in.dropped);
+  // an outstanding skill request returns ControlPlayer before the click (WndWorldControlPlayer.cpp:76)
+  m = ff_motion_start((v3){0, 0, 50}, 0);
+  p.request_slot = 1;
+  ff_play_ground_click(&p, &in, &m, (FfMotionInput){0}, (v3){0, 0, 55});
+  assert(!m.has_dest && m.move == FF_MOVE_STAND);
+  p.request_slot = -1;
   ff_play_destroy(&p, NULL, &assets);
 }
 
@@ -623,12 +646,10 @@ static void skills(void) {
   ff_play_destroy(&p, NULL, &assets);
 }
 
-// the same command stream (a first W press, Space while running, release, a ground click, Space while following)
-// through the public motion step and the playable step: every step's mover state matches
+// the same command stream (a first W press, Space while running, release, Space while following a ground click's
+// message before step 120) through the public motion step and the playable step: every step's mover state matches
 static FfMotionInput stream(u32 step) {
-  FfMotionInput in = {.ahead = step >= 2 && step < 100, .jump = step == 10 || step == 160};
-  if (step == 120) in = (FfMotionInput){.click = true, .click_at = {3, 0, 8}};
-  return in;
+  return (FfMotionInput){.ahead = step >= 2 && step < 100, .jump = step == 10 || step == 160};
 }
 
 static void consumers(void) {
@@ -643,11 +664,15 @@ static void consumers(void) {
   FfInteraction in = {0};
   b32 started = false, stopped = false, clicked = false;
   for (u32 step = 0; step < 260; ++step) {
+    if (step == 120) {
+      ff_motion_click(&a, (FfMotionInput){0}, (v3){3, 0, 8});
+      ff_play_ground_click(&p, &in, &b, (FfMotionInput){0}, (v3){3, 0, 8});
+    }
     ff_motion_step(&a, stream(step), .1f, &w);
     ff_play_step(&p, &in, &b, stream(step), false, .1f, &w, NULL, &assets);
     assert(!memcmp(&a.pos, &b.pos, sizeof a.pos) && a.jump == b.jump && a.move == b.move && a.has_dest == b.has_dest &&
            a.angle == b.angle);
-    // the press, the stop and the click are read after the world process, so each acts on the next step
+    // the press and the stop are read after the world process, so each acts on the next step
     if (step == 2) assert(a.move == FF_MOVE_FORWARD && a.pos.z == 0);
     if (step == 3) started = a.pos.z > 0;
     if (step == 100) stopped = a.move == FF_MOVE_STAND && a.jump == FF_JUMP_NONE;

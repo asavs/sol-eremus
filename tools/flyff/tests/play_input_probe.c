@@ -3,7 +3,7 @@
 #include "player_motion.h"
 
 // the host's input types, field for field where play_input.h reads them (hz/src/engine/input.h)
-enum { KEY_W, KEY_S, MOUSE_RIGHT, KEY_MAX };
+enum { KEY_W, KEY_S, MOUSE_RIGHT, MOUSE_LEFT, KEY_MAX };
 enum { INPUT_EVENT_KEYDOWN, INPUT_EVENT_KEYUP, INPUT_EVENT_SCROLL };
 typedef struct {
   u32 type;
@@ -91,7 +91,25 @@ static void still_wheel(void) {
   printf("still_wheel_pitch %.6f %.6f\n", ff_camera_pitch(&cam), cam.zoom);
 }
 
+// W's level at the left button's down message, with W held from the frame before and let go in this one, before or
+// after the click
+static void click_levels(void) {
+  const AppInputEvent w_down = {.type = INPUT_EVENT_KEYDOWN, .key = {KEY_W}},
+                      w_up = {.type = INPUT_EVENT_KEYUP, .key = {KEY_W}},
+                      l_down = {.type = INPUT_EVENT_KEYDOWN, .key = {MOUSE_LEFT}};
+  AppInputEvents held = {.len = 1, .events = {w_down}}, up_first = {.len = 2, .events = {w_up, l_down}},
+                 click_first = {.len = 2, .events = {l_down, w_up}};
+  FfKeys a = {0}, b = {0};
+  ff_keys_update(&a, &held);
+  ff_keys_update(&a, &up_first);
+  ff_keys_update(&b, &held);
+  ff_keys_update(&b, &click_first);
+  printf("click_w_level %d %d\n", ff_key_at(&a, &up_first, KEY_W, ff_key_down_message(&up_first, MOUSE_LEFT)) ? 1 : 0,
+         ff_key_at(&b, &click_first, KEY_W, ff_key_down_message(&click_first, MOUSE_LEFT)) ? 1 : 0);
+}
+
 int main(void) {
+  click_levels();
   still_wheel();
   levels("repress", false);
   levels("repress_focus_lost", true);

@@ -7,11 +7,12 @@ typedef struct {
 } FfPick;
 
 enum { FF_INTERACT_IDLE, FF_INTERACT_PRESSED, FF_INTERACT_AUTO, FF_INTERACT_LOOT };
-// next is m_pNextTargetObj, a monster clicked while auto-attack was on (WndWorld.cpp:6911-6915)
+// next is m_pNextTargetObj, a monster clicked while auto-attack was on (WndWorld.cpp:6911-6915); dropped is the
+// left button ControlGround let go of logically while it stays physically down (WndWorldControlPlayer.cpp:151-155)
 typedef struct {
   u32 mode, mob_serial, next_serial;
   i32 mob, next;
-  b32 has_next;
+  b32 has_next, dropped;
   u64 coin;
   f32 hold_at;
 } FfInteraction;
@@ -60,7 +61,7 @@ static FfPick ff_interact_pick(FfPlay *p, EcsWorld *ecs, RendererState *renderer
 }
 
 static void ff_interact_cancel(FfInteraction *i) {
-  *i = (FfInteraction){0};
+  *i = (FfInteraction){.dropped = i->dropped};
 }
 
 // CWndWorld::OnKeyDown: a W, A, S or D press turns auto-attack off and nothing more; the command, a reserved skill and
@@ -84,14 +85,18 @@ static void ff_play_escape(FfPlay *p, FfInteraction *i, FfMotion *m) {
   m->has_dest = false;
 }
 
-// A ground click is ControlPlayer run during the mouse message, between world updates (WndBase.cpp:1324-1331;
-// WndWorld.cpp:6989-6992, 7112): ControlGround drops the button under a held W or S and otherwise sets the
-// destination at once (WndWorldControlPlayer.cpp:151-155, 299-338), so the next world update already moves
-static void ff_play_ground_click(FfMotion *m, v3 at, b32 ahead) {
-  if (!ahead) ff_motion_set_dest(m, at);
+// A ground click is ControlPlayer run during the mouse message, between world updates: it returns at once while a skill
+// request is outstanding (WndWorldControlPlayer.cpp:76), and otherwise runs ControlGround with the keys as of that
+// message (ff_motion_click), so the next world update already moves; a dropped button stays logically up until it is
+// physically let go
+static void ff_play_ground_click(FfPlay *p, FfInteraction *i, FfMotion *m, FfMotionInput keys, v3 at) {
+  if (p->request_slot >= 0) return;
+  keys.locked = keys.locked || ff_play_movement_locked(p);
+  i->dropped = !ff_motion_click(m, keys, at);
 }
 
 static void ff_interact_click(FfInteraction *i, FfPlay *p, FfPick hit) {
+  i->dropped = false;
   // with auto-attack on, another monster becomes the next target and the focus stays (WndWorld.cpp:6378-6383, 6911-6915)
   if (i->mode == FF_INTERACT_AUTO && p->hp > 0 && !hit.coin && hit.mob >= 0 && hit.mob != p->target &&
       (u32)hit.mob < p->count && ff_play_targetable(&p->mobs[hit.mob])) {
@@ -189,6 +194,8 @@ static void ff_play_face(FfPlay *p, FfMotion *m) {
 
 static b32 ff_play_step(FfPlay *p, FfInteraction *i, FfMotion *m, FfMotionInput in, b32 held, f32 speed,
                         const FfMotionWorld *w, EcsWorld *ecs, AssetSystem *assets) {
+  if (!held) i->dropped = false;
+  held = held && !i->dropped;
   if (ff_play_arrive(p, m->pos)) {
     m->has_dest = false;
     if (m->jump == FF_JUMP_NONE) m->move = FF_MOVE_STAND;
@@ -246,7 +253,6 @@ static b32 ff_play_step(FfPlay *p, FfInteraction *i, FfMotion *m, FfMotionInput 
   } else {
     m->locked = in.locked;
     if (in.clear) m->has_dest = false;
-    if (in.click && !in.ahead) ff_motion_set_dest(m, in.click_at);
   }
   p->jumping = m->jump != FF_JUMP_NONE;
   return died;

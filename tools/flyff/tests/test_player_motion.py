@@ -272,6 +272,12 @@ class PlayerMotionTests(unittest.TestCase):
         self.assertAlmostEqual(v["drag_release"][0][0], 2, places=5)
         self.assertAlmostEqual(v["drag_release_w"][0][1], -30, places=5)
 
+    def test_the_click_message_reads_keys_as_the_messages_before_it_left_them(self):
+        # v15 acts on each message as it arrives (WndBase.cpp:1153-1156): W let go before the click is up for the
+        # click's ControlGround, and W let go after it is still down there
+        v = run_probe("play_input_probe.c", "player_motion.h", "play_input.h")
+        self.assertEqual(v["click_w_level"][0], [0, 1])
+
     def test_a_held_right_button_without_motion_is_not_a_drag(self):
         # the wheel only changes zoom and the drag's pitch clamp needs a motion message (WndWorld.cpp:7346-7387, 7515-7519,
         # 7539, 7580-7584): at zoom 6 and stored pitch 56 with the right button held still, + then - leaves pitch 80

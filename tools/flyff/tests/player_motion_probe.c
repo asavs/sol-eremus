@@ -326,11 +326,13 @@ int main(void) {
   printf("degree_diagonal %.6f\ndegree_west %.6f\n", diagonal, m.angle);
   // already running at SetAngle(12), 11.997070, a click whose GetDegree is 11 is a void TURNMOVE
   m = ff_motion_start((v3){0}, 0);
-  ff_motion_step(&m, (FfMotionInput){.click = true, .click_at = {50 * m_sinf(12.5f * (f32)M_PI / 180), 0,
-                                                                 50 * m_cosf(12.5f * (f32)M_PI / 180)}}, SPEED, &w);
+  ff_motion_process(&m, SPEED, &w);
+  ff_motion_click(&m, (FfMotionInput){0},
+                  (v3){50 * m_sinf(12.5f * (f32)M_PI / 180), 0, 50 * m_cosf(12.5f * (f32)M_PI / 180)});
   ff_motion_step(&m, (FfMotionInput){0}, SPEED, &w);
   f32 running = m.angle;
-  ff_motion_step(&m, (FfMotionInput){.click = true, .click_at = {m.pos.x + 2.1f, 0, m.pos.z + 10.1f}}, SPEED, &w);
+  ff_motion_process(&m, SPEED, &w);
+  ff_motion_click(&m, (FfMotionInput){0}, (v3){m.pos.x + 2.1f, 0, m.pos.z + 10.1f});
   ff_motion_step(&m, (FfMotionInput){0}, SPEED, &w);
   printf("turnmove_running %.6f\nturnmove_same_degree %.6f\n", running, m.angle);
 

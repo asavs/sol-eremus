@@ -53,9 +53,11 @@ class PlayInteractTests(unittest.TestCase):
         self.run_probe("dispatch")
 
     def test_a_ground_click_moves_on_the_first_world_update_after_its_message(self):
-        # flat ground, a click from z 50 toward 55: the mouse message sets the destination, so the next update ends at
-        # 50.1 with the button still held; a held W or S drops the click (WndWorld.cpp:6989-6992, 7112;
-        # WndWorldControlPlayer.cpp:151-155, 299-338)
+        # flat ground, a click from z 50 toward 55: the mouse message runs ControlGround, so the next update ends at
+        # 50.1 with the button still held; W down at the message drops the button and the click and sends FORWARD, so
+        # the held W runs on with L physically down; Space down at the message jumps and clears the point; an
+        # outstanding request returns first (WndWorld.cpp:6989-6992, 7112; WndWorldControlPlayer.cpp:76, 151-155,
+        # 299-338, 383-402, 468-498, 548-553)
         self.run_probe("click")
 
     def test_a_skill_shortcut_is_a_request_that_starts_only_when_accepted(self):
