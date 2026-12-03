@@ -78,8 +78,9 @@ def write_project(pack, selection, project):
     src = ROOT / "src" / "flyff"
     shutil.copyfile(HERE / "hzproject.hzt", project / "hzproject.hzt")
     shutil.copytree(HERE / "shaders", project / "shaders")
+    shutil.copytree(HERE / "net_tests", project / "tests")
     shutil.copyfile(src / "flyff.c.in", private.parent / "flyff.c")
-    headers = ["world.h", "models.h", "media.h", "browser_ready.h"]
+    headers = ["world.h", "models.h", "media.h", "browser_ready.h", "town_net.h"]
     playable = "gameplay" in selection
     tables = {}
     hud_refs, equipment_keys, textures = set(), set(), []
@@ -93,7 +94,7 @@ def write_project(pack, selection, project):
         from .tutorial_data import prepare_tutorial
         from .items import prepare_items, prepare_shops
         from .quests import prepare_quests
-        headers.extend(["items.h", "play_items.h", "navigation.h", "collision.h", "play_interact.h", "play_sim.h", "play_hud.h", "play_equipment.h",
+        headers.extend(["town.h", "npc_data.h", "play_data.h", "items.h", "play_items.h", "navigation.h", "collision.h", "play_interact.h", "play_sim.h", "play_hud.h", "play_equipment.h",
                         "play_controls.h", "tutorial.h", "guide.h", "guide_applets.h",
                         "guide_npcs.h", "quests.h", "npcs.h", "effects.h", "parity.h",
                         "stats.h", "skills.h", "buffs.h", "build_ui.h"])

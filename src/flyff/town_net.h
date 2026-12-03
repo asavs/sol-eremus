@@ -1,0 +1,183 @@
+// The avatar ghost Flaris replicates and the input its owner sends: the server owns every value here
+#pragma once
+
+#include "lib/reflect.h"
+#include "lib/hzmath.h"
+#include "ecs/ecs.h"
+#include "netcode/netcode.h"
+
+#define FF_TOWN_PROTOCOL 0x46465457u
+#define FF_TOWN_PORT 4470
+#define FF_TOWN_PLAYERS 16
+#define FF_TOWN_BAG 42      // FF_INVENTORY_MAX
+#define FF_TOWN_BANK 126    // FF_BANK_SLOTS * FF_BANK_MAX
+#define FF_TOWN_BANKS 3
+#define FF_TOWN_PARTS 31    // FF_PARTS_MAX
+#define FF_TOWN_QUESTS 32   // quests in progress the log carries (CMover holds 100)
+#define FF_TOWN_DONE 300    // FF_MAX_COMPLETE_QUEST
+#define FF_TOWN_FEED 16
+#define FF_TOWN_DROPS 16
+
+// requests: FfInput.op, with a..d its arguments
+enum {
+  FF_REQ_NONE = 0,
+  FF_REQ_BUY,        // a npc, b its stock row in ff_shop_items, d count (OnBuyItem)
+  FF_REQ_SELL,       // a npc, b bag slot, c count (OnSellItem)
+  FF_REQ_USE,        // a bag slot: equip or consume (DoUseItem)
+  FF_REQ_TAKE_OFF,   // a part
+  FF_REQ_BANK_PUT,   // a npc, b bank, c bag slot, d count
+  FF_REQ_BANK_GET,   // a npc, b bank, c bank slot, d count
+  FF_REQ_BANK_PENYA, // a npc, b bank, c Penya as i32 bits: positive deposits
+  FF_REQ_QUEST_BEGIN, // a npc, b quest (__QuestBeginYes)
+  FF_REQ_QUEST_END,   // a npc, b quest (__QuestEndComplete)
+  FF_REQ_KILL,        // a mover id the client's combat killed
+  FF_REQ_PICKUP,      // a drop serial
+  FF_REQ_COUNT,
+};
+
+// FfFeed.kind: what a request did; refusals carry the v15 text id in a
+enum {
+  FF_FEED_REFUSED = 1, // a FF_TID_*, b the request
+  FF_FEED_ITEM,        // a item, b count gained (negative: lost)
+  FF_FEED_PENYA,       // b the change
+  FF_FEED_EXP,         // b experience gained
+  FF_FEED_LEVEL,       // b the new level
+  FF_FEED_QUEST,       // a quest, b FF_QS_* it reached
+  FF_FEED_EQUIP,       // a item, b part
+};
+
+// the refusals the server reports (the TID a v15 client shows)
+enum {
+  FF_TID_INVALID = 1,
+  FF_TID_RANGE,             // IsCloseNpc failed: the request is dropped silently in v15
+  FF_TID_LACKMONEY,         // TID_GAME_LACKMONEY
+  FF_TID_LACKSPACE,         // TID_GAME_LACKSPACE
+  FF_TID_QUEST_CONDITION,
+  FF_TID_QUEST_NOSPACE,     // TID_QUEST_NOINVENTORYSPACE
+  FF_TID_CANNOT_EQUIP,
+  FF_TID_TOOFAST,
+};
+
+// Penya, the bag and the consumable timers: CMover::m_dwGold and m_Inventory, its owner only
+ECS_COMPONENT_TYPEDEF(FfPurse);
+HZ_REFLECT()
+NET_COMPONENT(.owner = NET_OWNER_ONLY)
+typedef struct FfPurse {
+  i32 penya;
+  u32 item[FF_TOWN_BAG];
+  i32 count[FF_TOWN_BAG];
+  i32 hitpoint[FF_TOWN_BAG];
+  f32 cool_until[4];
+  f32 maintain_until[2];
+} FfPurse;
+
+// the three bank slots of CMover::m_Bank and their Penya, its owner only
+ECS_COMPONENT_TYPEDEF(FfBank);
+HZ_REFLECT()
+NET_COMPONENT(.owner = NET_OWNER_ONLY)
+typedef struct FfBank {
+  i32 penya[FF_TOWN_BANKS];
+  u32 item[FF_TOWN_BANK];
+  i32 count[FF_TOWN_BANK];
+  i32 hitpoint[FF_TOWN_BANK];
+} FfBank;
+
+// what the avatar wears: every viewer draws it
+ECS_COMPONENT_TYPEDEF(FfGear);
+HZ_REFLECT()
+NET_COMPONENT()
+typedef struct FfGear {
+  u32 item[FF_TOWN_PARTS];
+  i32 hitpoint[FF_TOWN_PARTS];
+} FfGear;
+
+// level, experience and the points a level gives
+ECS_COMPONENT_TYPEDEF(FfCharacter);
+HZ_REFLECT()
+NET_COMPONENT()
+typedef struct FfCharacter {
+  i32 level, job, sex;
+  i64 xp;
+  i32 stat_points, skill_points;
+} FfCharacter;
+
+// CMover::m_aQuest and m_aCompleteQuest, its owner only
+ECS_COMPONENT_TYPEDEF(FfQuestLog);
+HZ_REFLECT()
+NET_COMPONENT(.owner = NET_OWNER_ONLY)
+typedef struct FfQuestLog {
+  u32 count, done_count;
+  u16 id[FF_TOWN_QUESTS];
+  i8 state[FF_TOWN_QUESTS];
+  u8 patrol[FF_TOWN_QUESTS];
+  u16 time[FF_TOWN_QUESTS];
+  i16 kills0[FF_TOWN_QUESTS];
+  i16 kills1[FF_TOWN_QUESTS];
+  u16 done[FF_TOWN_DONE];
+} FfQuestLog;
+
+// the Penya a kill dropped, waiting for its owner to pick it up
+ECS_COMPONENT_TYPEDEF(FfDrops);
+HZ_REFLECT()
+NET_COMPONENT(.owner = NET_OWNER_ONLY)
+typedef struct FfDrops {
+  u32 next_serial;
+  u32 serial[FF_TOWN_DROPS];
+  i32 amount[FF_TOWN_DROPS];
+  f32 x[FF_TOWN_DROPS], y[FF_TOWN_DROPS], z[FF_TOWN_DROPS];
+  f32 expires[FF_TOWN_DROPS];
+} FfDrops;
+
+// results land here as state: the newest FF_TOWN_FEED entries; a client shows what advanced seq
+ECS_COMPONENT_TYPEDEF(FfFeed);
+HZ_REFLECT()
+NET_COMPONENT(.owner = NET_OWNER_ONLY)
+typedef struct FfFeed {
+  u32 seq;
+  u32 kind[FF_TOWN_FEED];
+  u32 a[FF_TOWN_FEED];
+  i32 b[FF_TOWN_FEED];
+} FfFeed;
+
+// where the avatar stands: the owner reports it in its input, the server bounds it
+ECS_COMPONENT_TYPEDEF(FfBody);
+HZ_REFLECT()
+NET_COMPONENT()
+typedef struct FfBody {
+  v3 pos;
+  f32 yaw;
+} FfBody;
+
+// the client's tick: where it stands and at most one request
+ECS_COMPONENT_TYPEDEF(FfInput);
+HZ_REFLECT()
+NET_INPUT()
+typedef struct FfInput {
+  v3 pos;
+  NET_F(.quant = 10000) f32 yaw;
+  NET_F(.max = 1) NetInputEvent request;
+  u32 op; // FF_REQ_*
+  u32 a, b, c, d;
+} FfInput;
+
+// the server's bookkeeping of an avatar: never sent
+ECS_COMPONENT_TYPEDEF(FfAvatar);
+HZ_REFLECT()
+typedef struct FfAvatar {
+  u32 connection, slot, rng;
+  f32 budget; // metres the next inputs may move
+  f64 last_kill;
+} FfAvatar;
+
+NET_GHOST(.mode = NET_GHOST_OWNER_PREDICTED, .input = FfInput, .position = body.pos)
+typedef struct FfAvatarGhost {
+  FfBody body;
+  FfGear gear;
+  FfCharacter character;
+  FfPurse purse;
+  FfBank bank;
+  FfQuestLog quests;
+  FfDrops drops;
+  FfFeed feed;
+  NET_LOCAL FfAvatar avatar;
+} FfAvatarGhost;

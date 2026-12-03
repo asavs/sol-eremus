@@ -147,22 +147,22 @@ int main(void) {
   FfPlayCoin drop = {.serial = 5, .amount = 12, .expires = p.time + 50, .pos = (v3){0, 0, -30}};
   bind(&drop.model, drop.pos, .2f);
   p.coins = &drop;
-  p.penya = 0;
+  p.picked_count = 0;
   p.time = p.attack_ready + .01f;
   ff_interact_click(&in, &p, (FfPick){.coin = 5});
   assert(in.mode == FF_INTERACT_LOOT && p.target == -1);
-  assert(ff_interact_step(&in, &p, false, &destination) && destination.z == -30 && p.penya == 0);
+  assert(ff_interact_step(&in, &p, false, &destination) && destination.z == -30 && p.picked_count == 0);
   p.time = p.attack_ready;
   p.position = drop.pos;
   assert(!ff_interact_step(&in, &p, false, &destination) && in.mode == FF_INTERACT_IDLE);
-  assert(p.penya == 12 && drop.amount == 0);
+  assert(p.picked_count == 1 && p.picked[0] == 5 && drop.amount == 0);
 
   FfPlayCoin gone = {.serial = 6, .amount = 4, .expires = p.time - 1, .pos = (v3){0, 0, -2}};
   bind(&gone.model, gone.pos, .2f);
   p.coins = &gone;
   ff_interact_click(&in, &p, (FfPick){.coin = 6});
   assert(in.mode == FF_INTERACT_LOOT);
-  assert(!ff_interact_step(&in, &p, false, &destination) && in.mode == FF_INTERACT_IDLE && p.penya == 12);
+  assert(!ff_interact_step(&in, &p, false, &destination) && in.mode == FF_INTERACT_IDLE && p.picked_count == 1);
 
   ff_interact_click(&in, &p, (FfPick){.mob = 0});
   ff_interact_click(&in, &p, (FfPick){.mob = -1});
@@ -173,13 +173,17 @@ int main(void) {
   ff_play_revive(&p);
   assert(p.hp > 0);
 
-  FfPlayCoin *key = calloc(1, sizeof *key);
-  *key = (FfPlayCoin){.serial = 7, .amount = 3, .expires = p.time + 10, .pos = (v3){0, 0, -1}};
+  p.coins = NULL;
+  ff_play_place_coin(&p, 7, 3, (v3){0, 0, -1});
+  FfPlayCoin *key = p.coins;
+  assert(key && key->serial == 7 && key->amount == 3);
   bind(&key->model, key->pos, .2f);
-  p.coins = key;
-  p.position = (v3){0};
+  p.position = key->pos;
   p.time = p.attack_ready;
-  assert(ff_play_pickup(&p) && p.penya == 15 && key->amount == 0);
+  assert(ff_play_pickup(&p) && p.picked_count == 2 && p.picked[1] == 7 && key->amount == 0);
+  i64 earned = p.earned_xp;
+  ff_play_gain(&p, 1);
+  assert(p.earned_xp == earned + 1);
   p.stat_points = 1;
   assert(ff_play_allocate(&p, 1));
   ff_play_tick(&p, NULL, &assets, p.position, 0);

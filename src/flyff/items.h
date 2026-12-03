@@ -44,9 +44,7 @@ typedef struct FfItems {
   FfItemElem equip[FF_PARTS_MAX];
   FfItemContainer bank[FF_BANK_SLOTS];
   i32 bank_penya[FF_BANK_SLOTS];
-  i32 *penya;
-  void (*on_change)(void *context, CString event, u32 item, i32 count);
-  void *change_context;
+  i32 penya;
   f32 cool_until[4], maintain_until[2];
 } FfItems;
 
@@ -76,13 +74,9 @@ static u32 ff_item_id(CString symbol) {
   return 0;
 }
 
-static void ff_items_init(FfItems *s, i32 *penya) {
-  *s = (FfItems){.penya = penya, .bag.size = FF_INVENTORY_MAX};
+static void ff_items_init(FfItems *s) {
+  *s = (FfItems){.bag.size = FF_INVENTORY_MAX};
   for (u32 i = 0; i < FF_BANK_SLOTS; ++i) s->bank[i].size = FF_BANK_MAX;
-}
-
-static void ff_items_notify(FfItems *s, CString event, u32 item, i32 count) {
-  if (s->on_change && count) s->on_change(s->change_context, event, item, count);
 }
 
 // CItemContainer::Find: first slot holding the item, or -1
@@ -161,7 +155,6 @@ static i32 ff_items_remove(FfItemContainer *c, u32 item, i32 count) {
 static b32 ff_items_create(FfItems *s, u32 item, i32 count) {
   const FfItemProp *p = ff_item_prop(item);
   if (!p || !ff_items_add(&s->bag, item, count, (i32)p->endurance)) return false;
-  ff_items_notify(s, "item_add", item, count);
   return true;
 }
 
@@ -176,18 +169,16 @@ static i32 ff_items_quest_count(const FfItems *s, u32 item) {
 // CMover::RemoveItemA (MoverParam.cpp:3627); count -1 removes every one (RemoveAllItem)
 static i32 ff_items_quest_remove(FfItems *s, u32 item, i32 count) {
   i32 n = ff_items_remove(&s->bag, item, count < 0 ? 0x7fffffff : count);
-  ff_items_notify(s, "item_remove", item, n);
   return n;
 }
 
-static i32 ff_items_penya(const FfItems *s) { return *s->penya; }
+static i32 ff_items_penya(const FfItems *s) { return s->penya; }
 
 // CMover::AddGold: refuses a change that would overflow or go below zero
 static b32 ff_items_add_penya(FfItems *s, i32 delta) {
-  i64 next = (i64)*s->penya + delta;
+  i64 next = (i64)s->penya + delta;
   if (next < 0 || next > 2147483647) return false;
-  *s->penya = (i32)next;
-  if (delta && s->on_change) s->on_change(s->change_context, "penya", 0, delta);
+  s->penya = (i32)next;
   return true;
 }
 
@@ -221,7 +212,6 @@ static b32 ff_items_unequip(FfItems *s, i32 part) {
     if (s->bag.slots[i].item) continue;
     s->bag.slots[i] = *e;
     *e = (FfItemElem){0};
-    ff_items_notify(s, "item_add", s->bag.slots[i].item, s->bag.slots[i].count);
     return true;
   }
   return false;
@@ -243,7 +233,6 @@ static b32 ff_items_equip(FfItems *s, u32 slot, FfItemsWearer w) {
   if (!ff_items_unequip(s, p->parts)) return false;
   s->equip[p->parts] = s->bag.slots[slot];
   s->bag.slots[slot] = (FfItemElem){0};
-  ff_items_notify(s, "item_remove", p->id, s->equip[p->parts].count);
   return true;
 }
 
@@ -302,7 +291,6 @@ static b32 ff_items_use(FfItems *s, u32 slot, FfItemsWearer w) {
   // CItemElem::UseItem (Item.cpp:272): a bPermanence item is never spent
   if (p->permanence) return true;
   ff_items_take(&s->bag, slot, 1);
-  ff_items_notify(s, "item_remove", p->id, 1);
   return true;
 }
 
@@ -318,7 +306,7 @@ static i32 ff_items_buy(FfItems *s, const FfShopItem *it, i32 count) {
   if (!p || count < 1) return 0;
   count = MIN(count, it->count);
   i32 cost = MAX(1, (i32)p->cost);
-  count = MIN(count, *s->penya / cost);
+  count = MIN(count, s->penya / cost);
   if (count <= 0 || !ff_items_create(s, p->id, count)) return 0;
   ff_items_add_penya(s, -cost * count);
   return count;
@@ -334,11 +322,9 @@ static i32 ff_items_sell(FfItems *s, u32 slot, i32 count) {
     return 0;
   count = MIN(count, e->count);
   i32 each = MAX(1, (i32)(p->cost / 4));
-  if ((i64)*s->penya + (i64)each * count >= 2100000000) return 0;
-  u32 item = e->item;
+  if ((i64)s->penya + (i64)each * count >= 2100000000) return 0;
   ff_items_add_penya(s, each * count);
   ff_items_take(&s->bag, slot, count);
-  ff_items_notify(s, "item_remove", item, count);
   return count;
 }
 
@@ -351,9 +337,7 @@ static i32 ff_items_bank_put(FfItems *s, u32 bank, u32 slot, i32 count) {
       (p->parts == FF_PARTS_RIDE && p->job == FF_JOB_VAGRANT)) return 0;
   count = MAX(1, MIN(count, e->count));
   if (!ff_items_add(&s->bank[bank], e->item, count, e->hitpoint)) return 0;
-  u32 item = e->item;
   ff_items_take(&s->bag, slot, count);
-  ff_items_notify(s, "item_remove", item, count);
   return count;
 }
 
@@ -363,16 +347,14 @@ static i32 ff_items_bank_get(FfItems *s, u32 bank, u32 slot, i32 count) {
   FfItemElem *e = &s->bank[bank].slots[slot];
   count = MAX(1, MIN(count, e->count));
   if (ff_items_used(&s->bag) >= (i32)s->bag.size || !ff_items_add(&s->bag, e->item, count, e->hitpoint)) return 0;
-  u32 item = e->item;
   ff_items_take(&s->bank[bank], slot, count);
-  ff_items_notify(s, "item_add", item, count);
   return count;
 }
 
 // CDPSrvr::OnPutGoldBank / OnGetGoldBank (DPSrvr.cpp:3846, 3898); a positive amount deposits
 static b32 ff_items_bank_penya(FfItems *s, u32 bank, i32 amount) {
   if (bank >= FF_BANK_SLOTS || !amount) return false;
-  i32 move = amount > 0 ? MIN(amount, *s->penya) : -MIN(-amount, s->bank_penya[bank]);
+  i32 move = amount > 0 ? MIN(amount, s->penya) : -MIN(-amount, s->bank_penya[bank]);
   if ((i64)s->bank_penya[bank] + move > 2147483647 || !ff_items_add_penya(s, -move)) return false;
   s->bank_penya[bank] += move;
   return true;

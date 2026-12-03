@@ -1,0 +1,21 @@
+// The Flaris test composition root: hz/hzbuild test run --filter ff_ --no-gpu (in the prepared project)
+#include "tests/test_framework.h"
+#include "hz_engine.h"
+#include "host/host.h"
+
+// the test engine library has no host channel; the app's browser-ready message links against these
+b32 hz_host_send(u32 tag, const void *payload, u32 payload_size, HzHostBytes tail, u32 request_id, u32 flags) {
+  UNUSED(tag), UNUSED(payload), UNUSED(payload_size), UNUSED(tail), UNUSED(request_id), UNUSED(flags);
+  return false;
+}
+HzHostRequest hz_host_request(u32 tag, const void *payload, u32 payload_size, HzHostBytes tail, f64 timeout_s) {
+  UNUSED(tag), UNUSED(payload), UNUSED(payload_size), UNUSED(tail), UNUSED(timeout_s);
+  return (HzHostRequest){0};
+}
+
+void test_app_register(void) {
+  extern void app_register_types(void);
+  app_register_types();
+  REGISTER_TEST_MULTICORE(test_ff_town_refusals);
+  REGISTER_TEST_MULTICORE(test_ff_town_vagrant);
+}

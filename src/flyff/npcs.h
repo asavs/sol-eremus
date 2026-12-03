@@ -12,29 +12,7 @@
 #include "items.h"
 #include "quests.h"
 
-typedef struct { CString caption; u32 id; CString symbol; } FfNpcMenu;
-typedef struct {
-  u32 type_id, index;
-  v3 position;
-  CString key, name;
-  i32 portrait, portrait_w, portrait_h;
-  u32 first_menu, menu_count;
-  b32 character;
-  i32 script;
-  u32 source_quests;
-} FfNpc;
-typedef struct { CString name; u32 first_fn, fn_count; } FfNpcScript;
-typedef struct { u32 key, first_op, op_count; CString needs; } FfNpcFn;
-typedef struct { i32 op, a, b; } FfNpcOp;
-typedef struct { i32 x, y, w, h; } FfNpcRect;
-typedef struct {
-  i32 plate, w, h;
-  CString title, group;
-  FfNpcRect text, keys, portrait, enter, group_rect;
-  i32 enter_tex[4];
-} FfNpcDialogWindow;
-enum { FF_NPC_SAY, FF_NPC_ADDKEY, FF_NPC_SPEAK, FF_NPC_EXIT, FF_NPC_LAUNCHQUEST, FF_NPC_REMOVEALLKEY, FF_NPC_REMOVEKEY };
-#include "private/npcs.inc"
+#include "npc_data.h"
 
 enum { FF_NPC_PAGES = 8, FF_NPC_PAGE_TEXT = 1200, FF_NPC_KEYS = 32, FF_NPC_MENU_MAX = 32, FF_NPC_Z = 600 };
 
@@ -58,6 +36,7 @@ typedef struct {
   u32 buff_request;
   // the quest half: the character's quests, the dwParam2 of the running script, answer buttons and the two quest lists
   FfQuests *quests;
+  FfTownAsks *asks;
   u32 quest;
   FfNpcKey answers[FF_NPC_ANSWERS];
   i32 answer_count, answer_hover;
@@ -272,6 +251,7 @@ static void ff_npc_quest_begin_yes(FfNpcs *n, FfApplets *a, u32 quest, i32 depth
   if (!q || !ff_quest_begin_condition(q, quest)) return;
   ff_npc_say_quest(n, quest, FF_QSAY_BEGIN_YES);
   ff_quest_run(q, quest);
+  ff_town_ask(n->asks, FF_REQ_QUEST_BEGIN, (u32)n->dialog_npc, quest, 0, 0);
   ff_npc_remove_all_keys(n);
   ff_npc_run(n, a, "#addKey", 0, depth + 1);
   ff_npc_send_quest_lists(n, false, &n->lists);
@@ -293,6 +273,7 @@ static void ff_npc_quest_end_complete(FfNpcs *n, FfApplets *a, u32 quest, i32 de
     n->dialog_npc = -1;
     return;
   }
+  ff_town_ask(n->asks, FF_REQ_QUEST_END, (u32)n->dialog_npc, quest, 0, 0);
   ff_npc_run(n, a, "#questEndComplete", quest, depth + 1);
   ff_npc_quest_end(n, a, quest, true, depth);
 }

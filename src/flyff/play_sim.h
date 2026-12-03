@@ -1,7 +1,7 @@
 #ifndef FLYFF_PLAY_SIM_H
 #define FLYFF_PLAY_SIM_H
 
-#include "private/play.inc"
+#include "play_data.h"
 
 enum { FF_CUE_ATTACK, FF_CUE_HIT, FF_CUE_DIE, FF_CUE_LEVEL };
 enum { FF_MOB_EMPTY, FF_MOB_IDLE, FF_MOB_CHASE, FF_MOB_RETURN, FF_MOB_CORPSE };
@@ -32,7 +32,7 @@ typedef struct {
   u64 coin_serial;
   Allocator *allocator;
   u32 count, seed, scatter_seed;
-  i32 penya;
+  u32 picked[8], picked_count; // coin serials taken since the runtime last turned them into requests
   i32 target, level, hp, mp, fp, max_hp, max_mp, max_fp, stat_points, skill_points;
   i32 strength, stamina, dexterity, intelligence;
   i32 adj_str, adj_sta, adj_dex, adj_int, adj_hp_max, adj_mp_max, adj_fp_max;
@@ -285,19 +285,13 @@ static f32 ff_play_drop_offset(FfPlay *s) {
   return (f32)((s->scatter_seed>>16)&32767u)*(2.f/32767.f)-1;
 }
 
-static void ff_play_drop_gold(FfPlay *s, FfPlayMob *m, i32 delta) {
-  i32 chance=delta<=1 ? 100 : delta==2 ? 80 : delta<=4 ? 60 : delta<=7 ? 30 : 10;
-  if ((i32)ff_play_roll(s,100)>=chance) return;
-  i32 min=m->spec->gold_min, max=m->spec->gold_max;
-  i32 amount=min+(max>min ? (i32)ff_play_roll(s,(u32)(max-min)) : 0);
-  amount=amount*(delta<=2 ? 100 : delta<=4 ? 80 : delta<=7 ? 65 : 50)/100;
-  if (!amount) return;
-  v3 pos=m->pos;
+// a Penya drop the server rolled for this player's kill, scattered around where it landed
+static void ff_play_place_coin(FfPlay *s, u64 serial, i32 amount, v3 pos) {
   pos.x+=ff_play_drop_offset(s);
   pos.z-=ff_play_drop_offset(s);
   if (!flyff_world_height(pos.x,pos.z,&pos.y)) return;
   FfPlayCoin *coin=ALLOC_ARRAY(s->allocator,FfPlayCoin,1);
-  *coin=(FfPlayCoin){.next=s->coins,.serial=++s->coin_serial,.amount=amount,.expires=s->time+180,.pos=pos};
+  *coin=(FfPlayCoin){.next=s->coins,.serial=serial,.amount=amount,.expires=s->time+180,.pos=pos};
   s->coins=coin;
 }
 
@@ -310,9 +304,9 @@ static b32 ff_play_coin_in_range(const FfPlay *s, const FfPlayCoin *c) {
 }
 
 static b32 ff_play_take_coin(FfPlay *s, FfPlayCoin *c) {
-  if (!c || ff_play_movement_locked(s) || !ff_play_coin_live(s,c) ||
-      !ff_play_coin_in_range(s,c) || c->amount > 2147483647-s->penya) return false;
-  s->penya += c->amount;
+  if (!c || ff_play_movement_locked(s) || !ff_play_coin_live(s,c) || !ff_play_coin_in_range(s,c) ||
+      s->picked_count == ARRAY_SIZE(s->picked)) return false;
+  s->picked[s->picked_count++] = (u32)c->serial;
   c->amount = 0;
   return true;
 }
@@ -368,13 +362,6 @@ static void ff_play_strike(FfPlay *s, FfPlayMob *m, const FfSkillSpec *k) {
   ff_play_emit(s,m->spec->id,FF_CUE_DIE,m->motion,ff_player_spec.id);
   if (s->target>=0 && &s->mobs[s->target]==m) s->target = -1;
   ++s->kills;
-  i32 delta = s->level-m->level;
-  ff_play_drop_gold(s,m,delta);
-  if (v3_distancesq(s->position,m->pos)<64*64) {
-    f64 fraction = delta<=0 ? 1 : delta<=2 ? .7 : delta<=4 ? .4 : .1;
-    i64 award = (i64)(m->spec->xp*fraction);
-    ff_play_gain(s,MIN(award,ff_level_specs[s->level].cap));
-  }
 }
 
 static void ff_play_impact(FfPlay *s) {

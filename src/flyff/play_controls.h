@@ -27,11 +27,7 @@ static i32 ff_qh_empty_slots(void *c) {
 static b32 ff_qh_create_item(void *c, u32 item, i32 count) { return ff_items_create(&((FlyffRuntime *)c)->items.items, item, count); }
 static void ff_qh_remove_item(void *c, u32 item, i32 count) { ff_items_quest_remove(&((FlyffRuntime *)c)->items.items, item, count); }
 static void ff_qh_add_gold(void *c, i32 amount) { ff_items_add_penya(&((FlyffRuntime *)c)->items.items, amount); }
-static void ff_qh_add_exp(void *c, i64 amount) {
-  FlyffRuntime *s = c;
-  s->quest_exp += amount;
-  ff_play_gain(&s->play, amount);
-}
+static void ff_qh_add_exp(void *c, i64 amount) { ((FlyffRuntime *)c)->quest_exp += amount; }
 static void ff_qh_add_skill_points(void *c, i32 amount) { ((FlyffRuntime *)c)->play.skill_points += amount; }
 static u32 ff_qh_random(void *c, u32 bound) {
   FlyffRuntime *s = c;
@@ -46,7 +42,7 @@ static void ff_qh_event(void *c, CString kind, u32 quest, i32 a, i32 b) {
 
 static void ff_game_cue(void *context, u32 actor, i32 cue, CString motion, u32 attacker) {
   FlyffRuntime *s = context;
-  if (cue == FF_CUE_DIE && actor != ff_player_spec.id) ff_quests_on_kill(&s->quests, actor);
+  if (cue == FF_CUE_DIE && actor != ff_player_spec.id) ff_town_ask(&s->asks, FF_REQ_KILL, actor, 0, 0, 0);
   if (cue == FF_CUE_LEVEL) {
     ff_media_level(&s->media);
     log_info("Flaris: level %; % stat points", fmt_i32(s->play.level), fmt_i32(s->play.stat_points));
@@ -58,6 +54,78 @@ static void ff_game_cue(void *context, u32 actor, i32 cue, CString motion, u32 a
   if (cue == FF_CUE_HIT) {
     if (attacker == ff_player_spec.id) ff_media_impact(&s->media, s->play.weapon_id);
     else ff_media_mob_impact(&s->media, attacker);
+  }
+}
+
+// main lane, before the netcode samples input: the owned avatar's input, then what the server says it holds
+static void ff_town_client(FlyffRuntime *s) {
+  if (!s->net) return;
+  for (u32 i = 0; i < s->play.picked_count; ++i) ff_town_ask(&s->asks, FF_REQ_PICKUP, s->play.picked[i], 0, 0, 0);
+  s->play.picked_count = 0;
+  EcsEntity own = 0;
+  ecs_query_foreach(ecs_query(s->ecs, EcsIn(NetGhost), EcsWith(FfInput)), it) {
+    const NetGhost *g = ecs_iter_get_component(&it, NetGhost, 0);
+    for (i32 k = 0; k < it.count; k++)
+      if (g[k].owner == 1 && g[k].id) own = it.entities[k];
+  }
+  if (!own) return;
+  FfInput *in = ecs_component_get_mut(s->ecs, own, FfInput);
+  const FfBody *body = ecs_component_get(s->ecs, own, FfBody);
+  const FfPurse *purse = ecs_component_get(s->ecs, own, FfPurse);
+  const FfBank *bank = ecs_component_get(s->ecs, own, FfBank);
+  const FfGear *gear = ecs_component_get(s->ecs, own, FfGear);
+  const FfCharacter *character = ecs_component_get(s->ecs, own, FfCharacter);
+  const FfQuestLog *log = ecs_component_get(s->ecs, own, FfQuestLog);
+  const FfDrops *drops = ecs_component_get(s->ecs, own, FfDrops);
+  const FfFeed *feed = ecs_component_get(s->ecs, own, FfFeed);
+  if (!in || !body || !purse || !bank || !gear || !character || !log || !drops || !feed) return;
+  if (!s->seen.joined) {
+    // a returning character stands where it left
+    s->seen.joined = true;
+    s->focus = s->play.position = body->pos;
+    s->seen.feed_seq = feed->seq;
+  }
+  NetTick tick = netcode_client_input_tick(netcode_client(s->net));
+  if (tick && tick != s->seen.input_tick) {
+    s->seen.input_tick = tick;
+    in->pos = s->play.position;
+    in->yaw = s->heading;
+    ff_town_ask_send(&s->asks, in);
+  }
+  if (memcmp(&s->seen.purse, purse, sizeof *purse) || memcmp(&s->seen.bank, bank, sizeof *bank) ||
+      memcmp(&s->seen.gear, gear, sizeof *gear)) {
+    s->seen.purse = *purse, s->seen.bank = *bank, s->seen.gear = *gear;
+    ff_town_items_load(&s->items.items, purse, bank, gear);
+    ff_item_ui_stats(&s->items, &s->play);
+  }
+  if (memcmp(&s->seen.quests, log, sizeof *log)) {
+    s->seen.quests = *log;
+    ff_town_quests_load(&s->quests, log, s->quests.host);
+  }
+  for (u32 i = 0; i < FF_TOWN_DROPS; ++i) {
+    b32 known = false;
+    for (u32 k = 0; k < FF_TOWN_DROPS && !known; ++k) known = s->seen.drops[k] == drops->serial[i];
+    if (!drops->serial[i] || known) continue;
+    ff_play_place_coin(&s->play, drops->serial[i], drops->amount[i], (v3){drops->x[i], drops->y[i], drops->z[i]});
+  }
+  for (u32 i = 0; i < FF_TOWN_DROPS; ++i) s->seen.drops[i] = drops->serial[i];
+  for (u32 n = MAX(s->seen.feed_seq, feed->seq > FF_TOWN_FEED ? feed->seq - FF_TOWN_FEED : 0); n < feed->seq; ++n) {
+    u32 at = n % FF_TOWN_FEED;
+    if (feed->kind[at] == FF_FEED_ITEM) ff_item_ui_logged(&s->items, feed->b[at] > 0 ? "item_add" : "item_remove", feed->a[at], feed->b[at] > 0 ? feed->b[at] : -feed->b[at]);
+    if (feed->kind[at] == FF_FEED_PENYA) ff_item_ui_logged(&s->items, "penya", 0, feed->b[at]);
+    if (feed->kind[at] == FF_FEED_EXP) ff_play_gain(&s->play, feed->b[at]);
+    if (feed->kind[at] == FF_FEED_REFUSED)
+      log_info("Flaris: server refused request % (reason %)", fmt_i32(feed->b[at]), fmt_u32(feed->a[at]));
+    if (feed->kind[at] == FF_FEED_QUEST)
+      log_info("Flaris: server quest % state %", fmt_u32(feed->a[at]), fmt_i32(feed->b[at]));
+  }
+  s->seen.feed_seq = feed->seq;
+  // the server's level and experience win over what the feed replayed
+  if (s->play.level != character->level || s->play.xp != character->xp) {
+    s->play.level = character->level;
+    s->play.xp = character->xp;
+    s->play.next_xp = s->play.level < ff_play_cap(&s->play) ? ff_level_specs[s->play.level + 1].xp : 0;
+    ff_play_pools(&s->play, false);
   }
 }
 
@@ -77,7 +145,10 @@ static void ff_play_start_session(FlyffRuntime *s, b32 assist) {
   ff_applets_attach(&s->applets, &s->hud);
   ff_applets_start(&s->applets);
   ff_npcs_init(&s->town);
-  ff_item_ui_start(&s->items, &s->play);
+  s->asks = (FfTownAsks){0};
+  s->seen = (FfTownSeen){0};
+  ff_item_ui_start(&s->items, &s->asks);
+  s->town.asks = &s->asks;
   s->build = (FfBuild){0};
   ff_quests_init(&s->quests, (FfQuestHost){s, ff_qh_level, ff_qh_job, ff_qh_sex, ff_qh_gold, ff_qh_exp_percent, ff_qh_item_count,
                                            ff_qh_skill_level, ff_qh_empty_slots, ff_qh_create_item, ff_qh_remove_item,

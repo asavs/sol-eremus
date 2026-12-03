@@ -229,7 +229,7 @@ static void ff_parity_report(FlyffRuntime *s, f32 cw, f32 ch) {
   ff_par_str(&b, motion);
   sb_append_format(&b, ",\"level\":%,\"job\":\"%\",\"exp\":%,\"penya\":%,\"hp\":%,\"hp_max\":%,\"mp\":%,\"mp_max\":%,"
                    "\"fp\":%,\"fp_max\":%,", fmt_i32(p->level), fmt_cstr(p->assist ? "JOB_ASSIST" : "JOB_VAGRANT"),
-                   fmt_i64(p->xp), fmt_i32(p->penya), fmt_i32(p->hp), fmt_i32(p->max_hp), fmt_i32(p->mp),
+                   fmt_i64(p->xp), fmt_i32(s->items.items.penya), fmt_i32(p->hp), fmt_i32(p->max_hp), fmt_i32(p->mp),
                    fmt_i32(p->max_mp), fmt_i32(p->fp), fmt_i32(p->max_fp));
   ff_build_parity_buffs(&b, &s->build.buffs);
   sb_append_format(&b, "\"stats\":{\"str\":%,\"sta\":%,\"dex\":%,\"int\":%,\"remain_gp\":%},\"skill_points\":%,"

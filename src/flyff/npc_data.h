@@ -1,0 +1,30 @@
+#ifndef FLYFF_NPC_DATA_H
+#define FLYFF_NPC_DATA_H
+
+// the town NPC tables: where each stands, its menus and its dialog scripts
+
+typedef struct { CString caption; u32 id; CString symbol; } FfNpcMenu;
+typedef struct {
+  u32 type_id, index;
+  v3 position;
+  CString key, name;
+  i32 portrait, portrait_w, portrait_h;
+  u32 first_menu, menu_count;
+  b32 character;
+  i32 script;
+  u32 source_quests;
+} FfNpc;
+typedef struct { CString name; u32 first_fn, fn_count; } FfNpcScript;
+typedef struct { u32 key, first_op, op_count; CString needs; } FfNpcFn;
+typedef struct { i32 op, a, b; } FfNpcOp;
+typedef struct { i32 x, y, w, h; } FfNpcRect;
+typedef struct {
+  i32 plate, w, h;
+  CString title, group;
+  FfNpcRect text, keys, portrait, enter, group_rect;
+  i32 enter_tex[4];
+} FfNpcDialogWindow;
+enum { FF_NPC_SAY, FF_NPC_ADDKEY, FF_NPC_SPEAK, FF_NPC_EXIT, FF_NPC_LAUNCHQUEST, FF_NPC_REMOVEALLKEY, FF_NPC_REMOVEKEY };
+#include "private/npcs.inc"
+
+#endif

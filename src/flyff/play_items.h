@@ -44,10 +44,10 @@ typedef struct {
   FfItemEvent log[FF_ITEM_LOG];
   u32 log_seq;
   f32 time;
+  FfTownAsks *asks; // where changes go to the server; the bag above is the server's last word plus this frame's
 } FfItemUi;
 
-static void ff_item_ui_logged(void *context, CString event, u32 item, i32 count) {
-  FfItemUi *u = context;
+static void ff_item_ui_logged(FfItemUi *u, CString event, u32 item, i32 count) {
   FfItemEvent *e = &u->log[u->log_seq % FF_ITEM_LOG];
   *e = (FfItemEvent){.seq = ++u->log_seq, .event = event, .item = item, .count = count};
   const FfItemProp *p = ff_item_prop(item);
@@ -85,39 +85,22 @@ static void ff_item_ui_stats(FfItemUi *u, FfPlay *p) {
   ff_play_pools(p, false);
 }
 
-// a new male Vagrant: BASE_VALUE_TBL g_nSex 0 (Database/1. Database.sql:2741, read by CHARACTER_STR :10358),
-// m_adwEquipment and m_apIndex slots 0..2; the PIN is the session's
-// character PIN, 1234 in every reference run (trace-schema.md character.pin)
-static void ff_item_ui_start(FfItemUi *u, FfPlay *p) {
-  *u = (FfItemUi){.shop_npc = -1, .buy_entry = -1, .sell_slot = -1, .click_src = FF_ITEM_SRC_NONE};
-  ff_items_init(&u->items, &p->penya);
-  u->items.on_change = ff_item_ui_logged;
-  u->items.change_context = u;
+// the panels before the server's first snapshot: an empty bag; the character arrives from ff_town_join.
+// The PIN is the session's character PIN, 1234 in every reference run (trace-schema.md character.pin)
+static void ff_item_ui_start(FfItemUi *u, FfTownAsks *asks) {
+  *u = (FfItemUi){.shop_npc = -1, .buy_entry = -1, .sell_slot = -1, .click_src = FF_ITEM_SRC_NONE, .asks = asks};
+  ff_items_init(&u->items);
   cstr_copy_bounded(u->pin, sizeof u->pin, "1234", 4);
-  static const char *const worn[] = {"II_ARM_M_VAG_SUIT01", "II_ARM_M_VAG_GAUNTLET01", "II_ARM_M_VAG_BOOTS01"};
-  for (u32 i = 0; i < ARRAY_SIZE(worn) && !p->assist; ++i) {
-    const FfItemProp *w = ff_item_prop(ff_item_id((CString)worn[i]));
-    if (w && w->parts >= 0) u->items.equip[w->parts] = (FfItemElem){w->id, 1, (i32)w->endurance};
-  }
-  const FfItemProp *weapon = ff_item_prop(p->weapon_id);
-  if (weapon && weapon->parts >= 0) u->items.equip[weapon->parts] = (FfItemElem){weapon->id, 1, (i32)weapon->endurance};
-  static const struct { const char *symbol; i32 count; } bag[] = {
-    {"II_GEN_FOO_INS_LOLLIPOP", 3}, {"II_GEN_FOO_INS_BISCUIT", 1}, {"II_SYS_BLI_TWO_TOWNBLINKWING", 5}};
-  for (u32 i = 0; i < ARRAY_SIZE(bag); ++i) {
-    const FfItemProp *b = ff_item_prop(ff_item_id((CString)bag[i].symbol));
-    if (b) ff_items_add(&u->items.bag, b->id, bag[i].count, (i32)b->endurance);
-  }
-  ff_item_ui_stats(u, p);
 }
 
 // CNpcChecker::IsCloseNpc (WORLDSERVER/npchecker.cpp:56): the server rechecks for an NPC with that menu
 // inside MAX_LEN_MOVER_MENU (npchecker.h:4, squared metres) whenever a trade or bank packet arrives
-static b32 ff_item_ui_close_npc(u32 menu, v3 player) {
+static i32 ff_item_ui_close_npc(u32 menu, v3 player) {
   for (i32 i = 0; i < FF_NPC_COUNT; ++i)
     for (u32 m = 0; m < ff_npcs[i].menu_count; ++m)
       if (ff_npc_menus[ff_npcs[i].first_menu + m].id == menu && v3_distancesq(ff_npcs[i].position, player) < 1024.0f)
-        return true;
-  return false;
+        return i;
+  return -1;
 }
 
 // ---------- geometry ----------
@@ -286,7 +269,15 @@ static i32 ff_item_ui_buy_max(const FfItemProp *p) {
 }
 
 static void ff_item_ui_use(FfItemUi *u, FfPlay *p, i32 slot) {
-  if (ff_items_use(&u->items, (u32)slot, ff_item_ui_wearer(u, p))) ff_item_ui_stats(u, p);
+  if (!ff_items_use(&u->items, (u32)slot, ff_item_ui_wearer(u, p))) return;
+  ff_item_ui_stats(u, p);
+  ff_town_ask(u->asks, FF_REQ_USE, (u32)slot, 0, 0, 0);
+}
+
+static void ff_item_ui_take_off(FfItemUi *u, FfPlay *p, i32 part) {
+  if (!ff_items_take_off(&u->items, part)) return;
+  ff_item_ui_stats(u, p);
+  ff_town_ask(u->asks, FF_REQ_TAKE_OFF, (u32)part, 0, 0, 0);
 }
 
 static b32 ff_item_ui_trading(const FfApplets *a) {
@@ -311,15 +302,19 @@ static void ff_item_ui_drop(FfItemUi *u, FfApplets *a, FfPlay *p, f32 x, f32 y, 
     return;
   }
   if (src == FF_ITEM_SRC_BAG && target == FF_APP_BANK && ff_item_bank_at(u, a, x, y) >= 0) {
-    if (ff_item_ui_close_npc(FF_MMI_BANKING, p->position)) ff_items_bank_put(&u->items, 0, (u32)index, u->items.bag.slots[index].count);
+    i32 npc = ff_item_ui_close_npc(FF_MMI_BANKING, p->position), count = u->items.bag.slots[index].count;
+    if (npc >= 0 && ff_items_bank_put(&u->items, 0, (u32)index, count))
+      ff_town_ask(u->asks, FF_REQ_BANK_PUT, (u32)npc, 0, (u32)index, (u32)count);
     return;
   }
   if (src == FF_ITEM_SRC_BANK && target == FF_APP_INVENTORY) {
-    if (ff_item_ui_close_npc(FF_MMI_BANKING, p->position)) ff_items_bank_get(&u->items, 0, (u32)index, u->items.bank[0].slots[index].count);
+    i32 npc = ff_item_ui_close_npc(FF_MMI_BANKING, p->position), count = u->items.bank[0].slots[index].count;
+    if (npc >= 0 && ff_items_bank_get(&u->items, 0, (u32)index, count))
+      ff_town_ask(u->asks, FF_REQ_BANK_GET, (u32)npc, 0, (u32)index, (u32)count);
     return;
   }
   if (src == FF_ITEM_SRC_EQUIP && target == FF_APP_INVENTORY && ff_item_bag_at(u, a, x, y) >= 0) {
-    if (ff_items_take_off(&u->items, index)) ff_item_ui_stats(u, p);
+    ff_item_ui_take_off(u, p, index);
     return;
   }
   if (src == FF_ITEM_SRC_BAG && target == FF_APP_INVENTORY && ff_item_equip_at(u, a, x, y) >= 0) {
@@ -347,17 +342,23 @@ static b32 ff_item_ui_click_confirm(FfItemUi *u, FfApplets *a, FfPlay *p, FfPlay
     else if (ff_item_hit(a, top, "WIDC_CANCEL", x, y)) ff_applets_close(a, top);
     else if (ff_item_hit(a, top, "WIDC_OK", x, y)) {
       // CWndConfirmBuy::OnOK (WndShop.cpp:540): a total past the purse is refused before SendBuyItem
-      if (ip && (i64)u->buy_count * MAX(1, (i32)ip->cost) > *u->items.penya)
+      if (ip && (i64)u->buy_count * MAX(1, (i32)ip->cost) > u->items.penya)
         ff_hud_message(hud, p, "You do not have enough Penya.");
-      else if (it && ff_item_ui_close_npc(FF_MMI_TRADE, p->position) && !ff_items_buy(&u->items, it, u->buy_count))
-        ff_hud_message(hud, p, "There is no room in your inventory.");
+      else if (it && u->shop_npc >= 0 && ff_item_ui_close_npc(FF_MMI_TRADE, p->position) >= 0) {
+        if (ff_items_buy(&u->items, it, u->buy_count))
+          ff_town_ask(u->asks, FF_REQ_BUY, (u32)u->shop_npc, (u32)u->buy_entry, 0, (u32)u->buy_count);
+        else
+          ff_hud_message(hud, p, "There is no room in your inventory.");
+      }
       ff_applets_close(a, top);
     }
     return true;
   }
   if (top == FF_APP_CONFIRM_SELL) {
     if (ff_item_hit(a, top, "WIDC_OK", x, y)) {
-      if (ff_item_ui_close_npc(FF_MMI_TRADE, p->position)) ff_items_sell(&u->items, (u32)u->sell_slot, u->sell_count);
+      if (u->shop_npc >= 0 && ff_item_ui_close_npc(FF_MMI_TRADE, p->position) >= 0 &&
+          ff_items_sell(&u->items, (u32)u->sell_slot, u->sell_count))
+        ff_town_ask(u->asks, FF_REQ_SELL, (u32)u->shop_npc, (u32)u->sell_slot, (u32)u->sell_count, 0);
       ff_applets_close(a, top);
     } else if (ff_item_hit(a, top, "WIDC_CANCEL", x, y)) ff_applets_close(a, top);
     return true;
@@ -457,7 +458,7 @@ static b32 ff_item_ui_input(FfItemUi *u, FfApplets *a, FfPlay *p, FfPlayHud *hud
     u->click_time = u->time;
     if (twice && src == FF_ITEM_SRC_EQUIP) {
       // CWndInventory::OnLButtonDblClk (WndField.cpp:2742) -> SendDoEquip(item, part)
-      if (ff_items_take_off(&u->items, index)) ff_item_ui_stats(u, p);
+      ff_item_ui_take_off(u, p, index);
       return true;
     }
     if (twice && src == FF_ITEM_SRC_BAG) {

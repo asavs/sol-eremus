@@ -33,6 +33,7 @@ HZ_APP_API size_t app_state_size(void) { return 1; }
 #include "media.h"
 #include "browser_ready.h"
 #if FF_PLAYABLE
+#include "town.h"
 #include "navigation.h"
 #include "collision.h"
 #include "effects.h"
@@ -91,6 +92,10 @@ typedef struct {
   v3 parity_last;
   FfEffects effects;
   FfBuild build;
+  EcsWorld *server; // a host's authoritative world
+  Netcode *net;
+  FfTownAsks asks;
+  FfTownSeen seen;
 #endif
 } FlyffRuntime;
 
@@ -145,11 +150,16 @@ static FfAppletView ff_applet_view(FlyffRuntime *s) {
                         .strength = p->strength, .stamina = p->stamina, .dexterity = p->dexterity,
                         .intelligence = p->intelligence, .stat_points = p->stat_points,
                         .skill_points = p->skill_points, .attack_min = p->attack_min,
-                        .attack_max = p->attack_max, .defense = p->defense, .penya = p->penya,
+                        .attack_max = p->attack_max, .defense = p->defense, .penya = s->items.items.penya,
                         .xp = p->xp, .next_xp = p->next_xp};
 }
 #include "play_controls.h"
 #include "parity.h"
+#endif
+
+#if FF_PLAYABLE
+// both worlds' tick: the server world runs the town; the client predicts nothing of it
+static void ff_net_simulate(void *user, EcsWorld *w) { ff_town_schedule(w, w == ((FlyffRuntime *)user)->server); }
 #endif
 
 HZ_APP_API void app_init(AppMemory *memory) {
@@ -184,6 +194,22 @@ HZ_APP_API void app_init(AppMemory *memory) {
   ff_media_init(&s->media, &s->allocator, s->assets);
 #if FF_PLAYABLE
   ff_play_start_session(s, false);
+  // the engine's roles: no flag hosts the town server in this process, --join plays on another's
+  NetcodeArgs args;
+  if (netcode_args_parse((u32)hz_arg_count(), hz_argv(), &args, &s->allocator)) {
+    if (args.role == NETCODE_HOST || args.role == NETCODE_SERVER) {
+      s->server = ecs_world_create();
+      ff_town_server_init(s->server, &s->allocator);
+    }
+    s->net = ecs_netcode_init(s->ecs, &(NetcodeDesc){.role = args.role, .world = s->ecs, .server_world = s->server,
+                                                    .registry = &app_netcode_registry, .simulate = ff_net_simulate,
+                                                    .user = s, .protocol_id = FF_TOWN_PROTOCOL,
+                                                    .server = {.port = FF_TOWN_PORT, .replication = {.max_connections = FF_TOWN_PLAYERS, .play_space = FF_TOWN_SPACE}},
+                                                    .client = {.ticket = args.ticket, .ticket_len = args.ticket_len},
+                                                    .dev = args.dev, .alloc = &s->allocator});
+    if (s->net && s->server) ecs_resource_get_mut(s->server, FfTownSide)->srv = netcode_server(s->net);
+  }
+  if (!s->net) log_error("Flaris: the town server did not start; the character cannot change");
 #endif
   log_info("FlyFF local: prepared scene loaded; requesting selected world assets");
 }
@@ -217,6 +243,7 @@ static void scene_step(FlyffRuntime *s, AppMemory *memory) {
   }
   ff_play_controls(s, memory, over_hud);
   if (typing) memcpy(in->buttons, typed_keys, sizeof typed_keys);
+  ff_town_client(s);
   if (s->town.open_window) {
     ff_applets_open(&s->applets, s->town.open_window);
     s->town.open_window = 0;
@@ -237,7 +264,7 @@ static void scene_step(FlyffRuntime *s, AppMemory *memory) {
              fmt_i32((i32)s->focus.x), fmt_i32((i32)s->focus.z), fmt_i32((i32)(s->heading * 57.2958f)),
              fmt_i32((i32)(s->yaw * 57.2958f)), fmt_i32((i32)(s->pitch * 57.2958f)), fmt_i32((i32)s->distance),
              fmt_i32(s->play.hp), fmt_i32(s->play.max_hp), fmt_i32(s->play.level), fmt_i64(s->play.xp),
-             fmt_u32(s->play.kills), fmt_i32(s->play.target), fmt_i32(s->play.penya), fmt_u32(s->applets.open),
+             fmt_u32(s->play.kills), fmt_i32(s->play.target), fmt_i32(s->items.items.penya), fmt_u32(s->applets.open),
              fmt_u32(s->media.unlocked ? 1 : 0));
     if (in->buttons[KEY_W].is_pressed || in->buttons[KEY_S].is_pressed)
       log_info("Flaris: move keys held typing % locked % reset % navigating % dt %", fmt_u32(typing ? 1 : 0),
@@ -301,7 +328,6 @@ static void scene_step(FlyffRuntime *s, AppMemory *memory) {
       break;
     }
   }
-  ff_quests_on_move(&s->quests, 1, s->focus.x, -s->focus.z);
   s->parity_clock += memory->dt;
   if (s->parity_clock >= 0.25f) {
     s->parity_clock = 0;
@@ -445,8 +471,23 @@ static void scene_step(FlyffRuntime *s, AppMemory *memory) {
 HZ_APP_API void app_update_and_render(AppMemory *memory) {
   FlyffRuntime *s = memory->state;
   ui_font_update(s->ui);
+#if FF_PLAYABLE
+  // the netcode's frame: snapshots in, the frame's input, due ticks, input out with the frame's own systems
+  if (s->net) {
+    if (is_main_thread()) ecs_netcode_schedule_receive(s->ecs);
+    lane_sync();
+    ecs_flush(s->ecs, memory->dt);
+  }
+  if (is_main_thread()) scene_step(s, memory);
+  lane_sync();
+  if (s->net) {
+    ecs_netcode_simulate(s->ecs);
+    if (is_main_thread()) ecs_netcode_schedule_send(s->ecs);
+  }
+#else
+  if (is_main_thread()) scene_step(s, memory);
+#endif
   if (is_main_thread()) {
-    scene_step(s, memory);
     ecs_transform_schedule(s->ecs);
     ecs_renderer_schedule(s->ecs);
   }
@@ -487,6 +528,8 @@ void app_shutdown(AppMemory *memory) {
   FlyffRuntime *s = memory->state;
   if (!is_main_thread() || !s->ecs) return;
 #if FF_PLAYABLE
+  if (s->net) ecs_netcode_destroy(s->ecs);
+  if (s->server) ecs_world_destroy(s->server);
   ff_equipment_release(s->ecs, s->assets, &s->equipped);
   ff_play_destroy(&s->play, s->ecs, s->assets);
 #endif

@@ -41,6 +41,7 @@ class PlaySimTests(unittest.TestCase):
             (root/"private").mkdir()
             (root/"private/play.inc").write_text(_emit(rows, [(12,0,-49),(14,0,-53)]))
             shutil.copyfile(ROOT/"src/flyff/play_sim.h",root/"play_sim.h")
+            shutil.copyfile(ROOT/"src/flyff/play_data.h",root/"play_data.h")
             subprocess.run(["cc","-std=c11","-O2","-Wall","-Wextra","-Werror","-Wno-unused-parameter",
                             "-isystem",str(ROOT/"hz/src"),"-I",str(root),
                             str(Path(__file__).with_name("play_sim_probe.c")),"-lm","-o",str(root/"probe")],check=True)

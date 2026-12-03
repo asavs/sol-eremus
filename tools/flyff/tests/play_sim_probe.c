@@ -115,15 +115,14 @@ int main(void) {
   assert(p.kills==34 && hit_cues==34 && p.fp==fp-8 && p.target==-1);
   p.time=p.attack_ready;
   p.seed=7;
-  ff_play_drop_gold(&p,m,0);
+  ff_play_place_coin(&p,77,5,m->pos);
   ff_play_coins(&p,NULL,&assets);
   const FfPlayCoin *c=p.coins;
-  assert(c && c->amount>=3 && c->amount<6);
-  i32 gold=c->amount;
+  assert(c && c->amount==5 && c->serial==77);
   p.position=(v3){1000,0,0};
   assert(!ff_play_pickup(&p));
   p.position=c->pos;
-  assert(ff_play_pickup(&p) && p.penya==gold && !c->amount);
+  assert(ff_play_pickup(&p) && p.picked_count==1 && p.picked[0]==77 && !c->amount);
   for (i32 i=0;i<200;i++) ff_play_tick(&p,NULL,&assets,p.position,.1f);
   assert(m[0].hp==100 && m[0].serial==2 && p.kills==34 && releases>=70);
   p.hp=0;

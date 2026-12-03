@@ -7,29 +7,16 @@
 static b32 cstr_equal(CString a, CString b) { return a && b && !strcmp(a, b); }
 #include "items.h"
 
-static i32 adds, removes, penya_events;
-static char order[256];
-static void changed(void *ctx, CString event, u32 item, i32 count) {
-  if (!strcmp(event, "item_add")) adds += count;
-  if (!strcmp(event, "item_remove")) removes += count;
-  if (!strcmp(event, "penya")) penya_events += count;
-  char line[32];
-  snprintf(line, sizeof line, "%c%u ", event[5] == 'a' ? '+' : event[5] == 'r' ? '-' : '$', item);
-  strncat(order, line, sizeof order - strlen(order) - 1);
-}
-
 static void container(void) {
-  i32 penya = 0;
   FfItems s;
-  ff_items_init(&s, &penya);
-  s.on_change = changed;
+  ff_items_init(&s);
   u32 bread = ff_item_id("II_GEN_FOO_INS_BREAD"), sword = ff_item_id("II_WEA_SWO_LONG");
   assert(bread == 2804 && sword == 23 && !ff_item_id("II_NOPE"));
   assert(ff_item_prop(2804)->pack_max == 99 && !ff_item_prop(5));
 
   assert(ff_items_create(&s, bread, 150));
   assert(s.bag.slots[0].count == 99 && s.bag.slots[1].count == 51);
-  assert(ff_items_count(&s.bag, bread) == 150 && adds == 150);
+  assert(ff_items_count(&s.bag, bread) == 150);
   assert(ff_items_create(&s, bread, 10) && s.bag.slots[1].count == 61 && ff_items_find(&s.bag, bread) == 0);
   assert(ff_items_create(&s, sword, 2) && s.bag.slots[2].item == sword && s.bag.slots[3].item == sword);
   assert(s.bag.slots[2].hitpoint == (i32)ff_item_prop(sword)->endurance);
@@ -44,17 +31,16 @@ static void container(void) {
   assert(s.bag.slots[0].item == 0 && s.bag.slots[1].count == 98);
   assert(ff_items_quest_remove(&s, sword, -1) == 40 && ff_items_quest_count(&s, sword) == 1);
 
-  assert(ff_items_add_penya(&s, 190) && penya == 190 && !ff_items_add_penya(&s, -191) && penya == 190);
-  assert(ff_items_add_penya(&s, -190) && ff_items_penya(&s) == 0 && penya_events == 0);
+  assert(ff_items_add_penya(&s, 190) && s.penya == 190 && !ff_items_add_penya(&s, -191) && s.penya == 190);
+  assert(ff_items_add_penya(&s, -190) && ff_items_penya(&s) == 0);
 }
 
 static i32 slot_of(const FfItems *s, const char *symbol) { return ff_items_find(&s->bag, ff_item_id((CString)symbol)); }
 
 static void equipment(void) {
-  i32 penya = 0, hp = 100, mp = 10, fp = 10;
+  i32 hp = 100, mp = 10, fp = 10;
   FfItems s;
-  ff_items_init(&s, &penya);
-  s.on_change = changed;
+  ff_items_init(&s);
   FfItemsWearer vagrant = {.level = 1, .job = FF_JOB_VAGRANT, .sex = FF_SEX_MALE,
                            .points = {&hp, &mp, &fp}, .max_points = {230, 63, 32}};
   u32 wooden = ff_item_id("II_WEA_SWO_WOODEN"), shield = ff_item_id("II_ARM_ARM_SHI_GREEN");
@@ -66,10 +52,8 @@ static void equipment(void) {
   assert(!ff_items_equip(&s, (u32)slot_of(&s, "II_ARM_ARM_SHI_GREEN"), vagrant));
   assert(!ff_items_equip(&s, (u32)slot_of(&s, "II_WEA_KNU_OVERAM"), (FfItemsWearer){.level = 60, .job = FF_JOB_VAGRANT}));
   assert(!ff_items_equip(&s, (u32)slot_of(&s, "II_ARM_F_SUIT"), vagrant));
-  order[0] = 0;
   assert(ff_items_equip(&s, (u32)slot_of(&s, "II_WEA_SWO_LONG"), vagrant));
   assert(s.equip[FF_PARTS_RWEAPON].item == 23 && s.bag.slots[4].item == wooden && s.bag.slots[0].item == 0);
-  assert(!strcmp(order, "+21 -23 "));
 
   vagrant.level = 3;
   assert(ff_items_equip(&s, (u32)slot_of(&s, "II_ARM_ARM_SHI_GREEN"), vagrant));
@@ -96,10 +80,9 @@ static void equipment(void) {
 }
 
 static void consumables(void) {
-  i32 penya = 0, hp = 50, mp = 10, fp = 10;
+  i32 hp = 50, mp = 10, fp = 10;
   FfItems s;
-  ff_items_init(&s, &penya);
-  s.on_change = changed;
+  ff_items_init(&s);
   FfItemsWearer w = {.level = 1, .job = FF_JOB_VAGRANT, .points = {&hp, &mp, &fp}, .max_points = {230, 63, 32}};
   assert(ff_items_create(&s, ff_item_id("II_GEN_FOO_INS_BREAD"), 3) && ff_items_create(&s, ff_item_id("II_GEN_POT_DRI_VITAL100"), 2));
   assert(ff_items_create(&s, ff_item_id("II_GEN_FOO_INS_BISCUIT"), 1));
@@ -136,41 +119,36 @@ static void consumables(void) {
 }
 
 static void trade(void) {
-  i32 penya = 1200;
   FfItems s;
-  ff_items_init(&s, &penya);
-  s.on_change = changed;
+  ff_items_init(&s);
+  s.penya = 1200;
   const FfShopItem *bread = &ff_shop_items[ff_shop_find("MaFl_Losha", 0, 0)];
   assert(bread->item == 2804 && ff_shop_find("MaFl_Losha", 0, 2) < 0 && ff_shop_find("MaFl_Luda", 1, 0) == 3);
   assert(ff_shop_any("MaFl_Luda") && !ff_shop_any("MaFl_Nobody"));
 
   // DPSrvr.cpp:2802: 15 bread for 1200, then the purse caps the count
-  order[0] = 0;
-  assert(ff_items_buy(&s, bread, 15) == 15 && penya == 0 && ff_items_count(&s.bag, 2804) == 15);
-  assert(!strcmp(order, "+2804 $0 "));
-  penya = 200;
-  assert(ff_items_buy(&s, bread, 99) == 2 && penya == 40);
-  assert(ff_items_buy(&s, &ff_shop_items[ff_shop_find("MaFl_Luda", 0, 0)], 1) == 0 && penya == 40);
+  assert(ff_items_buy(&s, bread, 15) == 15 && s.penya == 0 && ff_items_count(&s.bag, 2804) == 15);
+  s.penya = 200;
+  assert(ff_items_buy(&s, bread, 99) == 2 && s.penya == 40);
+  assert(ff_items_buy(&s, &ff_shop_items[ff_shop_find("MaFl_Luda", 0, 0)], 1) == 0 && s.penya == 40);
 
   // DPSrvr.cpp:3072: a quarter of dwCost each
   i32 slot = ff_items_find(&s.bag, 2804);
-  assert(ff_items_sell(&s, (u32)slot, 5) == 5 && penya == 140 && ff_items_count(&s.bag, 2804) == 12);
+  assert(ff_items_sell(&s, (u32)slot, 5) == 5 && s.penya == 140 && ff_items_count(&s.bag, 2804) == 12);
   assert(ff_items_create(&s, ff_item_id("II_SYS_EVENT"), 1));
   assert(!ff_items_sell(&s, (u32)ff_items_find(&s.bag, 2900), 1));
   assert(ff_items_create(&s, ff_item_id("II_WEA_SWO_WOODEN"), 1));
-  assert(ff_items_sell(&s, (u32)ff_items_find(&s.bag, 21), 1) == 1 && penya == 142);
+  assert(ff_items_sell(&s, (u32)ff_items_find(&s.bag, 21), 1) == 1 && s.penya == 142);
 
   // DPSrvr.cpp:3428, 3789: the bank holds the biscuit and gives it back
   assert(ff_items_create(&s, ff_item_id("II_GEN_FOO_INS_BISCUIT"), 1));
-  order[0] = 0;
   assert(ff_items_bank_put(&s, 0, (u32)ff_items_find(&s.bag, 2801), 1) == 1);
   assert(!ff_items_count(&s.bag, 2801) && ff_items_count(&s.bank[0], 2801) == 1);
   assert(ff_items_bank_get(&s, 0, 0, 1) == 1 && ff_items_count(&s.bag, 2801) == 1 && !s.bank[0].slots[0].item);
-  assert(!strcmp(order, "-2801 +2801 "));
   assert(!ff_items_bank_put(&s, 0, (u32)ff_items_find(&s.bag, 2900), 1));
-  assert(ff_items_bank_penya(&s, 0, 100) && penya == 42 && s.bank_penya[0] == 100);
-  assert(ff_items_bank_penya(&s, 0, 500) && penya == 0 && s.bank_penya[0] == 142);
-  assert(ff_items_bank_penya(&s, 0, -1000) && penya == 142 && s.bank_penya[0] == 0);
+  assert(ff_items_bank_penya(&s, 0, 100) && s.penya == 42 && s.bank_penya[0] == 100);
+  assert(ff_items_bank_penya(&s, 0, 500) && s.penya == 0 && s.bank_penya[0] == 142);
+  assert(ff_items_bank_penya(&s, 0, -1000) && s.penya == 142 && s.bank_penya[0] == 0);
 }
 
 int main(void) {
