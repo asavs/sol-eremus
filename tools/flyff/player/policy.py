@@ -61,7 +61,8 @@ class RunDir:
         (self.path / "replays").mkdir(exist_ok=True)
 
     def p(self, name):
-        return self.path / name
+        """A path in the run directory; ':' in replay names becomes '_' because Windows refuses it."""
+        return self.path / name.replace(":", "_")
 
     def read(self, name, default=None):
         try:

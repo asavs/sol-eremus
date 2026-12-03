@@ -296,7 +296,7 @@ class Engine:
             if self.live_target(s):
                 return None
             kinds = self.policy.get("targets") or ([a["kind"]] if a.get("kind") else [])
-            pool = [m for m in s.movers if (not kinds or m.get("key") in kinds) and (m.get("hp_pct") or 0) > 0
+            pool = [m for m in s.movers if (m.get("key") in kinds if kinds else m.get("level") is not None) and (m.get("hp_pct") or 0) > 0
                     and not avoided(self.policy, m, s.level)]
             if pool:
                 self.idle_since = None
@@ -419,6 +419,8 @@ class Engine:
                 self.seen_windows.add(w)
         for m in s.movers:
             k = m.get("key")
+            if m.get("level") is None:
+                continue
             if k and k not in self.seen_kinds:
                 self.seen_kinds.add(k)
                 if k not in (self.policy.get("targets") or []) and not any(r.get("kind") == k for r in self.policy.get("avoid") or []):

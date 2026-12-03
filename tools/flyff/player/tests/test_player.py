@@ -178,6 +178,12 @@ class Decisions(unittest.TestCase):
         play(eng, side, clock, step=2)
         self.assertEqual([r for t in prov.calls["decision"] for r in t["detail"]["reasons"]].count("unknown_kind"), 1)
 
+    def test_npcs_without_a_level_are_not_unknown_kinds(self):
+        npc = {"key": "MaFl_Loyah", "i": 9, "level": None, "pos": {"x": 2, "z": 0}, "hp_pct": 100, "screen": [400, 300]}
+        eng, side, prov, clock, _ = engine([snap(movers=[npc])] * 3, HUNT, policy={"targets": ["MI_AIBATT1"]})
+        play(eng, side, clock)
+        self.assertNotIn("unknown_kind", [r for t in prov.calls["decision"] for r in t["detail"]["reasons"]])
+
     def test_decision_is_not_called_every_tick(self):
         feed = [snap(movers=[mover()])] * 40
         eng, side, prov, clock, _ = engine(feed, HUNT, policy={"targets": ["MI_AIBATT1"]})
@@ -343,6 +349,12 @@ class Adapters(unittest.TestCase):
         self.assertIn({"kind": "MI_B"}, p["avoid"])
         self.assertIn({"above_level": 2}, p["avoid"])
         self.assertTrue(p["escalate"])
+
+    def test_replay_names_are_safe_on_windows(self):
+        run = RunDir(tempfile.mkdtemp())
+        run.write("replays/quest_take:QUEST_X.json", {"inputs": []})
+        self.assertTrue((run.path / "replays" / "quest_take_QUEST_X.json").exists())
+        self.assertTrue(run.p("replays/quest_take:QUEST_X.json").exists())
 
     def test_places_from_scenarios(self):
         scen = [{"npc": {"character": "MaFl_Helper_ver12", "pos": [6971.1, 100, 3215.2]}},

@@ -7,7 +7,7 @@ import time
 import urllib.request
 
 KNOWN_WINDOWS = {"APP_STATUS1", "APP_NAVIGATOR", "APP_GUIDE", "APP_GUIDE_TEXT", "APP_WORLD", "APP_TASKBAR1024",
-                 "APP_COMMUNICATION_CHAT", "APP_WORLD.m_wndMenuMover", "APP_DIALOG", "APP_DIALOG_EX", "APP_MESSENGER_EX"}
+                 "APP_COMMUNICATION_CHAT", "APP_WORLD.m_wndMenuMover", "APP_DIALOG", "APP_DIALOG_EX", "APP_MESSENGER_EX", "APP_BUFF_STATUS"}
 LAYERS = ("decision", "sight", "planner")
 
 
