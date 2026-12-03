@@ -56,8 +56,9 @@ class PlayInteractTests(unittest.TestCase):
         # flat ground, a click from z 50 toward 55: the mouse message runs ControlGround, so the next update ends at
         # 50.1 with the button still held; W down at the message drops the button and the click and sends FORWARD, so
         # the held W runs on with L physically down; Space down at the message jumps and clears the point; an
-        # outstanding request returns first (WndWorld.cpp:6989-6992, 7112; WndWorldControlPlayer.cpp:76, 151-155,
-        # 299-338, 383-402, 468-498, 548-553)
+        # outstanding request returns first; a jump and its landing on ordinary ground leave HP as it was
+        # (WndWorld.cpp:6989-6992, 7112; WndWorldControlPlayer.cpp:76, 151-155, 299-338, 383-402, 468-498, 548-553;
+        # MoverActEvent.cpp:2101-2109)
         self.run_probe("click")
 
     def test_a_skill_shortcut_is_a_request_that_starts_only_when_accepted(self):

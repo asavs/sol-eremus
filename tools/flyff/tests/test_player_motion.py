@@ -297,6 +297,17 @@ class PlayerMotionTests(unittest.TestCase):
         self.assertEqual(v["repress"][0], [1, 1, 1, 1])
         self.assertEqual(v["repress_focus_lost"][0], [1, 1, 1, 0])
 
+    def test_the_quarter_metre_ledge_on_both_sides(self):
+        # a downward step lands while the feet, after that step's fall, less 0.25 m reach the ground
+        # (ActionMoverCollision.cpp:295-323): 5 mm inside the threshold stands on it, 5 mm past it is in the air
+        fall = self.v["ledge_fall"]
+        y, ground = self.v["ledge_under"][0]
+        self.assertAlmostEqual(y, fall - 0.245, places=5)
+        self.assertEqual(ground, 1)
+        y, ground = self.v["ledge_over"][0]
+        self.assertAlmostEqual(y, fall, places=6)
+        self.assertEqual(ground, 0)
+
     def test_exactly_one_second_is_the_hitch_reset(self):
         # a frame of 1000 ms or more runs one step and drops the rest (timer.cpp:504-523); 999 ms still runs 62
         self.assertEqual(self.v["ticks_1000ms"][0], [1, 0, 62])

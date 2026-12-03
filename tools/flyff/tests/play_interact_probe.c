@@ -471,6 +471,17 @@ static void click(void) {
   ff_play_ground_click(&p, &in, &m, (FfMotionInput){0}, (v3){0, 0, 55});
   ff_play_step(&p, &in, &m, (FfMotionInput){0}, true, .1f, &w, NULL, &assets);
   assert(m.pos.x == 0 && m.pos.z == 50 + .1f && m.has_dest && m.move == FF_MOVE_FORWARD);
+  // a jump and its landing on ordinary ground cost no HP: the landing callback debits nothing (MoverActEvent.cpp:2101-2109)
+  m = ff_motion_start((v3){0, 0, 50}, 0);
+  i32 hp = p.hp;
+  ff_play_step(&p, &in, &m, (FfMotionInput){.jump = true}, false, .1f, &w, NULL, &assets);
+  b32 landed = false;
+  for (u32 i = 0; i < 200 && !landed; ++i) {
+    ff_play_step(&p, &in, &m, (FfMotionInput){0}, false, .1f, &w, NULL, &assets);
+    landed = m.jump == FF_JUMP_LAND;
+  }
+  for (u32 i = 0; i < 20; ++i) ff_play_step(&p, &in, &m, (FfMotionInput){0}, false, .1f, &w, NULL, &assets);
+  assert(landed && m.jump == FF_JUMP_NONE && p.hp == hp && !p.player_motion);
   // from rest with W down at the message and L held after it: the button is dropped, FORWARD goes out with the
   // message, and the held W runs on through the steps while L stays physically down (WndWorldControlPlayer.cpp:151-155,
   // 383-402, 422-431)

@@ -202,6 +202,22 @@ int main(void) {
   ff_motion_step(&m, (FfMotionInput){.ahead = 1}, SPEED, &w);
   printf("step_down_y %.6f\n", m.pos.y);
   flat.ground = 0;
+  // a running mover meets ground lower by 0.25 m plus that step's fall, less or more 5 mm: the first lands on it, the
+  // second leaves the ground
+  m = ff_motion_start((v3){0}, 0);
+  ff_motion_step(&m, (FfMotionInput){.ahead = 1}, SPEED, &w);
+  flat.ground = -100;
+  ff_motion_step(&m, (FfMotionInput){.ahead = 1}, SPEED, &w);
+  f32 fall = m.pos.y;
+  printf("ledge_fall %.6f\n", fall);
+  for (i32 k = 0; k < 2; ++k) {
+    m = ff_motion_start((v3){0}, 0);
+    ff_motion_step(&m, (FfMotionInput){.ahead = 1}, SPEED, &w);
+    flat.ground = fall - 0.25f + (k ? -0.005f : 0.005f);
+    ff_motion_step(&m, (FfMotionInput){.ahead = 1}, SPEED, &w);
+    printf("ledge_%s %.6f %d\n", k ? "over" : "under", m.pos.y, m.ground);
+    flat.ground = 0;
+  }
 
   m = ff_motion_start((v3){0}, 0);
   flat.wall_x = 0.5f;
