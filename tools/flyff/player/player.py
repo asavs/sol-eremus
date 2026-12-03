@@ -13,6 +13,7 @@
 import argparse
 import json
 import math
+import os
 import sys
 import time
 from collections import Counter
@@ -23,7 +24,7 @@ sys.path.insert(0, str(HERE))
 
 from interface import INPUTS, CliSide, FeedSide, HttpSide, KaigenSide, State  # noqa: E402
 from layers import (KNOWN_WINDOWS, LAYERS, AgentProvider, DirectProvider, Queue, ScriptedProvider,  # noqa: E402
-                    TypeSafeProvider, holds, subgoal)
+                    SpendMeter, Tactics, TypeSafeProvider, holds, subgoal)
 from policy import DEFAULT_POLICY, RunDir, avoided, check_policy  # noqa: E402
 
 EAT_COOLDOWN_S = 2.6
@@ -56,8 +57,9 @@ def places_from(scenarios):
 class Engine:
     """Every tick: obligations and reflexes in code; wake a model layer only on the events that call for it."""
 
-    def __init__(self, side, run, providers, places=None, goal=None, scenario=None, clock=time.monotonic):
+    def __init__(self, side, run, providers, places=None, goal=None, scenario=None, clock=time.monotonic, tactics=None):
         self.side, self.run, self.providers, self.clock = side, run, providers, clock
+        self.tactics, self.tactics_seen = tactics, None
         self.places, self.goal, self.scenario = places or {}, goal, scenario
         self.policy = check_policy(run.read("policy.json") or {})
         self.queue = Queue(self.places)
@@ -199,12 +201,23 @@ class Engine:
             return None
         slot = self.food_slot(s)
         have = s.bag.get(self.policy["food"], 0) if s.bag_known else 1
-        if s.hp_frac < self.policy["eat_hp"] and slot and have and now - self.last["eat"] >= EAT_COOLDOWN_S:
-            self.last["eat"] = now
-            return ("eat", "key", (slot,))
         hostile = [m for m in s.movers if m.get("targeting")]
-        if s.hp_frac < self.policy["flee_hp"] and hostile and not (slot and have):
+        v = self.tactics.verdict(now) if self.tactics else {}
+        if v.get("retreat") and hostile:
+            return ("tactic_retreat", *self.flee_step(s, hostile))
+        if (v.get("eat") or s.hp_frac < self.policy["eat_hp"]) and slot and have and now - self.last["eat"] >= EAT_COOLDOWN_S:
+            self.last["eat"] = now
+            return ("tactic_eat" if s.hp_frac >= self.policy["eat_hp"] else "eat", "key", (slot,))
+        if hostile and not (slot and have) and (s.hp_frac < self.policy["flee_hp"] or (
+                len(hostile) >= self.policy["swarm_flee"] and s.hp_frac < self.policy["eat_hp"])):
             return ("flee", *self.flee_step(s, hostile))
+        if v.get("switch") and g and g["do"] == "hunt":
+            m = next((m for m in s.movers if f"i:{m.get('i')}" == v["switch"]), None)
+            if m and not avoided(self.policy, m, s.level) and m.get("i") != s.target.get("i") and now - self.last["attack"] >= 1.0:
+                cmd, args = self.attack_cmd(m)
+                if cmd:
+                    self.last["attack"] = now
+                    return ("tactic_switch", cmd, args)
         if self.prev is not None and s.dialog_npc and not self.prev.dialog_npc and g and g["do"] in ("travel", "hunt"):
             self.queue.items.insert(0, subgoal(f"close:{s.dialog_npc}", "ui", {"dialog_npc": None}, replay="close_dialog"))
             return ("halt_for_dialog", None, ())
@@ -354,6 +367,7 @@ class Engine:
             self.flush(s, g)
             self.prev = s
             return s
+        self.tactical(s)
         r = self.reflex(s, g)
         if r:
             name, cmd, args = r
@@ -376,6 +390,26 @@ class Engine:
         self.flush(s, g)
         self.prev = s
         return s
+
+    def tactical(self, s):
+        """Post the once-a-second tactical check and log the running spend; nothing here acts."""
+        t = self.tactics
+        if not t:
+            return
+        now = self.clock()
+        if t.answer is not None and t.answer is not self.tactics_seen:
+            self.tactics_seen = t.answer
+            if t.calls % 30 == 1 or "error" in t.answer:
+                self.log("tactics", "spend", usd=round(t.answer.get("spent_usd") or 0, 5), calls=t.calls,
+                         error=t.answer.get("error"))
+        if t.due(now) and (s.movers or s.hp_frac < 0.9):
+            brief = dict(s.brief(), movers_i=[{"i": m["i"], "key": m.get("key"), "level": m.get("level"),
+                                                "dist": round(s.dist(m["pos"]["x"], m["pos"]["z"]), 1) if m.get("pos") else None}
+                                               for m in s.movers if m.get("i") is not None and not avoided(self.policy, m, s.level)][:6])
+            if not t.post(now, brief, {k: self.policy[k] for k in ("targets", "eat_hp", "flee_hp")}):
+                self.log("tactics", "stopped", usd=round(t.meter.total()["usd"], 4), cap=t.meter.cap)
+            else:
+                self.stats["calls"]["tactics"] += 1
 
     def watch(self, s, g):
         """Event detectors that wake the decision or sight layer; nothing here calls a model directly."""
@@ -401,7 +435,11 @@ class Engine:
                     self.wake("decision", "hp_crossed_twice", s, g, hp=s.hp)
 
     def summary(self):
-        return {"calls": dict(self.stats["calls"]), "reflex": dict(self.stats["reflex"]), "deaths": self.stats["deaths"],
+        tac = None
+        if self.tactics:
+            tac = {"calls": self.tactics.calls, "stopped": self.tactics.stopped,
+                   "machine_total_usd": round(self.tactics.meter.total()["usd"], 5)}
+        return {"tactics": tac, "calls": dict(self.stats["calls"]), "reflex": dict(self.stats["reflex"]), "deaths": self.stats["deaths"],
                 "inputs": dict(self.stats["inputs"]), "triggers": dict(self.stats["triggers"]),
                 "latency_ms": {l: sorted(v) for l, v in self.stats["latency_ms"].items()}}
 
@@ -470,7 +508,10 @@ def cmd_run(a):
         run.bump("policy.json", check_policy(dict(run.read("policy.json") or {}, food_key=a.food_key)), "operator")
     if scenario:
         side.call("begin", scenario["id"])
-    eng = Engine(side, run, make_providers(a, run), places_from(scen), goal=goal,
+    tactics = None
+    if os.environ.get("TYPESAFE_API_KEY") and not a.no_tactics:
+        tactics = Tactics(SpendMeter(cap_usd=a.tactics_cap_usd))
+    eng = Engine(side, run, make_providers(a, run), places_from(scen), goal=goal, tactics=tactics,
                  scenario={k: scenario.get(k) for k in ("id", "intent", "inputs", "expected", "npc", "quest", "spawn")} if scenario else None)
     t0 = time.monotonic()
     result = "gave_up"
@@ -585,6 +626,8 @@ def main(argv=None):
     p.add_argument("--budget", type=float, default=3600)
     p.add_argument("--decision", default="agent", help="agent | typesafe | direct:MODEL")
     p.add_argument("--budget-usd", type=float, default=0.5)
+    p.add_argument("--no-tactics", action="store_true", help="skip the Jev tactical check even when TYPESAFE_API_KEY is set")
+    p.add_argument("--tactics-cap-usd", type=float, default=4.0, help="machine-wide TypeSafe spend at which tactics stop")
     p.add_argument("--food-key", help="hotkey holding food when the side does not report the taskbar, e.g. F2")
     p.set_defaults(fn=cmd_run)
     p = sub.add_parser("dry-run")

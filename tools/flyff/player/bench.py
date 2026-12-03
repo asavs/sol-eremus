@@ -13,7 +13,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from interface import State  # noqa: E402
-from layers import AgentProvider, TypeSafeProvider, subgoal  # noqa: E402
+from layers import AgentProvider, SpendMeter, Tactics, TypeSafeProvider, subgoal  # noqa: E402
 from policy import DEFAULT_POLICY, RunDir, avoided, check_policy  # noqa: E402
 
 BREAD = "II_GEN_FOO_INS_BREAD"
@@ -64,6 +64,42 @@ CASES = [
 ]
 
 
+def mvi(i, key, level, d, chasing=False):
+    return dict(mv(key, level, d, chasing), i=i)
+
+
+TACTICAL = [
+    ("retreat", True, st(hp=60, bag={BREAD: 0}, movers=[mvi(1, "MI_AIBATT1", 1, 2, True), mvi(2, "MI_AIBATT1", 1, 2, True), mvi(3, "MI_AIBATT1", 1, 3, True)])),
+    ("retreat", True, st(hp=80, bag={BREAD: 0}, movers=[mvi(1, "MI_LAWOLF4", 17, 3, True)])),
+    ("retreat", False, st(hp=280, movers=[mvi(1, "MI_AIBATT1", 1, 2, True)])),
+    ("retreat", False, st(hp=200, movers=[mvi(1, "MI_AIBATT1", 1, 6)])),
+    ("eat", True, st(hp=70, movers=[mvi(1, "MI_AIBATT1", 1, 2, True), mvi(2, "MI_AIBATT1", 1, 2, True)])),
+    ("eat", True, st(hp=90, movers=[mvi(1, "MI_MUSHPANG1", 3, 2, True)])),
+    ("eat", False, st(hp=290, movers=[mvi(1, "MI_AIBATT1", 1, 2, True)])),
+    ("eat", False, st(hp=300)),
+    ("switch", "i:2", st(hp=200, target={"kind": "mover", "key": "MI_AIBATT1", "i": 1, "hp_pct": 100},
+                         movers=[mvi(1, "MI_AIBATT1", 1, 14), mvi(2, "MI_AIBATT1", 1, 2, True)])),
+    ("switch", "keep", st(hp=250, target={"kind": "mover", "key": "MI_AIBATT1", "i": 1, "hp_pct": 20},
+                          movers=[mvi(1, "MI_AIBATT1", 1, 2, True), mvi(2, "MI_AIBATT1", 1, 12)])),
+]
+
+
+def tactical(run, cap_usd):
+    """Jev's raw probabilities on labelled moments, to set the Tactics thresholds."""
+    tac = Tactics(SpendMeter(cap_usd=cap_usd))
+    rows = []
+    for q, want, s in TACTICAL:
+        brief = dict(s.brief(), movers_i=[{"i": m["i"], "key": m["key"], "level": m["level"], "dist": round(s.dist(m["pos"]["x"], m["pos"]["z"]), 1)} for m in s.movers])
+        t0 = time.monotonic()
+        tac._run(t0, brief, {"targets": ["MI_AIBATT1"], "eat_hp": 0.5, "flee_hp": 0.2})
+        a = tac.answer["answers"].get(q) or {}
+        rows.append({"q": q, "want": want, "ms": int((time.monotonic() - t0) * 1000),
+                     "got": a.get("noul", a.get("choice")), "confidence": a.get("confidence"), "error": tac.answer.get("error")})
+    out = {"rows": rows, "machine_total_usd": round(tac.meter.total()["usd"], 6), "calls": tac.calls}
+    run.write("tactical.json", out)
+    print(json.dumps(out, indent=1))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("run")
@@ -71,8 +107,11 @@ def main():
     ap.add_argument("--timeout", type=float, default=180)
     ap.add_argument("--budget-usd", type=float, default=0.05)
     ap.add_argument("--model", default="jev-latest")
+    ap.add_argument("--tactical", action="store_true", help="measure Jev's tactical probabilities instead")
     a = ap.parse_args()
     run = RunDir(a.run)
+    if a.tactical:
+        return tactical(run, a.budget_usd + SpendMeter().total()["usd"])
     prov = AgentProvider(run) if a.provider == "agent" else TypeSafeProvider(model=a.model, budget_usd=a.budget_usd)
     if a.provider == "agent":
         deadline = time.monotonic() + 1800

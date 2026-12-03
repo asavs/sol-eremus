@@ -10,6 +10,7 @@ DEFAULT_POLICY = {
     "avoid": [{"above_level": 2}],
     "eat_hp": 0.5,
     "flee_hp": 0.2,
+    "swarm_flee": 3,
     "food": "II_GEN_FOO_INS_BREAD",
     "food_key": None,
     "escalate": False,
@@ -36,7 +37,7 @@ def check_policy(p):
         out[k] = float(out[k])
         if not 0 <= out[k] <= 1:
             raise ValueError(f"{k} must be a fraction of max HP")
-    for k in ("rebuff_below_ms", "restock_below", "restock_to"):
+    for k in ("rebuff_below_ms", "restock_below", "restock_to", "swarm_flee"):
         out[k] = int(out[k])
     return out
 

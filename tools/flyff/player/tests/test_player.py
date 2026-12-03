@@ -9,7 +9,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from interface import FeedSide, KaigenSide, State, kaigen_state  # noqa: E402
-from layers import LAYERS, ScriptedProvider, TypeSafeProvider, subgoal  # noqa: E402
+from layers import LAYERS, ScriptedProvider, SpendMeter, Tactics, TypeSafeProvider, subgoal  # noqa: E402
 from player import Engine, RecordingSide, places_from  # noqa: E402
 from policy import RunDir  # noqa: E402
 
@@ -104,6 +104,54 @@ class Reflexes(unittest.TestCase):
         play(eng, side, clock)
         self.assertEqual(eng.stats["reflex"]["halt_for_dialog"], 1)
         self.assertEqual(eng.queue.items[0]["key"], "close:MaFl_Is")
+
+
+class Tactical(unittest.TestCase):
+    def tactics(self, answers, tokens=1100, cap=4.0):
+        meter = SpendMeter(path=tempfile.mkdtemp() + "/spend.json", cap_usd=cap)
+        t = Tactics(meter, ask=lambda body: {"answers": answers, "usage": {"input_tokens": tokens}})
+        return t, meter
+
+    def run_with(self, tac, feed, policy=None):
+        eng, side, prov, clock, run = engine(feed, HUNT, policy=policy or {"targets": ["MI_AIBATT1"]})
+        eng.tactics = tac
+        tac.post = lambda now, brief, pol: (tac._run(now, brief, pol), True)[1] if tac.meter.allow() else setattr(tac, "stopped", True)
+        play(eng, side, clock)
+        return eng, side, run
+
+    def test_no_food_and_three_chasers_retreats_by_reflex(self):
+        feed = [snap(hp=120, bag={}, movers=[mover(i=k, targeting=True) for k in (1, 2, 3)])] * 2
+        eng, side, prov, clock, _ = engine(feed, HUNT, policy={"targets": ["MI_AIBATT1"]})
+        play(eng, side, clock)
+        self.assertGreaterEqual(eng.stats["reflex"]["flee"], 1)
+        self.assertTrue(any(a[0] == "walkto" for a in side.sent))
+
+    def test_a_confident_retreat_is_applied(self):
+        tac, _ = self.tactics({"retreat": {"noul": 0.95}, "eat": {"noul": 0.1}})
+        eng, side, run = self.run_with(tac, [snap(hp=250, movers=[mover(targeting=True)])] * 3)
+        self.assertGreaterEqual(eng.stats["reflex"]["tactic_retreat"], 1)
+
+    def test_a_doubtful_answer_falls_back_to_the_reflex_rule(self):
+        tac, _ = self.tactics({"retreat": {"noul": 0.3}, "eat": {"noul": 0.3}})
+        eng, side, run = self.run_with(tac, [snap(hp=250, movers=[mover(targeting=True)])] * 3)
+        self.assertEqual(eng.stats["reflex"]["tactic_retreat"], 0)
+        self.assertEqual(eng.stats["reflex"]["tactic_eat"], 0)
+        self.assertNotIn(("key", ["F2"]), side.sent)
+
+    def test_a_confident_switch_attacks_the_named_mover(self):
+        t = {"kind": "mover", "key": "MI_AIBATT1", "i": 1, "hp_pct": 80}
+        tac, _ = self.tactics({"switch": {"choice": "i:2", "confidence": 0.9}})
+        eng, side, run = self.run_with(tac, [snap(target=t, movers=[mover(i=1, hp=80), mover(i=2, x=3, targeting=True)])] * 3)
+        self.assertIn(("attack", ["2"]), side.sent)
+
+    def test_tactics_stop_at_the_spend_cap_and_play_continues(self):
+        tac, meter = self.tactics({"eat": {"noul": 0.99}}, tokens=10_000_000, cap=0.5)
+        eng, side, run = self.run_with(tac, [snap(hp=250, movers=[mover()])] * 12)
+        self.assertTrue(tac.stopped)
+        self.assertEqual(tac.calls, 2)
+        self.assertGreaterEqual(meter.total()["usd"], 0.5)
+        self.assertGreater(len(side.sent), 0)
+        self.assertNotIn("TYPESAFE", run.p("log.jsonl").read_text())
 
 
 class Decisions(unittest.TestCase):

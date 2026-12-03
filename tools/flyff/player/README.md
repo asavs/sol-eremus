@@ -64,6 +64,8 @@ and `--budget-usd` meters every call. `--decision direct:MODEL` calls any chat-c
 `PLAYER_MODEL_API_KEY` and `PLAYER_MODEL_BASE_URL`. Keys are read from the environment only and are never written
 to the run directory, logs or traces.
 
+**Tactical check (optional).** When `TYPESAFE_API_KEY` is set, `run` adds a once-a-second check on Jev. It asks three typed questions only: retreat now, eat now, and which mover to attack. Code applies an answer only while it is fresh (1.5 s) and above its threshold: retreat 0.5, eat 0.45, switch confidence 0.7. These were set from `bench.py --tactical`, where positives scored 0.42–0.8 against negatives of at most 0.18. Otherwise the reflex rules stand. Spend is metered per machine in `~/.flyff-player/typesafe-spend.json` (dollars and call counts only) and logged to `RUN/log.jsonl` every 30 calls. The check stops for good at `--tactics-cap-usd` (default 4), and play continues on policy alone. `--no-tactics` turns it off. Separately, the reflex code always retreats when there is no food, `swarm_flee` or more monsters are chasing, and HP is below `eat_hp`.
+
 Dry run, no game:
 
 ```sh
