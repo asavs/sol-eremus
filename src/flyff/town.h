@@ -1233,14 +1233,16 @@ ecs_system(ff_town_resolve, EcsInOut(FfMob), EcsInOut(FfMobEnemies), EcsResInOut
     for (u32 k = 0; k < f->count; k++) {
       FfTownHit *h = &f->hits[k];
       if (h->mob != m->slot || h->serial != m->serial || m->state != FF_TOWN_MOB_ALIVE) continue;
-      i32 damage = ff_town_swing(f, h, &ff_mob_specs[m->spec]);
+      // the damage is what the mob had left at most before it is anyone's share (AttackArbiter.cpp:687-698), so the
+      // enemies' record and its total are the HP the hits took (OnAttacked :212-224, AddEnemy MoverAttack.cpp:1689)
+      i32 damage = MIN(ff_town_swing(f, h, &ff_mob_specs[m->spec]), m->hp);
       if (!damage) continue;
       if (e->serial != m->serial) *e = (FfMobEnemies){.serial = m->serial};
       u32 n = 0;
       while (n < FF_TOWN_ENEMIES && e->hit[n] && e->enemy[n] != h->avatar) ++n;
       if (n < FF_TOWN_ENEMIES) e->enemy[n] = h->avatar, e->hit[n] += damage;
       e->total += damage;
-      m->hp -= MIN(damage, m->hp);
+      m->hp -= damage;
       ++m->hits;
       if (m->hp > 0) continue;
       m->state = FF_TOWN_MOB_CORPSE;

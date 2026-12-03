@@ -1210,7 +1210,7 @@ void test_ff_town_shared_kill(void) {
     for (u32 j = 0; j < FF_TOWN_ENEMIES; ++j)
       for (u32 k = 0; k < 2; ++k)
         if (e->hit[j] > 0 && e->enemy[j] == ft_avatar(s, k)) hit[k] = e->hit[j];
-    test_check_true(hit[0] > 0 && hit[1] > 0 && hit[0] + hit[1] == e->total && e->total >= ff_mob_specs[0].hp);
+    test_check_true(hit[0] > 0 && hit[1] > 0 && hit[0] + hit[1] == e->total && e->total == ff_mob_specs[0].hp);
     u32 top = hit[1] > hit[0];
     for (u32 k = 0; k < 2; ++k) {
       i64 share = (i64)((f32)ff_mob_specs[0].xp * ((f32)hit[k] / (f32)e->total));
@@ -1868,6 +1868,81 @@ void test_ff_town_skill(void) {
     const FfMob *m = ft_mob_get(s->sw, (u32)mob);
     test_check_true(FT_SERVER(s, 0, FfStride)->contacts >= 1 && !(FT_SERVER(s, 0, FfStride)->flags & FF_STRIDE_SWING));
     test_check_true(m->hits >= 1 && (m->hp < m->max_hp || m->state != FF_TOWN_MOB_ALIVE));
+    ft_destroy(s);
+  }
+  lane_sync();
+}
+
+// two players who are not grouped and a finishing blow bigger than the HP left: the enemies' record takes the HP each
+// hit removed (AttackArbiter.cpp:687-698 before OnAttacked :212-224 and AddEnemy MoverAttack.cpp:1689), so the
+// first player, who took more of it, owns the drop though the second rolled more; EXP by that share, the kill counter
+// to the finisher
+void test_ff_town_overkill(void) {
+  local_shared FtSim *s;
+  local_shared i32 mob;
+  local_shared u32 serial, counted;
+  local_shared v3 at;
+  local_shared i32 left;
+  if (is_main_thread()) {
+    s = ft_create(NULL);
+    ft_client_open(s, 0, 5301u, 0x5301ull);
+    ft_client_open(s, 1, 5302u, 0x5302ull);
+  }
+  lane_sync();
+  ft_run(s, 60);
+  if (is_main_thread()) {
+    mob = ft_mob(s, 0, ff_play_start);
+    test_check_true(mob >= 0);
+    serial = ft_mob_get(s->sw, (u32)mob)->serial, at = ft_mob_get(s->sw, (u32)mob)->pos;
+    counted = 0;
+    for (u32 i = 0; i < FF_QUEST_PROP_COUNT && !counted; ++i) {
+      const FfQuestProp *p = &ff_quest_props[i];
+      if (p->id != 54 && p->party != 2 && (p->kill_npc[0] == ff_mob_specs[0].id || p->kill_npc[1] == ff_mob_specs[0].id)) counted = p->id;
+    }
+    test_check_true(counted != 0);
+    for (u32 k = 0; k < 2; ++k) ft_give_quest(s, k, counted, FF_QS_BEGIN);
+  }
+  lane_sync();
+  ft_walk(s, 0, v3_add(at, (v3){1.0f, 0.0f, 0.0f}));
+  ft_walk(s, 1, v3_add(at, (v3){-1.0f, 0.0f, 0.0f}));
+  if (is_main_thread()) {
+    // setup: 27 HP left with no enemies yet; the second player at level 3 with a Long Sword (32-37 a hit here)
+    EcsEntity e = ecs_resource_get(s->sw, FfTownMobs)->entity[mob];
+    ecs_component_get_mut(s->sw, e, FfMob)->hp = 27;
+    *ecs_component_get_mut(s->sw, e, FfMobEnemies) = (FfMobEnemies){.serial = serial};
+    ecs_component_get_mut(s->sw, ft_avatar(s, 1), FfCharacter)->level = 3;
+    ecs_component_get_mut(s->sw, ft_avatar(s, 1), FfGear)->item[FF_PARTS_RWEAPON] = ff_item_id("II_WEA_SWO_LONG");
+    ecs_component_get_mut(s->sw, ft_avatar(s, 1), FfGear)->count[FF_PARTS_RWEAPON] = 1;
+  }
+  lane_sync();
+  for (u32 swing = 0; swing < 20; ++swing) {
+    local_shared b32 hit;
+    if (is_main_thread()) hit = ft_mob_get(s->sw, (u32)mob)->hp < 27;
+    lane_sync();
+    if (hit) break;
+    ft_ask(s, 0, FF_REQ_ATTACK, (u32)mob, serial, 0, 0);
+  }
+  if (is_main_thread()) {
+    left = ft_mob_get(s->sw, (u32)mob)->hp;
+    // the first player's hit left less than it took, and less than the second player's smallest roll
+    test_check_true(left > 0 && 27 - left > left && left < 32);
+  }
+  lane_sync();
+  ft_kill(s, 1, mob, serial);
+  if (is_main_thread()) {
+    test_check_true(ft_mob_get(s->sw, (u32)mob)->state == FF_TOWN_MOB_CORPSE);
+    const FfMobEnemies *e = ecs_component_get(s->sw, ecs_resource_get(s->sw, FfTownMobs)->entity[mob], FfMobEnemies);
+    i32 hit[2] = {0};
+    for (u32 j = 0; j < FF_TOWN_ENEMIES; ++j)
+      for (u32 k = 0; k < 2; ++k)
+        if (e->hit[j] > 0 && e->enemy[j] == ft_avatar(s, k)) hit[k] = e->hit[j];
+    test_check_true(e->total == 27 && hit[0] == 27 - left && hit[1] == left);
+    // AddExperienceSolo's share, truncated: level 1 takes all of it, level 3 is two above the mob and takes 70%
+    i64 xp0 = (i64)((f32)ff_mob_specs[0].xp * ((f32)hit[0] / 27.0f));
+    i64 xp1 = (i64)((f32)ff_mob_specs[0].xp * ((f32)hit[1] / 27.0f) * .7f);
+    test_check_true(FT_SERVER(s, 0, FfProgress)->xp == xp0 && FT_SERVER(s, 1, FfProgress)->xp == xp1);
+    test_check_true(ft_ground_owned(s->sw, ft_avatar(s, 0)) != NULL && ft_ground_owned(s->sw, ft_avatar(s, 1)) == NULL);
+    test_check_true(ft_kills(ft_log(s, 1), counted) == 1 && ft_kills(ft_log(s, 0), counted) == 0);
     ft_destroy(s);
   }
   lane_sync();
