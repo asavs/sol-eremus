@@ -281,9 +281,10 @@ static void attacks(void) {
   assert(n >= 1 && press == 0 && !strcmp(s[0].token, "fixture-skill") && s[0].start == 0);
 }
 
-// an attack keeps the target it was accepted on: selecting another mob and the struck mob turning for home between
-// the start and the marker change neither the facing nor the contact (ActionMoverState.cpp:1080-1088,
-// ActionMoverMsg.cpp:618-628, 682-687, ActionMoverDmg.cpp:54-60)
+// an attack keeps the target it was accepted on: selecting another mob and the struck mob turning for home and moving
+// sideways between the start and the marker change neither the facing, which SetAngle(GetDegree) set once on
+// acceptance, nor the contact (ActionMoverState.cpp:1080-1088, ActionMoverMsg.cpp:618-628, 645-648, 682-687,
+// MoverMove.cpp:352-355, ActionMoverDmg.cpp:54-60)
 static void target(void) {
   AssetSystem assets = {0};
   FfPlay p;
@@ -297,16 +298,19 @@ static void target(void) {
   u32 step = 0;
   while (!p.swing.active && step < 10) ff_play_step(&p, &in, &m, (FfMotionInput){0}, false, .1f, &w, NULL, &assets), ++step;
   assert(p.swing.active && p.pending_target == 1);
+  f32 accepted = m.angle;
+  assert(accepted == ff_motion_angle(p.facing) && !p.face);
   p.target = 2;
   struck->state = FF_MOB_RETURN;
-  struck->home = (v3){0, 0, -60};
+  struck->home = (v3){-60, 0, struck->pos.z};
   while (p.swing.fired < 0 && step < 100) {
     assert(struck->state == FF_MOB_RETURN);
     ff_play_step(&p, &in, &m, (FfMotionInput){0}, false, .1f, &w, NULL, &assets);
     ++step;
-    v3 to = v3_sub(struck->pos, m.pos);
-    assert(m.angle == ff_motion_angle(m_atan2f(to.x, to.z) * (180.0f / M_PI)));
+    assert(m.angle == accepted);
   }
+  v3 to = v3_sub(struck->pos, m.pos);
+  assert(fabsf(m_atan2f(to.x, to.z) * (180.0f / M_PI) - accepted) > 1);
   assert(p.swing.fired >= 0 && p.swing.pause == 5);
   ff_play_destroy(&p, NULL, &assets);
 }

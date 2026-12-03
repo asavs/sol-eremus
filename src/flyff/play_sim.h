@@ -54,6 +54,10 @@ typedef struct {
   u32 cmd_serial;
   i32 pending_slot, pending_target;
   u32 pending_serial;
+  // facing is the SetAngle(GetDegree) an accepted attack or chained ATKn made toward its target, for the mover to
+  // take once (face); it is not re-aimed while the swing plays (ActionMoverMsg.cpp:645-648, 682-687)
+  f32 facing;
+  b32 face;
   f32 cooldowns[2], region_due[FF_SPAWN_SPEC_COUNT];
   b32 half_wave[FF_SPAWN_SPEC_COUNT];
   void (*on_cue)(void *context, u32 mover_id, i32 cue, CString motion, u32 attacker);
@@ -278,6 +282,8 @@ static b32 ff_play_attack(FfPlay *s, i32 slot, i32 target) {
   s->pending_slot = slot;
   s->pending_target = target;
   s->pending_serial = s->mobs[target].serial;
+  s->facing = ff_motion_degree(s->position,s->mobs[target].pos);
+  s->face = true;
   ++s->motion_seq;
   ff_play_emit(s,ff_player_spec.id,FF_CUE_ATTACK,token,ff_player_spec.id);
   return true;
@@ -489,6 +495,8 @@ static void ff_play_swing(FfPlay *s) {
   s->motion_speed = ff_play_attack_speed(s);
   ff_play_swing_start(s,clip,s->motion_speed,0);
   s->pending_slot = 0;
+  s->facing = ff_motion_degree(s->position,m->pos);
+  s->face = true;
   ++s->motion_seq;
   ff_play_emit(s,ff_player_spec.id,FF_CUE_ATTACK,token,ff_player_spec.id);
   // the new ATKn is installed in the old end-frame branch with old/current at -1/0, and its own marker is read before

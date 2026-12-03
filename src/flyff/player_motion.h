@@ -74,6 +74,15 @@ static f32 ff_motion_heading(const FfMotion *m) {
   return m->angle * (M_PI / 180.0f);
 }
 
+// GetDegree(to, from) (Obj.h:287-303): the normalized offset's dot with the zero heading, acos in degrees, mirrored
+// when the offset points to -x; a zero offset normalizes to zero and gives 90
+static f32 ff_motion_degree(v3 from, v3 to) {
+  f32 dx = to.x - from.x, dz = to.z - from.z;
+  f32 len = m_sqrtf(dx * dx + dz * dz);
+  f32 degrees = m_acosf(len > 0 ? dz / len : 0) * (180.0f / M_PI);
+  return len > 0 && dx / len < 0 ? 360.0f - degrees : degrees;
+}
+
 static FfMotion ff_motion_start(v3 pos, f32 heading) {
   return (FfMotion){.pos = pos, .angle = ff_motion_angle(heading * (180.0f / M_PI)), .ground = 1};
 }
@@ -98,11 +107,8 @@ static void ff_motion_follow(FfMotion *m) {
     m->move = FF_MOVE_STAND;
     return;
   }
-  // GetDegree (Obj.h:287-303): the normalized offset's dot with the zero heading, acos in degrees, mirrored when the
-  // offset points to -x; a zero offset normalizes to zero and gives 90, so a click on the spot runs a step first
-  f32 len = m_sqrtf(dx * dx + dz * dz);
-  f32 degrees = m_acosf(len > 0 ? -dz / len : 0) * (180.0f / M_PI);
-  if (len > 0 && -dx / len < 0) degrees = 360.0f - degrees;
+  // TURNMOVE takes GetDegree in whole degrees; a click on the spot gives 90 and runs a step first
+  f32 degrees = ff_motion_degree(m->pos, m->dest);
   // OBJMSG_TURNMOVE is void while already running forward at the same whole degree (ActionMoverMsg.cpp:253-254)
   if (m->move == FF_MOVE_FORWARD && (i32)m->angle == (i32)degrees) return;
   m->angle = ff_motion_angle((f32)(i32)degrees);

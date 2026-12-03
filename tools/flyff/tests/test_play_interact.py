@@ -40,7 +40,8 @@ class PlayInteractTests(unittest.TestCase):
         self.run_probe("attacks")
 
     def test_an_attack_keeps_its_accepted_target_for_facing_and_contact(self):
-        # retarget and the struck mob entering return between start and marker: facing and contact stay on it
+        # retarget and the struck mob moving sideways for home between start and marker: the facing set on acceptance
+        # stands and contact stays on it
         self.run_probe("target")
 
     def test_public_and_playable_steps_take_the_same_command_stream(self):
