@@ -8,6 +8,9 @@ enum {
   FF_APP_BANK = 396, FF_APP_INVENTORY = 1003, FF_ITEM_LOG = 32, FF_ITEM_CELL = 32,
   FF_APP_TRADE_GOLD = 116, // ResData.h:21
 };
+typedef struct { u32 item; u32 tex; } FfItemIcon;
+#include "private/icons.inc"
+
 enum { FF_ITEM_SRC_NONE, FF_ITEM_SRC_BAG, FF_ITEM_SRC_SHOP, FF_ITEM_SRC_BANK, FF_ITEM_SRC_EQUIP, FF_ITEM_SRC_GOLD, FF_ITEM_SRC_BANK_GOLD };
 
 // MAX_BUY_ITEMCOUNT (WndShop.cpp:422); charms and arrows take 9999
@@ -539,20 +542,38 @@ static void ff_item_box(FfAppletRect r, HzUIColor color, i16 z) {
   ui_element_of(&d) {}
 }
 
-static void ff_item_draw_elem(FfAppletRect r, const FfItemElem *e, b32 hover, i16 z) {
+// CItemBase::GetTexture (Item.cpp:114): the item's colour-keyed icon from Item/, -1 where the pack has none
+static i32 ff_item_icon(u32 item) {
+  i32 lo = 0, hi = FF_ITEM_ICON_COUNT - 1;
+  while (lo <= hi) {
+    i32 mid = (lo + hi) / 2;
+    if (ff_item_icons[mid].item == item) return (i32)ff_item_icons[mid].tex;
+    if (ff_item_icons[mid].item < item) lo = mid + 1;
+    else hi = mid - 1;
+  }
+  return -1;
+}
+
+static void ff_item_draw_elem(const FfMedia *m, FfAppletRect r, const FfItemElem *e, b32 hover, i16 z) {
   Allocator ta = FF_APPLET_ALLOC();
   ff_item_box((FfAppletRect){r.x + 1, r.y + 1, r.w - 2, r.h - 2},
               hover ? (HzUIColor){92,84,64,200} : (HzUIColor){24,22,30,170}, z);
   if (!e || !e->item) return;
-  const FfItemProp *p = ff_item_prop(e->item);
-  const char *tail = p ? p->symbol : "?";
-  for (const char *c = tail; *c; ++c)
-    if (*c == '_') tail = c + 1;
-  ff_applet_label((FfAppletRect){r.x + 2, r.y + 2, r.w - 4, 12}, cstr_to_str(tail), 9, (HzUIColor){236,226,190,255},
-                  (i16)(z + 1));
+  i32 icon = ff_item_icon(e->item);
+  if (icon >= 0) {
+    // the 32x32 icon centred in its cell (CWndInventory draws it at the cell's corner, WndField.cpp:1414)
+    ff_applet_pic(m, (FfAppletRect){r.x + (r.w - 32) / 2, r.y + (r.h - 32) / 2, 32, 32}, icon, (i16)(z + 1));
+  } else {
+    const FfItemProp *p = ff_item_prop(e->item);
+    const char *tail = p ? p->symbol : "?";
+    for (const char *c = tail; *c; ++c)
+      if (*c == '_') tail = c + 1;
+    ff_applet_label((FfAppletRect){r.x + 2, r.y + 2, r.w - 4, 12}, cstr_to_str(tail), 9, (HzUIColor){236,226,190,255},
+                    (i16)(z + 1));
+  }
   if (e->count > 1)
     ff_applet_label((FfAppletRect){r.x + 14, r.y + 18, r.w - 14, 13}, str_format(&ta, "%", fmt_i32(e->count)), 11,
-                    (HzUIColor){176,176,240,255}, (i16)(z + 1));
+                    (HzUIColor){176,176,240,255}, (i16)(z + 2));
 }
 
 static void ff_item_button(const FfApplets *a, i32 window, const char *symbol, const char *caption, i16 z) {
@@ -565,7 +586,7 @@ static void ff_item_button(const FfApplets *a, i32 window, const char *symbol, c
                   (i16)(z + 1));
 }
 
-static void ff_item_ui_draw(const FfItemUi *u, const FfApplets *a, f32 w, f32 h) {
+static void ff_item_ui_draw(const FfItemUi *u, const FfApplets *a, const FfMedia *m, f32 w, f32 h) {
   Allocator ta = FF_APPLET_ALLOC();
   f32 mx = a->mouse[0], my = a->mouse[1];
   HzUIColor text = {232,228,216,255};
@@ -575,13 +596,13 @@ static void ff_item_ui_draw(const FfItemUi *u, const FfApplets *a, f32 w, f32 h)
     i32 shown = ff_item_bag_visible(a), first = u->scroll * MAX(1, area.w / FF_ITEM_CELL);
     for (i32 i = 0; i < shown && first + i < (i32)u->items.bag.size; ++i) {
       FfAppletRect r = ff_item_cell(area, i);
-      ff_item_draw_elem(r, &u->items.bag.slots[first + i], ff_applet_inside(r, mx, my), z);
+      ff_item_draw_elem(m, r, &u->items.bag.slots[first + i], ff_applet_inside(r, mx, my), z);
     }
     for (u32 i = 0; i < ARRAY_SIZE(ff_item_equip_cells); ++i) {
       FfAppletRect r = ff_item_control(a, FF_APP_INVENTORY, ff_item_equip_cells[i].control);
       i32 part = ff_item_equip_cells[i].part;
       if (!r.w || (part == FF_PARTS_LWEAPON && !u->items.equip[part].item)) continue;
-      ff_item_draw_elem(r, &u->items.equip[part], ff_applet_inside(r, mx, my), z);
+      ff_item_draw_elem(m, r, &u->items.equip[part], ff_applet_inside(r, mx, my), z);
     }
   }
   if (ff_applet_find_open(a, FF_APP_SHOP, NULL) >= 0 && u->shop_npc >= 0) {
@@ -592,7 +613,7 @@ static void ff_item_ui_draw(const FfItemUi *u, const FfApplets *a, f32 w, f32 h)
       i32 at = ff_shop_find(ff_npcs[u->shop_npc].key, u->shop_tab, ff_item_grid_first(area, u->shop_scroll) + i);
       if (at < 0) break;
       FfItemElem e = {ff_shop_items[at].item, ff_shop_items[at].count, 0};
-      ff_item_draw_elem(ff_item_cell(area, i), &e, hover == at, z);
+      ff_item_draw_elem(m, ff_item_cell(area, i), &e, hover == at, z);
     }
     for (i32 t = 0; t < 4; ++t) {
       FfAppletRect r = ff_item_shop_tab(a, t);
@@ -610,7 +631,7 @@ static void ff_item_ui_draw(const FfItemUi *u, const FfApplets *a, f32 w, f32 h)
     i32 shown = MAX(1, area.w / FF_ITEM_CELL) * (area.h / FF_ITEM_CELL), first = ff_item_grid_first(area, u->bank_scroll);
     for (i32 i = 0; i < shown && first + i < (i32)u->items.bank[0].size; ++i) {
       FfAppletRect r = ff_item_cell(area, i);
-      ff_item_draw_elem(r, &u->items.bank[0].slots[first + i], ff_applet_inside(r, mx, my), z);
+      ff_item_draw_elem(m, r, &u->items.bank[0].slots[first + i], ff_applet_inside(r, mx, my), z);
     }
     for (i32 b = 0; b < FF_BANK_SLOTS; ++b) {
       Allocator va = FF_APPLET_ALLOC();
@@ -667,7 +688,7 @@ static void ff_item_ui_draw(const FfItemUi *u, const FfApplets *a, f32 w, f32 h)
   for (i32 i = 0; i < 9; ++i) {
     if (!u->taskbar[i]) continue;
     FfItemElem e = {u->taskbar[i], ff_items_count(&u->items.bag, u->taskbar[i]), 0};
-    ff_item_draw_elem(ff_item_task_slot(i, w, h), &e, false, (i16)(FF_APPLET_Z - 10));
+    ff_item_draw_elem(m, ff_item_task_slot(i, w, h), &e, false, (i16)(FF_APPLET_Z - 10));
   }
   if (u->press_src == FF_ITEM_SRC_NONE) return;
   f32 dx = mx - u->press_at[0], dy = my - u->press_at[1];
@@ -677,7 +698,7 @@ static void ff_item_ui_draw(const FfItemUi *u, const FfApplets *a, f32 w, f32 h)
   if (u->press_src == FF_ITEM_SRC_BANK) e = u->items.bank[0].slots[u->press_index];
   if (u->press_src == FF_ITEM_SRC_EQUIP) e = u->items.equip[u->press_index];
   if (u->press_src == FF_ITEM_SRC_SHOP) e = (FfItemElem){ff_shop_items[u->press_index].item, 1, 0};
-  ff_item_draw_elem((FfAppletRect){(i32)mx - 16, (i32)my - 16, 32, 32}, &e, true, (i16)(FF_APPLET_Z + 380));
+  ff_item_draw_elem(m, (FfAppletRect){(i32)mx - 16, (i32)my - 16, 32, 32}, &e, true, (i16)(FF_APPLET_Z + 380));
 }
 
 #endif

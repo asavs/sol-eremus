@@ -24,6 +24,8 @@ static i32 ff_model_play(EcsWorld *w,AssetSystem *a,FfModelInstance *m,CString t
 }
 static void ff_model_set_transform(EcsWorld *w,FfModelInstance *m,Transform tr) {}
 static f32 ff_equipment_gold_radius(i32 amount) { return .2f; }
+static f32 ff_equipment_ground_radius(u32 item) { return .2f; }
+static b32 ff_equipment_ground_spawn(EcsWorld *w,AssetSystem *a,u32 item,Transform tr,FfModelInstance *m) { return false; }
 static b32 ff_equipment_gold_spawn(EcsWorld *w,AssetSystem *a,u32 amount,Transform tr,FfModelInstance *m) {
   ++starts;
   m->count=1;
@@ -115,7 +117,7 @@ int main(void) {
   assert(p.kills==34 && hit_cues==34 && p.fp==fp-8 && p.target==-1);
   p.time=p.attack_ready;
   p.seed=7;
-  assert(ff_play_place_coin(&p,77,5,m->pos,p.time+180));
+  assert(ff_play_place_coin(&p,77,0,5,m->pos,p.time+180));
   ff_play_coins(&p,NULL,&assets);
   const FfPlayCoin *c=p.coins;
   assert(c && c->amount==5 && c->serial==77);

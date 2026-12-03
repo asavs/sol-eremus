@@ -522,7 +522,7 @@ HZ_APP_API void app_update_and_render(AppMemory *memory) {
     FfAppletView view = ff_applet_view(s);
     ff_applets_draw(&s->applets, &s->media, &view, (f32)memory->canvas_width,
                     (f32)memory->canvas_height);
-    ff_item_ui_draw(&s->items, &s->applets, (f32)memory->canvas_width, (f32)memory->canvas_height);
+    ff_item_ui_draw(&s->items, &s->applets, &s->media, (f32)memory->canvas_width, (f32)memory->canvas_height);
     ff_build_draw(&s->build, &s->applets, &s->play);
     ff_npcs_draw(&s->town, &s->media, s->ui, s->input.mouse_pos.x, s->input.mouse_pos.y);
     ff_tutorial_draw(&s->tutorial, &s->media, s->ui, (f32)memory->canvas_width,

@@ -137,3 +137,37 @@ def prepare_shops(pack):
         for tab, items in sorted(tabs.items()):
             lines += [f"  {{{_cstring(npc)},{tab},{ident}u,{count}}}," for ident, _symbol, count in items]
     return "\n".join(lines + ["};"]) + "\n"
+
+
+def prepare_item_icons(pack, selection, textures):
+    '''Return (private/icons.inc, original refs, appended texture keys): the colour-keyed 32x32 icon of every item a
+    Flaris player can hold here (CItemBase::GetTexture, Item.cpp:114) by server id, indices continuing textures.'''
+    from .quests import load_quests
+
+    icons = pack.catalog("media")["icons"]["items"]
+    client = {symbol: ident for ident, symbol, _ in item_rows(pack, "client")}
+    server = {ident: symbol for ident, symbol, _ in item_rows(pack)}
+    wanted = {ident for tabs in vendor_stock(pack).values() for items in tabs.values() for ident, _s, _c in items}
+    drops = pack.catalog("tables")["drops"]["monsters"]
+    movers = selection["gameplay"]["movers"]
+    wanted |= {row["item"]["id"] for m in drops.values() if m["symbol"] in movers for row in [*m["items"], *m["questItems"]]}
+    quests, _sources, quest_drops = load_quests(pack)
+    for q in quests.values():
+        for key in ("begin_items", "begin_not", "end_one", "end_items", "rewards"):
+            wanted |= {row[3] for row in q[key]}
+        wanted |= {i for i, _n in q["add_items"]} | {i for i, _n in q["remove_items"]}
+    wanted |= {row[3] for row in quest_drops}
+    base, local, refs, rows = len(textures), {}, set(), []
+    for ident in sorted(i for i in wanted if i in server):
+        cid = client.get(server[ident])
+        row = icons.get(str(cid)) if cid is not None else None
+        if not row:
+            continue
+        ref = row["asset"]
+        _need(ref.endswith(".png"), "item icon is not a PNG output")
+        key = pack.key(ref)
+        refs.add(ref.removeprefix("flyff-local/"))
+        local.setdefault(key, base + len(local))
+        rows.append(f"  {{{ident}u,{local[key]}u}},")
+    return "\n".join(["static const FfItemIcon ff_item_icons[] = {", *(rows or ["  {0},"]), "};",
+                      f"enum {{ FF_ITEM_ICON_COUNT = {len(rows)} }};", ""]), refs, list(local)

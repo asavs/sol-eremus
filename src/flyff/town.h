@@ -255,7 +255,7 @@ typedef struct FfTownSeen {
   FfQuestLog quests;
   FfCharacter character;
   FfProgress progress;
-  u32 drops[FF_TOWN_GROUND]; // serials of the Penya the client has placed
+  u32 drops[FF_TOWN_GROUND]; // serials of the ground things the client has placed
   i32 tutorial; // the guide chapter last sent
   b32 guest_sent;   // the waiting session has named the guest key
   b32 session_shown; // why the server refused the session is on the HUD

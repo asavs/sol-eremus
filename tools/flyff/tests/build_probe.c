@@ -24,6 +24,11 @@ static i32 ff_model_play(EcsWorld *w,AssetSystem *a,FfModelInstance *m,CString t
 }
 static void ff_model_set_transform(EcsWorld *w,FfModelInstance *m,Transform tr) {}
 static f32 ff_equipment_gold_radius(i32 amount) { return .2f; }
+static f32 ff_equipment_ground_radius(u32 item) { return .3f; }
+static b32 ff_equipment_ground_spawn(EcsWorld *w,AssetSystem *a,u32 item,Transform tr,FfModelInstance *m) {
+  m->count=1;
+  return true;
+}
 static b32 ff_equipment_gold_spawn(EcsWorld *w,AssetSystem *a,u32 amount,Transform tr,FfModelInstance *m) {
   ++starts;
   m->count=1;

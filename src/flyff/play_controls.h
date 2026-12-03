@@ -232,8 +232,8 @@ static void ff_town_client(FlyffRuntime *s) {
     in->yaw = s->heading;
     ff_town_ask_send(&s->asks, in, feed->ack);
   }
-  // the coins on the ground are the server's: each Penya slot where and until when it says; new ones appear once the
-  // ground under them is loaded, taken or expired ones go. Quest items on the ground are not drawn yet
+  // what lies on the ground is the server's: each Penya pile or item where and until when it says; new ones appear once
+  // the ground under them is loaded, taken or expired ones go
   f32 fraction = 0;
   s->play.server_time = (f32)netcode_client_server_tick(netcode_client(s->net), &fraction) / 60.0f;
   TempAllocator ta = tctx_temp_allocator_begin(NULL);
@@ -241,10 +241,10 @@ static void ff_town_client(FlyffRuntime *s) {
   ecs_query_foreach(ecs_query(s->ecs, EcsIn(FfGround)), it) {
     const FfGround *g = ecs_iter_get_component(&it, FfGround, 0);
     for (i32 i = 0; i < it.count && placed_count < FF_TOWN_GROUND; i++) {
-      if (!g[i].serial || g[i].item) continue;
+      if (!g[i].serial) continue;
       b32 known = false;
       for (u32 k = 0; k < FF_TOWN_GROUND && !known; ++k) known = s->seen.drops[k] == g[i].serial;
-      if (known || ff_play_place_coin(&s->play, g[i].serial, g[i].amount, g[i].pos, g[i].expires))
+      if (known || ff_play_place_coin(&s->play, g[i].serial, g[i].item, g[i].amount, g[i].pos, g[i].expires))
         placed[placed_count++] = g[i].serial;
     }
   }

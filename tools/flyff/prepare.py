@@ -112,6 +112,10 @@ def write_project(pack, selection, project):
         tables["guide_npcs.inc"], npc_refs, _gates = prepare_guide_npcs(pack, selection)
         selection, tables["npcs.inc"], town_refs, town_textures, town = prepare_npcs(pack, selection, textures)
         textures.extend(town_textures)
+        from .items import prepare_item_icons
+        tables["icons.inc"], icon_refs, icon_textures = prepare_item_icons(pack, selection, textures)
+        textures.extend(icon_textures)
+        hud_refs |= icon_refs
         (project / "npcs-report.json").write_text(json.dumps(town, indent=1) + "\n")
         hud_refs |= tutorial_refs | applet_refs | npc_refs | town_refs
     for name in headers:

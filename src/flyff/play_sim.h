@@ -21,6 +21,7 @@ typedef struct {
 typedef struct FfPlayCoin {
   struct FfPlayCoin *next;
   u64 serial;
+  u32 item; // 0: Penya
   FfModelInstance model;
   v3 pos;
   i32 amount;
@@ -232,12 +233,12 @@ static void ff_play_player_reaction(FfPlay *s, CString token) {
 // the clock a coin's expiry counts in: the server's in network play, the sim's otherwise
 static f32 ff_play_coin_clock(const FfPlay *s) { return s->remote ? s->server_time : s->time; }
 
-// a Penya drop where the server put it and until when it keeps it; it stands on the ground the client draws (the
+// a Penya pile or item where the server put it and until when it keeps it; it stands on the ground the client draws (the
 // server has no terrain), so it waits until that terrain is loaded: false until then
-static b32 ff_play_place_coin(FfPlay *s, u64 serial, i32 amount, v3 pos, f32 expires) {
+static b32 ff_play_place_coin(FfPlay *s, u64 serial, u32 item, i32 amount, v3 pos, f32 expires) {
   if (!flyff_world_height(pos.x,pos.z,&pos.y)) return false;
   FfPlayCoin *coin=ALLOC_ARRAY(s->allocator,FfPlayCoin,1);
-  *coin=(FfPlayCoin){.next=s->coins,.serial=serial,.amount=amount,.expires=expires,.pos=pos};
+  *coin=(FfPlayCoin){.next=s->coins,.serial=serial,.item=item,.amount=amount,.expires=expires,.pos=pos};
   s->coins=coin;
   return true;
 }
@@ -247,7 +248,8 @@ static b32 ff_play_coin_live(const FfPlay *s, const FfPlayCoin *c) {
 }
 
 static b32 ff_play_coin_in_range(const FfPlay *s, const FfPlayCoin *c) {
-  return ff_play_reach(s->position,c->pos,0,ff_player_spec.radius,ff_equipment_gold_radius(c->amount));
+  f32 radius = c->item ? ff_equipment_ground_radius(c->item) : ff_equipment_gold_radius(c->amount);
+  return ff_play_reach(s->position,c->pos,0,ff_player_spec.radius,radius);
 }
 
 static b32 ff_play_take_coin(FfPlay *s, FfPlayCoin *c) {
@@ -284,7 +286,9 @@ static void ff_play_coins(FfPlay *s,EcsWorld *w,AssetSystem *assets) {
     if (ff_play_xz(s->position,c->pos)>192*192) {
       if (c->model.count) ff_model_release(w,assets,&c->model);
     } else if (!c->model.count) {
-      ff_equipment_gold_spawn(w,assets,c->amount,(Transform){.position=c->pos,.rotation=quat_identity(),.scale=V3_ONE},&c->model);
+      Transform tr = {.position=c->pos,.rotation=quat_identity(),.scale=V3_ONE};
+      if (c->item) ff_equipment_ground_spawn(w,assets,c->item,tr,&c->model);
+      else ff_equipment_gold_spawn(w,assets,c->amount,tr,&c->model);
     }
     link=&c->next;
   }

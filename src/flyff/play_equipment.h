@@ -6,6 +6,7 @@
 
 typedef struct { u32 item; CString joint; m4 local; } FfSocketDef;
 typedef struct { u32 item, upper; f32 scale, radius; } FfGoldDef;
+typedef struct { u32 item; f32 scale, radius; } FfGroundDef;
 #include "private/equipment.inc"
 
 typedef struct {
@@ -78,6 +79,25 @@ static const FfGoldDef *ff_equipment_gold(i32 amount) {
 static f32 ff_equipment_gold_radius(i32 amount) {
   const FfGoldDef *gold = ff_equipment_gold(amount);
   return gold ? gold->radius : 0;
+}
+
+// an item lying on the ground: its OT_ITEM mesh at the item's scale, and its reach from that mesh's radius
+static const FfGroundDef *ff_equipment_ground(u32 item) {
+  for (u32 i = 0; item && i < ARRAY_SIZE(ff_ground_items); ++i)
+    if (ff_ground_items[i].item == item) return &ff_ground_items[i];
+  return NULL;
+}
+
+static f32 ff_equipment_ground_radius(u32 item) {
+  const FfGroundDef *g = ff_equipment_ground(item);
+  return g ? g->radius : 0;
+}
+
+static b32 ff_equipment_ground_spawn(EcsWorld *w, AssetSystem *assets, u32 item, Transform tr, FfModelInstance *out) {
+  const FfGroundDef *g = ff_equipment_ground(item);
+  if (!g) return false;
+  tr.scale = v3_scale(V3_ONE, g->scale);
+  return ff_model_spawn_binding(w, assets, ff_equipment_type, item, -1, tr, out);
 }
 
 static b32 ff_equipment_gold_spawn(EcsWorld *w, AssetSystem *assets, i32 amount, Transform tr, FfModelInstance *out) {
