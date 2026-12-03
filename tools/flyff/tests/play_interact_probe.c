@@ -376,6 +376,22 @@ static void dispatch(void) {
     assert(!m.has_dest && m.move == FF_MOVE_STAND && v3_length(v3_sub(m.pos, at)) <= .1f + 1e-5f);
     ff_play_destroy(&p, NULL, &assets);
   }
+  // an X tap while L is held on a ground destination with no target falls in steps that skip ControlPlayer, so neither
+  // the mode nor the destination changes; a later tap with L up toggles walk and clears the destination
+  // (WndWorld.cpp:8515-8537; WndWorldControlPlayer.cpp:523-553)
+  arena(&p, &assets, &m, &w, &in);
+  ff_play_escape(&p, &in, &m);
+  ff_play_ground_click(&m, (v3){0, 0, 20}, false);
+  ff_play_step(&p, &in, &m, (FfMotionInput){.walk = true}, true, .1f, &w, NULL, &assets);
+  for (u32 i = 0; i < 3; ++i) ff_play_step(&p, &in, &m, (FfMotionInput){0}, true, .1f, &w, NULL, &assets);
+  assert(!m.walk && m.has_dest && m.move == FF_MOVE_FORWARD);
+  ff_play_step(&p, &in, &m, (FfMotionInput){0}, false, .1f, &w, NULL, &assets);
+  assert(!m.walk && m.has_dest);
+  ff_play_step(&p, &in, &m, (FfMotionInput){.walk = true}, false, .1f, &w, NULL, &assets);
+  assert(m.walk && !m.has_dest);
+  ff_play_step(&p, &in, &m, (FfMotionInput){.walk = true}, false, .1f, &w, NULL, &assets);
+  assert(m.walk);
+  ff_play_destroy(&p, NULL, &assets);
   // a click on the selected target in mid-jump turns auto-attack on, but UseFocusObj refuses a jumping mover, so the
   // first ATK1 is commanded after landing (WndWorld.cpp:6197-6205, 6248-6256)
   arena(&p, &assets, &m, &w, &in);

@@ -50,7 +50,7 @@ static void ff_parity_report(FlyffRuntime *s, f32 cw, f32 ch) {
   f32 moved = ff_play_xz(s->focus, s->parity_last);
   s->parity_last = s->focus;
   CString motion = p->hp <= 0 ? "die" : s->motion.jump != FF_JUMP_NONE ? "jump" : p->swing.active ? "attack"
-                 : moved > 0.0004f ? (s->walk_mode ? "walk" : "run") : "stand";
+                 : moved > 0.0004f ? (s->motion.walk ? "walk" : "run") : "stand";
   f32 angle = m_fmodf(s->heading * 57.29578f + 720.0f, 360.0f);
 
   sb_append_format(&b, "player {\"world_id\":1,\"layer\":0,\"pos\":{\"x\":%,\"y\":%,\"z\":%},\"angle\":%,\"motion\":",

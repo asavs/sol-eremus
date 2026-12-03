@@ -213,18 +213,15 @@ clicked:
   if (in->buttons[KEY_W].pressed_this_frame || in->buttons[KEY_S].pressed_this_frame ||
       in->buttons[KEY_A].pressed_this_frame || in->buttons[KEY_D].pressed_this_frame)
     ff_interact_move_key(&s->interact);
-  // OBJMSG_MODE_WALK/RUN succeeding also clears the destination (WndWorldControlPlayer.cpp:526-553)
-  if (in->buttons[KEY_X].pressed_this_frame && !s->hud.confirm_reset) {
-    s->walk_mode = !s->walk_mode;
-    s->queued.clear = true;
-    log_info("Flaris: %", fmt_cstr(s->walk_mode ? "walk" : "run"));
-  }
   // the steps after this frame's messages read each key as its last message left it
   const AppInputEvents *events = &memory->input_events;
   b32 w = ff_key_level(in, events, KEY_W), back = ff_key_level(in, events, KEY_S);
   b32 left = ff_key_level(in, events, KEY_A), right = ff_key_level(in, events, KEY_D);
   // A is LTURN (+4 degrees a frame) and D is RTURN; there is no strafe without __Y_INTERFACE_VER3
-  FfMotionInput input = ff_motion_keys(w, back, left, right, s->walk_mode, ff_key_level(in, events, KEY_SPACE));
+  // X is read as a level by ControlGround itself, so a tap between two passes is never seen
+  FfMotionInput input = ff_motion_keys(w, back, left, right, ff_key_level(in, events, KEY_X) && !s->hud.confirm_reset,
+                                       ff_key_level(in, events, KEY_SPACE));
+  b32 was_walk = s->motion.walk;
   if (in->buttons[KEY_SPACE].pressed_this_frame) s->motion.jump_latch = true;
   s->motion.pos = s->focus;
   FfCameraKeys cam_keys = {ff_key_level(in, events, KEY_LEFT), ff_key_level(in, events, KEY_RIGHT),
@@ -263,6 +260,7 @@ clicked:
   }
   s->focus = s->motion.pos;
   if (was_jump == FF_JUMP_NONE && s->motion.jump != FF_JUMP_NONE) log_info("Flaris: jump");
+  if (was_walk != s->motion.walk) log_info("Flaris: %", fmt_cstr(s->motion.walk ? "walk" : "run"));
   s->heading = ff_motion_heading(&s->motion);
   s->navigating = s->motion.has_dest;
   flyff_world_update(s->ecs,s->assets,&s->field,s->focus);

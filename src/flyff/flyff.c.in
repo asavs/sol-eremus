@@ -81,7 +81,7 @@ typedef struct {
   FfEquipment equipped;
   // a click or ClearDest waiting for the next step's ControlGround
   FfMotionInput queued;
-  b32 navigating, walk_mode;
+  b32 navigating;
   FfMotion motion;
   FfCamera cam;
   v3 eye;

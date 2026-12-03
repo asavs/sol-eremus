@@ -24,10 +24,12 @@ typedef struct {
   // blocked and died are this step's outputs, cleared each step; blocked: this step's ProcessCollisionGround had a wall change its step (fResult) or took an axis back
   // (bCollision), ActionMoverCollision.cpp:195-267
   b32 walk, has_dest, dest_x, dest_z, died, jump_latch, locked, blocked;
+  // the walk key as the last ControlGround pass read it (s_bWalk2, WndWorldControlPlayer.cpp:526-544)
+  b32 walk_key;
 } FfMotion;
 
-// One ControlGround pass: ahead and turn already resolved W-over-S and A-over-D, click is a ground destination picked
-// this pass and clear a ClearDest from outside the movement keys (X, Escape, a menu)
+// One ControlGround pass: ahead and turn already resolved W-over-S and A-over-D, walk the walk key's level, click is a
+// ground destination picked this pass and clear a ClearDest from outside the movement keys (Escape, a menu)
 typedef struct {
   i32 ahead, turn;
   b32 walk, jump, locked, click, clear;
@@ -127,7 +129,13 @@ static void ff_motion_command(FfMotion *m, FfMotionInput in) {
   // a Space press held only between two client frames still sends OBJMSG_JUMP on the next one
   b32 jump = in.jump || m->jump_latch;
   m->jump_latch = false;
-  m->walk = in.walk;
+  // the walk key toggles OBJMSG_MODE_WALK/RUN on its down edge as this pass sees it, and the accepted message clears
+  // the destination (WndWorldControlPlayer.cpp:526-553; ActionMoverMsg.cpp:1032-1043)
+  if (in.walk && !m->walk_key) {
+    m->walk = !m->walk;
+    m->has_dest = false;
+  }
+  m->walk_key = in.walk;
   if (in.clear) m->has_dest = false;
   // a held W or S drops the button before the click is read (__BS_ADJUST_SYNC, WndWorldControlPlayer.cpp:151-155),
   // and a click sets the destination before the move messages (l.299-334)
