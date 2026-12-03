@@ -5,7 +5,9 @@
 // CObject3D::SlideVectorXZ2 (Object3D.cpp) in its __VER >= 11 branch (L1747, marked __FIX_COLLISION in a comment),
 // driven from CActionMover::ProcessCollisionGround (ActionMoverCollision.cpp).
 
-typedef struct { u32 vert_first, vert_count, tri_first, tri_count; v3 lo, hi; } FfCollModel;
+// lo/hi bound the collision mesh and only cull; bound_lo/bound_hi are the model's own box, CModelObject's
+// m_vMin/m_vMax from the o3d header's m_vBBMin/m_vBBMax (ModelObject.cpp:738-744), which the roof candidate tests
+typedef struct { u32 vert_first, vert_count, tri_first, tri_count; v3 lo, hi, bound_lo, bound_hi; } FfCollModel;
 typedef struct { u32 model; Transform transform; } FfCollInstance;
 
 #include "private/collision.inc"
@@ -146,7 +148,8 @@ static b32 ff_collision_line(v3 from, v3 to, f32 *t) {
   return hit;
 }
 
-// TestIntersectionOBB_Line against the instance's model box: the segment from + u (to - from), 0 <= u <= 1
+// CModelObject::TestIntersectionOBB_Line (ModelObject.cpp:390-412): IsTouchOBB_Line against the model's m_vMin/m_vMax
+// under the instance's world matrix, not the collision mesh's extent
 static b32 ff_coll_box_meets(u32 i, v3 from, v3 to) {
   const Transform *tr = &ff_coll_instances[i].transform;
   const FfCollModel *m = ff_coll_models + ff_coll_instances[i].model;
@@ -155,7 +158,7 @@ static b32 ff_coll_box_meets(u32 i, v3 from, v3 to) {
   f32 enter = 0, leave = 1;
   for (u32 axis = 0; axis < 3; ++axis) {
     f32 s = V3_IDX(tr->scale, axis), p = V3_IDX(lp, axis) / s, d = V3_IDX(ld, axis) / s;
-    f32 lo = V3_IDX(m->lo, axis), hi = V3_IDX(m->hi, axis);
+    f32 lo = V3_IDX(m->bound_lo, axis), hi = V3_IDX(m->bound_hi, axis);
     if (d == 0) {
       if (p < lo || p > hi) return false;
       continue;

@@ -1,9 +1,14 @@
 from pathlib import Path
 import os
 import shutil
+import struct
 import subprocess
 import tempfile
 import unittest
+from types import SimpleNamespace
+
+from tools.flyff.collision import bake_collision
+from tools.flyff.world import Placement, Tile
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -37,7 +42,8 @@ def _boxes(*boxes):
         faces = []
         for a, b, c, d in quads:
             faces += [(a, b, c), (a, c, d), (a, c, b), (a, d, c)]
-        models.append(f"{{{8 * i}, 8, {len(faces) * i}, {len(faces)}, {{{blo[0]}f, {blo[1]}f, {blo[2]}f}}, "
+        models.append(f"{{{8 * i}, 8, {len(faces) * i}, {len(faces)}, {{{lo[0]}f, {lo[1]}f, {lo[2]}f}}, "
+                      f"{{{hi[0]}f, {hi[1]}f, {hi[2]}f}}, {{{blo[0]}f, {blo[1]}f, {blo[2]}f}}, "
                       f"{{{bhi[0]}f, {bhi[1]}f, {bhi[2]}f}}}}")
         instances.append(f"{{{i}, {{.position = {{0, 0, 0}}, .rotation = {{0, 0, 0, 1}}, .scale = {{1, 1, 1}}}}}}")
         verts += [f"{v}f" for p in corners for v in p]
@@ -63,12 +69,52 @@ def _box(lo, hi):
     return "\n".join([
         "#define FF_COLL_INSTANCES 1",
         f"static const FfCollModel ff_coll_models[1] = {{{{0, 8, 0, {len(tris)}, {{{lo[0]}f, {lo[1]}f, {lo[2]}f}}, "
-        f"{{{hi[0]}f, {hi[1]}f, {hi[2]}f}}}}}};",
+        f"{{{hi[0]}f, {hi[1]}f, {hi[2]}f}}, {{{lo[0]}f, {lo[1]}f, {lo[2]}f}}, {{{hi[0]}f, {hi[1]}f, {hi[2]}f}}}}}};",
         "static const FfCollInstance ff_coll_instances[1] = {{0, {.position = {0, 0, 0}, .rotation = {0, 0, 0, 1}, "
         ".scale = {1, 1, 1}}}};",
         f"static const f32 ff_coll_verts[] = {{{verts}}};",
         "static const u16 ff_coll_tris[] = {" + ",".join(str(i) for t in tris for i in t) + "};",
     ])
+
+
+class _AuthoredPack:
+    """Authored model and collision records in the prepared pack's shape, for the collision cooker."""
+
+    def __init__(self, root, boxes):
+        self.root, self.docs = root, {}
+        self.models = {"bindings": {}, "meshes": {}}
+        quads = [(0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3)]
+        for i, (lo, hi, blo, bhi) in enumerate(boxes):
+            corners = [(x, y, z) for z in (lo[2], hi[2]) for y in (lo[1], hi[1]) for x in (lo[0], hi[0])]
+            tris = [t for a, b, c, d in quads for t in ((a, b, c), (a, c, d), (a, c, b), (a, d, c))]
+            blob = b"".join(struct.pack("<3f", *v) for v in corners) + b"".join(struct.pack("<3H", *t) for t in tris)
+            (root / f"box{i}.bin").write_bytes(blob)
+            self.docs[f"coll{i}"] = {"schema": "sol-eremus.flyff-local/model-collision/v1", "byteOrder": "little",
+                                     "buffer": f"box{i}.bin", "geometry": {"buffers": {
+                                         "vertices": {"fields": ["position:f32x3"], "byteStride": 12,
+                                                      "byteOffset": 0, "count": 8},
+                                         "triangles": {"fields": ["vbIndex:u16x3"], "byteStride": 6,
+                                                       "byteOffset": 96, "count": len(tris)}}}}
+            self.docs[f"geom{i}"] = {"source": f"Model/Box{i}.o3d", "bounds": [*blo, *bhi]}
+            self.models["bindings"][f"0:{i}"] = {"source": f"Model/Box{i}.o3d"}
+            self.models["meshes"][f"client:Model/Box{i}.o3d"] = {"collision": f"coll{i}", "geometry": f"geom{i}"}
+
+    def catalog(self, kind):
+        return self.models
+
+    def json(self, ref):
+        return self.docs[ref]
+
+    def path(self, ref):
+        return self.root / ref
+
+
+def _cooked(root, *boxes):
+    """Boxes of (lo, hi, model bound lo, model bound hi), engine frame, one placement each, through the cooker."""
+    places = [Placement(0, i, f"0:{i}", (0.0, 0.0, 0.0), (0.0, 0.0, 0.0, 1.0), (1.0, 1.0, 1.0), None)
+              for i in range(len(boxes))]
+    world = SimpleNamespace(tiles={(0, 0): Tile((0, 0), "tile", "tile", (), places)})
+    return bake_collision(_AuthoredPack(root, boxes), world)[0]
 
 
 NO_OBJECTS = "\n".join([
@@ -167,6 +213,17 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(self.over(_boxes(around, roof)), (1, 0.6))
         self.assertEqual(self.over(_boxes(roof, around)), (1, 0.6))
         self.assertEqual(self.over(_boxes(around)), (1, 0.9))
+
+    def test_the_ceiling_candidate_is_the_cooked_model_box(self):
+        # the cooker keeps each model's o3d header box (ModelObject.cpp:738-744) beside its collision mesh: a ghost
+        # whose mesh sits off at (5..6) but whose model box spans the segment is the candidate, so the roof listed after
+        # it is never tested (ModelObject.cpp:390-412; WorldIntersect.cpp:370-400); boxed by its mesh it would be
+        # passed over and the head would stop at the roof
+        ghost = ((5, 5, 5), (6, 6, 6), (0, 0.3, -1), (1, 2, 0))
+        roof = ((0, 0.6, -1), (1, 0.8, 0), (0, 0.6, -1), (1, 0.8, 0))
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(self.over(_cooked(Path(tmp), roof)), (1, 0.6))
+            self.assertEqual(self.over(_cooked(Path(tmp), ghost, roof))[0], 0)
 
     def test_window_edge(self):
         self.assertIsNone(self.route(_world(0.0), NO_OBJECTS, 2, 50, -3, 50, 0.3))
