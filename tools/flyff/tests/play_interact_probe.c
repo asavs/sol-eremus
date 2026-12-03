@@ -314,7 +314,7 @@ static void target(void) {
     assert(m.angle == accepted);
   }
   v3 to = v3_sub(struck->pos, m.pos);
-  assert(fabsf(m_atan2f(to.x, to.z) * (180.0f / M_PI) - accepted) > 1);
+  assert(fabsf(m_atan2f(to.x, to.z) * (180.0f / (float)M_PI) - accepted) > 1);
   assert(p.swing.fired >= 0 && p.swing.pause == 5);
   ff_play_destroy(&p, NULL, &assets);
 }
