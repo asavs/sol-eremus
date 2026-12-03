@@ -79,6 +79,23 @@ Use a current desktop Chromium browser with WebGPU in a secure top-level tab. A 
 
 The normal session starts as a level-one Vagrant. F10 then Enter deliberately starts a **new** level-28 Assist practice session to test gathering monsters and Burst Crack without claiming the level was earned. Repeat to start a fresh Vagrant; Escape cancels before the reset. Refreshing the page starts over. Only the chosen native RGN groups are populated: this is local, solo PvE with a bounded set of abilities, not a server, multiplayer world, persistent character or full skill tree.
 
+## Session smoke test
+
+`tools/flyff/session_smoke.py` plays the town on a dedicated server with timed engine `--commands` input: every touch, key and screenshot is scripted at a fixed time, and nothing reacts to the screen. Build the prepared project natively first (`kaigen restore`, then `hz/hzbuild macos` or `linux`), then run it from the repository root with a free UDP 4470 and TCP 4471:
+
+```sh
+python3 tools/flyff/session_smoke.py /private/session-run --project .flyff-build/project
+```
+
+It starts `--server --offscreen` on a fresh roster in the output directory and joins windowed 1280x720 clients on its tickets. It judges each check from the server log and the clients' `Flaris: parity` lines, prints one JSON line per run, and exits 0 only when every check passes.
+
+- **Checks 1 and 2** (`--checks 12`): a Wooden Sword buy at 0 Penya is refused with "You do not have enough Penya.". The character sells the biscuit for 8 and buys the sword. The server is then restarted on the same roster, and the client rejoins on a new ticket with the sword and 0 Penya.
+- **Check 3** (`--checks 3`): client A kills a Small Aibatt and both clients see its Penya. Client B clicks the Penya inside the 7 s loot priority and gets "Another player has priority on this item.", then takes it after 7 s.
+  - Client B runs as a copy of the binary named `sol-eremus-b`. The engine keeps app data per executable name, so the copy has its own guest key and joins as a second character.
+  - Both clients run with `--fixed-dt`, but loot priority and combat follow the server's real-time clock and dice. The check therefore retries (`--tries`, default 6) and passes on the first try that meets every step. On the Mac it took 1 of 4 tries; the misses were B's click landing beside the Penya or after the priority had run out.
+
+Click positions assume the native Flaris start and a 1280x720 canvas. The logs and the `shots/` it moves into the output directory show pack content, so keep that directory private.
+
 ## Fonts
 
 The original client draws text with Windows system fonts (Arial, Arial Black, and Gulim at sizes 8, 9, 13 and 20). Those fonts are not part of the game's files, so the one sanctioned substitute is the metric-compatible free set bundled under `assets/fonts/`, each with its licence beside it. `tools/flyff/fonts.py` maps a client font name to a bundled face (`resolve(name, bold)`): Arial to Liberation Sans, Arial Black to Liberation Sans Bold, and Gulim (`굴림`) to Nanum Gothic. Any other name is refused rather than guessed. Each directory also holds a family manifest (`liberation-sans.hzt`, `nanum-gothic.hzt`, Regular 400 and Bold 700) that the cook turns into a `UIFontFamilyBlobAsset`; the root cook finds them under `assets/`, and `prepare` copies the faces, manifests and licences into the private project's `assets/fonts/`. The client loads Liberation Sans as its default UI family with Nanum Gothic as the per-glyph fallback for Hangul, and logs `default font family Liberation Sans ready` once its faces are drawable. Do not add Windows fonts or other substitutes.
