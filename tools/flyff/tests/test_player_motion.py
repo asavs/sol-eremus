@@ -225,6 +225,18 @@ class PlayerMotionTests(unittest.TestCase):
         self.assertAlmostEqual(self.v["cam_first_eye_z"], -d * math.cos(pitch) / 4, places=4)
         self.assertAlmostEqual(self.v["cam_ease_x"], -d * math.cos(pitch) / 4, places=4)
 
+    def test_move_keys_give_w_and_a_priority(self):
+        # else-if in ControlGround (WndWorldControlPlayer.cpp:419-498): W+S runs forward, A+D turns left
+        self.assertEqual(self.v["keys_both"], [[1, 1]])
+        self.assertGreater(self.v["keys_ws_moved"], 0)
+
+    def test_camera_keys_act_after_the_camera_process(self):
+        # WndWorld.cpp:8500, 8690-8796; World.cpp:926-934: a settled eye does not move on the first RIGHT step
+        self.assertEqual(self.v["key_first_step_dx"], 0)
+        self.assertNotEqual(self.v["key_next_step_dx"], 0)
+        self.assertAlmostEqual(self.v["updown_at_limit"], 80 - 4 * 6 - 2)
+        self.assertEqual(self.v["wasd_right_apart"], 0)
+
     def test_camera_wheel_and_key_clamps(self):
         self.assertEqual(self.v["wheel_one"], 6.5)
         self.assertEqual(self.v["wheel_max"], 7)

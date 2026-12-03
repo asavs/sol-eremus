@@ -360,13 +360,13 @@ int main(void) {
   printf("wheel_max %.6f\n", c.zoom);
   ff_camera_wheel(&c, -40);
   printf("wheel_min %.6f\n", c.zoom);
-  ff_camera_keys(&c, 0, 0, true, false);
+  ff_camera_keys(&c, (FfCameraKeys){.page_up = true});
   printf("pageup_from_min %.6f\n", c.zoom);
-  for (i32 i = 0; i < 5; ++i) ff_camera_keys(&c, 0, 0, false, true);
+  for (i32 i = 0; i < 5; ++i) ff_camera_keys(&c, (FfCameraKeys){.page_down = true});
   printf("pagedown_5 %.6f\n", c.zoom);
-  for (i32 i = 0; i < 20; ++i) ff_camera_keys(&c, 0, 0, false, true);
+  for (i32 i = 0; i < 20; ++i) ff_camera_keys(&c, (FfCameraKeys){.page_down = true});
   printf("pagedown_max %.6f\n", c.zoom);
-  for (i32 i = 0; i < 20; ++i) ff_camera_keys(&c, 0, 0, true, false);
+  for (i32 i = 0; i < 20; ++i) ff_camera_keys(&c, (FfCameraKeys){.page_up = true});
   printf("pageup_min %.6f\n", c.zoom);
   c = ff_camera_start();
   ff_camera_drag(&c, 10, 0);
@@ -402,6 +402,41 @@ int main(void) {
   for (i32 i = 0; i < 300; ++i) ff_camera_frame(&c, 180, 4);
   printf("orbit_rotx %.6f\nrecentre_held_right %.6f\nrecentre_no_keys %.6f\nrecentre_rotx %.6f\n"
          "recentred_x %.6f\nrecentred_z %.6f\n", orbit, held_right, no_keys, c.rotx, c.offset.x, c.offset.z);
+
+  // the move keys as held levels: W over S, A over D, then through the public step
+  FfMotionInput both = ff_motion_keys(true, true, true, true, false, false);
+  m = ff_motion_start((v3){0}, 0);
+  for (i32 i = 0; i < 3; ++i) ff_motion_step(&m, ff_motion_keys(true, true, false, false, false, false), .1f, &w);
+  printf("keys_both %d %d\nkeys_ws_moved %.6f\n", both.ahead, both.turn, m.pos.z);
+  // camera keys come after the step's camera process: the first RIGHT from a settled eye moves it only next step
+  flat.ground = 0;
+  flat.obstacle = false;
+  c = ff_camera_start();
+  ff_camera_lock(&c, 0);
+  for (i32 i = 0; i < 300; ++i) ff_camera_update(&c, 0, (v3){0}, (FfCameraKeys){0}, &w);
+  v3 e0 = ff_camera_update(&c, 0, (v3){0}, (FfCameraKeys){0}, &w);
+  v3 e1 = ff_camera_update(&c, 0, (v3){0}, (FfCameraKeys){.right = true}, &w);
+  v3 e2 = ff_camera_update(&c, 0, (v3){0}, (FfCameraKeys){0}, &w);
+  printf("key_first_step_dx %.6f\nkey_next_step_dx %.6f\n", e1.x - e0.x, e2.x - e1.x);
+  // UP and DOWN held at the pitch limit clamp one after the other, so the tilt settles 2 degrees under it
+  c.roty = 80 - c.zoom * 4;
+  for (i32 i = 0; i < 3; ++i) ff_camera_update(&c, 0, (v3){0}, (FfCameraKeys){.up = true, .down = true}, &w);
+  printf("updown_at_limit %.6f\n", c.roty);
+  // W with RIGHT held: each step's recentre undoes the turn before it shows, so the eyes match W alone
+  FfCamera plain = ff_camera_start(), turned = plain;
+  FfMotion mp = ff_motion_start((v3){0}, 0), mt = mp;
+  f32 apart = 0;
+  for (i32 i = 0; i < 20; ++i) {
+    FfMotionInput run = ff_motion_keys(true, false, false, false, false, false);
+    ff_camera_recentre(&plain, mp.angle, false, true);
+    ff_camera_recentre(&turned, mt.angle, false, true);
+    ff_motion_step(&mp, run, .1f, &w);
+    ff_motion_step(&mt, run, .1f, &w);
+    v3 a = ff_camera_update(&plain, mp.angle, mp.pos, (FfCameraKeys){0}, &w);
+    v3 b = ff_camera_update(&turned, mt.angle, mt.pos, (FfCameraKeys){.right = true}, &w);
+    apart = m_maxf(apart, v3_length(v3_sub(a, b)));
+  }
+  printf("wasd_right_apart %.6f\n", apart);
 
   c = ff_camera_start();
   ff_camera_lock(&c, 0);

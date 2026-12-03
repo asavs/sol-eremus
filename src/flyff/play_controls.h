@@ -196,11 +196,13 @@ static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_ov
     }
   }
 clicked:
+  // a move key or Space ends auto-attack and clears the command (WndWorldControlPlayer.cpp:383-402)
   if (in->buttons[KEY_W].pressed_this_frame || in->buttons[KEY_S].pressed_this_frame ||
-      in->buttons[KEY_A].pressed_this_frame || in->buttons[KEY_D].pressed_this_frame) {
+      in->buttons[KEY_A].pressed_this_frame || in->buttons[KEY_D].pressed_this_frame ||
+      in->buttons[KEY_SPACE].pressed_this_frame) {
     ff_interact_cancel(&s->interact);
     ff_play_hud_interrupt(&s->hud);
-    p->cmd = p->next_action = -1;
+    p->cmd = -1;
   }
   // OBJMSG_MODE_WALK/RUN succeeding also clears the destination (WndWorldControlPlayer.cpp:526-553)
   if (in->buttons[KEY_X].pressed_this_frame && !s->hud.confirm_reset) {
@@ -209,16 +211,15 @@ clicked:
     s->queued.click = false;
     log_info("Flaris: %", fmt_cstr(s->walk_mode ? "walk" : "run"));
   }
-  b32 walk = s->walk_mode || in->buttons[KEY_LEFT_SHIFT].is_pressed || in->buttons[KEY_RIGHT_SHIFT].is_pressed;
   // A is LTURN (+4 degrees a frame) and D is RTURN; there is no strafe without __Y_INTERFACE_VER3
-  FfMotionInput input = {
-      .ahead = (i32)in->buttons[KEY_W].is_pressed - (i32)in->buttons[KEY_S].is_pressed,
-      .turn = (i32)in->buttons[KEY_A].is_pressed - (i32)in->buttons[KEY_D].is_pressed,
-      .walk = walk, .jump = in->buttons[KEY_SPACE].is_pressed};
+  FfMotionInput input = ff_motion_keys(in->buttons[KEY_W].is_pressed, in->buttons[KEY_S].is_pressed,
+                                       in->buttons[KEY_A].is_pressed, in->buttons[KEY_D].is_pressed, s->walk_mode,
+                                       in->buttons[KEY_SPACE].is_pressed);
   if (in->buttons[KEY_SPACE].pressed_this_frame) s->motion.jump_latch = true;
   s->motion.pos = s->focus;
-  i32 cam_right = (i32)in->buttons[KEY_RIGHT].is_pressed - (i32)in->buttons[KEY_LEFT].is_pressed;
-  i32 cam_up = (i32)in->buttons[KEY_UP].is_pressed - (i32)in->buttons[KEY_DOWN].is_pressed;
+  FfCameraKeys cam_keys = {in->buttons[KEY_LEFT].is_pressed, in->buttons[KEY_RIGHT].is_pressed,
+                           in->buttons[KEY_UP].is_pressed, in->buttons[KEY_DOWN].is_pressed,
+                           in->buttons[KEY_PAGE_UP].is_pressed, in->buttons[KEY_PAGE_DOWN].is_pressed};
   i32 was_jump = s->motion.jump;
   u32 before_kills = p->kills;
   input.locked = s->hud.confirm_reset;
@@ -242,10 +243,7 @@ clicked:
     if (ff_play_step(p, &s->interact, &s->motion, input, in->buttons[MOUSE_LEFT].is_pressed, ff_player_spec.speed,
                      &ff_motion_world, s->ecs, s->assets))
       log_info("Flaris: entered a HATTR_DIE cell");
-    ff_camera_keys(&s->cam, cam_right, cam_up, in->buttons[KEY_PAGE_UP].is_pressed,
-                   in->buttons[KEY_PAGE_DOWN].is_pressed);
-    ff_camera_frame(&s->cam, s->motion.angle, 4);
-    s->eye = ff_camera_view(&s->cam, s->motion.pos, &ff_motion_world);
+    s->eye = ff_camera_update(&s->cam, s->motion.angle, s->motion.pos, cam_keys, &ff_motion_world);
     // MTI_JUMP4 plays once at 0.5 frames a step and ends on the step its frame passes the last key (Model.cpp:13-55)
     if (s->motion.jump == FF_JUMP_LAND) {
       const FfMotionDef *land = ff_model_motion_def(ff_player_type, ff_player_spec.id, "MTI_JUMP4");
@@ -265,7 +263,8 @@ clicked:
              fmt_i32(p->hp),fmt_i32(p->max_hp));
   if (!s->hud.confirm_reset) {
     for (i32 i=0; i<4; i++) {
-      if (walk && in->buttons[KEY_1+i].pressed_this_frame) ff_play_allocate(p,i);
+      if ((in->buttons[KEY_LEFT_SHIFT].is_pressed || in->buttons[KEY_RIGHT_SHIFT].is_pressed) &&
+          in->buttons[KEY_1+i].pressed_this_frame) ff_play_allocate(p,i);
     }
   }
   if (!s->player_live)

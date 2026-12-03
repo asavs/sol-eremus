@@ -394,15 +394,25 @@ static void ff_camera_drag(FfCamera *c, f32 dx, f32 dy) {
   ff_camera_clamp_roty(c);
 }
 
-// held keys each frame: arrows turn 4 and tilt 2 degrees, PageUp/PageDown zoom 0.6 within 0..7 (WndWorld.cpp:8690-8796)
-static void ff_camera_keys(FfCamera *c, i32 right, i32 up, b32 page_up, b32 page_down) {
-  if (right) c->rotx = ff_camera_wrap(c->rotx + 4.0f * (f32)right);
-  if (up) {
-    c->roty += 2.0f * (f32)up;
+typedef struct {
+  b32 left, right, up, down, page_up, page_down;
+} FfCameraKeys;
+
+// held keys each frame, one after another, each clamped on its own: arrows turn 4 and tilt 2 degrees, PageUp/PageDown
+// zoom 0.6 within 0..7 (WndWorld.cpp:8690-8796), so opposing tilts at a pitch limit do not cancel
+static void ff_camera_keys(FfCamera *c, FfCameraKeys k) {
+  if (k.left) c->rotx = ff_camera_wrap(c->rotx - 4.0f);
+  if (k.right) c->rotx = ff_camera_wrap(c->rotx + 4.0f);
+  if (k.up) {
+    c->roty += 2.0f;
     ff_camera_clamp_roty(c);
   }
-  if (page_up) c->zoom = m_maxf(c->zoom - 0.6f, 0);
-  if (page_down) c->zoom = m_minf(c->zoom + 0.6f, 7);
+  if (k.down) {
+    c->roty -= 2.0f;
+    ff_camera_clamp_roty(c);
+  }
+  if (k.page_up) c->zoom = m_maxf(c->zoom - 0.6f, 0);
+  if (k.page_down) c->zoom = m_minf(c->zoom + 0.6f, 7);
 }
 
 // an unlocked camera swings with the mover's angle less m_fCurRotx; a locked one ignores the mover's angle, so a
@@ -476,6 +486,22 @@ static v3 ff_camera_view(FfCamera *c, v3 feet, const FfMotionWorld *w) {
   }
   c->crashed = crash;
   return out;
+}
+
+// The camera's part of one step after the world: the world's camera process eases the offset and pulls the eye in at
+// obstructions (World.cpp:926-934), and only then do the arrow and page keys turn, tilt and zoom it, which the next
+// step shows (WndWorld.cpp:8500, 8690-8796). Returns this step's eye.
+static v3 ff_camera_update(FfCamera *c, f32 angle, v3 feet, FfCameraKeys keys, const FfMotionWorld *w) {
+  ff_camera_frame(c, angle, 4);
+  v3 eye = ff_camera_view(c, feet, w);
+  ff_camera_keys(c, keys);
+  return eye;
+}
+
+// ControlGround's move keys as held levels: W before S and A before D, else-if (WndWorldControlPlayer.cpp:140-155,
+// 419-498); walk is the X toggle
+static FfMotionInput ff_motion_keys(b32 w, b32 s, b32 a, b32 d, b32 walk, b32 jump) {
+  return (FfMotionInput){.ahead = w ? 1 : s ? -1 : 0, .turn = a ? 1 : d ? -1 : 0, .walk = walk, .jump = jump};
 }
 
 // GetPickRay: the cursor through the projection's 1/_11 and 1/_22 tangents, turned into the view's basis with world
