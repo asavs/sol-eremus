@@ -243,6 +243,26 @@ class RouteTests(unittest.TestCase):
             out = subprocess.run([root / "probe"], check=True, capture_output=True, text=True).stdout.split()
         self.assertEqual([int(v) for v in out], [1, 1, 1, 0, 0, 0])
 
+    def test_the_camera_line_keeps_the_nearest_of_two_objects(self):
+        # a deliberate difference from retail (WorldIntersect.cpp:842-847, 864, 869-882): two narrow objects across a
+        # 10 m line at t .8 and .1, the far one listed first; retail's rewritten broad-phase segment misses the near one
+        # and returns .8, the port returns the nearest hit on the original segment, .1
+        far = ((108, 99, 99), (108.2, 101, 101))
+        near = ((101, 99, 99), (101.2, 101, 101))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "private").mkdir()
+            (root / "private/collision.inc").write_text(_boxes(far, near))
+            shutil.copyfile(ROOT / "src/flyff/collision.h", root / "collision.h")
+            subprocess.run(["cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter",
+                            "-Wno-unused-function", "-isystem", str(ROOT / "hz/src"), "-I", str(root),
+                            str(Path(__file__).with_name("collision_line_probe.c")), "-lm", "-o", str(root / "probe")],
+                           check=True)
+            hit, t = subprocess.run([root / "probe", "100", "100", "100", "110", "100", "100"], check=True,
+                                    capture_output=True, text=True).stdout.split()
+        self.assertEqual(int(hit), 1)
+        self.assertAlmostEqual(float(t), 0.1, places=5)
+
     def test_the_camera_samples_bilinear_land_height(self):
         # a cell with corners 0, 0, 0 and 8: CheckBound's GetLandHeight blends them to 2 at the centre where the
         # mover's triangle stands at 4 (World3D.cpp:1691-1704; World.cpp:1033-1042; lod.cpp:1205-1224), so a view
