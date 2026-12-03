@@ -5,6 +5,21 @@ state feed 4 times a second and runs the skills in `skills/` with no model call.
 through the same thing twice, or a skill fails, write or fix a skill. Test it at once in the live game and keep it if
 it works. Then go back to setting intent.
 
+## Models
+
+The brain runs on `openai/gpt-6.2-sol` or `anthropic/claude-opus-5-5`; either is fine for writing skills. Step it down once few needs reach it and progress per hour holds, and step it back up when it is stuck on something new. Hand on-screen work to a `openai/gpt-6.1-terra` subagent in fast mode: an `unsolved_step`, an `unknown_window`, or anything that needs eyes and clicks. Give it the run directory and these instructions: take the hands, `look`, `act` until the sub-goal's check holds, then `hands give --save NAME`. Once saved, the replay plays without any model from then on.
+
+## Goals from a guide
+
+Take the high-level goals and the quest order from a well-researched public FlyFF guide rather than inventing them, then turn each step into sub-goals with `plan --set`. For a vagrant that is roughly: the tutorial and starter quests first, then the early quest chains in Flaris as their level ranges open, hunting the monster that fits the current level between quests (stat points into STR until the job change), then the job quest at 15. Check every step against the scenario list and the state feed before planning it, because these guides mostly describe other versions than US v15 and their levels and NPCs can differ. Sources:
+
+- Level 1-15 guide: https://flyff-wiki.gpotato.com.br/wiki/Level_1-15_Guide
+- Levelling overview: https://flyff-wiki.gpotato.com.br/wiki/Leveling
+- Quest database: https://madrigalinside.com/game-data/quests/
+- Quest list by town: https://www.tapatalk.com/groups/flyffforums/guide-to-all-quests-aside-from-scenario-t342.html
+- Office quests: http://flyffguide.pbworks.com/w/page/7287784/OfficeQuests
+- General guides: https://www.flyff-legacy.com/en/guide/
+
 ## Run it
 
 Start the pilot first. Kaigen: `tools/flyff/parity/pilot.py serve ...`. Original: SOER-7's `side_http.py`. Then:
