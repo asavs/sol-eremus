@@ -35,8 +35,9 @@ class PlayInteractTests(unittest.TestCase):
 
     def test_combo_gates_fresh_attacks_and_reserved_skills_take_their_phases(self):
         # levels 1/2/8/12: an eligible ATK2-4 starts on the release step, a fresh ATK1 a step later through command and
-        # arrival; a skill pressed mid-swing is reserved, vetoes the combo and starts on the same step at 5, 16 and
-        # 160 ms draws (ActionMoverState.cpp:802-839, WndManager.cpp:6831-6846, MoverMsg.cpp:427-445)
+        # arrival; a skill pressed mid-swing is reserved, vetoes the combo, is requested on arrival and starts once
+        # accepted, on the same step at 5, 16 and 160 ms draws (ActionMoverState.cpp:802-839,
+        # WndManager.cpp:6831-6846, MoverMsg.cpp:427-445, MoverMove.cpp:80-99, 168-182)
         self.run_probe("attacks")
 
     def test_an_attack_keeps_its_accepted_target_for_facing_and_contact(self):
@@ -50,6 +51,13 @@ class PlayInteractTests(unittest.TestCase):
         # ControlPlayer, so the held W moves nothing that step (WndWorld.cpp:7736-7740, 8500-8538;
         # WndWorldControlPlayer.cpp:383-402)
         self.run_probe("dispatch")
+
+    def test_a_skill_shortcut_is_a_request_that_starts_only_when_accepted(self):
+        # refused mid-jump; out of reach the first world update walks to the target; in reach a wall at +0.5 m gives
+        # it up, the 1 s skill timer holds it, otherwise one request goes out and nothing swings until it is accepted;
+        # under ATK1 a known skill is reserved with no focus and vetoes the chain (MoverMsg.cpp:172-182, 411-419;
+        # MoverMove.cpp:80-99, 168-182; DPClient.cpp:3843-3860; WndManager.cpp:6809-6846)
+        self.run_probe("skills")
 
     def test_public_and_playable_steps_take_the_same_command_stream(self):
         # one canonical order, the world process then ControlGround (WndWorld.cpp:8500, 8530-8557): a first W press,

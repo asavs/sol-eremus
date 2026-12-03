@@ -7,7 +7,7 @@ enum { FF_PLACEMENTS_COUNT = 3 };
 typedef struct { struct {u32 count;} model; i32 hp,max_hp,level; v3 pos; u32 serial; CString name; } FfPlayMob;
 typedef struct {
   FfPlayMob *mobs;
-  i32 target,hp,mp,fp,max_hp,max_mp,max_fp,level,next_action,cmd,pending_slot;
+  i32 target,hp,mp,fp,max_hp,max_mp,max_fp,level,next_action,cmd,pending_slot,request_slot;
   i64 xp,next_xp;
   u32 count;
   b32 assist;
@@ -26,7 +26,7 @@ static b32 ff_play_targetable(const FfPlayMob *m) { return m->hp>0 && m->model.c
 int main(void) {
   FfPlayHud hud={0};
   FfPlayMob mob={.hp=2,.model.count=1,.serial=52};
-  FfPlay p={.hp=1,.mobs=&mob,.count=1,.next_action=-1,.cmd=-1,.pending_slot=-1};
+  FfPlay p={.hp=1,.mobs=&mob,.count=1,.next_action=-1,.cmd=-1,.pending_slot=-1,.request_slot=-1};
   InputSystem in={0};
   in.mouse_pos=(v2){149,82};
   assert(ff_play_hud_over(&in,1200,900,0));

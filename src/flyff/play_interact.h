@@ -142,6 +142,10 @@ static b32 ff_play_step(FfPlay *p, FfInteraction *i, FfMotion *m, FfMotionInput 
   if (ff_play_arrive(p, m->pos)) {
     m->has_dest = false;
     if (m->jump == FF_JUMP_NONE) m->move = FF_MOVE_STAND;
+  } else if (p->cmd >= 0 && (u32)p->cmd_target < p->count) {
+    // SetDestObj: the process reads the commanded target where it is now before it advances (MoverMove.cpp:400-446)
+    v3 to = p->mobs[p->cmd_target].pos;
+    if (!m->has_dest || m->dest.x != to.x || m->dest.z != to.z) ff_motion_set_dest(m, to);
   }
   ff_play_face(p, m);
   ff_motion_process(m, speed, w);
@@ -152,14 +156,15 @@ static b32 ff_play_step(FfPlay *p, FfInteraction *i, FfMotion *m, FfMotionInput 
   m->died = false;
   if (died) {
     p->hp = 0;
-    p->pending_slot = p->target = p->cmd = p->next_action = -1;
+    p->pending_slot = p->target = p->cmd = p->next_action = p->request_slot = -1;
     ff_play_player_reaction(p, "MTI_DIE1");
   }
   v3 to;
   b32 walk_to = false, control = false;
   if (p->next_action >= 0) {
     ff_play_use(p, p->next_action);
-  } else if ((held || i->mode == FF_INTERACT_AUTO) && i->mode != FF_INTERACT_LOOT && p->cmd <= 0) {
+  } else if ((held || i->mode == FF_INTERACT_AUTO) && i->mode != FF_INTERACT_LOOT && p->cmd <= 0 &&
+             p->request_slot < 0) {
     if (i->mode == FF_INTERACT_AUTO || (i->mode == FF_INTERACT_PRESSED && p->time >= i->hold_at)) {
       ff_interact_step(i, p, held, &to);
       control = i->mode == FF_INTERACT_IDLE;
@@ -173,11 +178,6 @@ static b32 ff_play_step(FfPlay *p, FfInteraction *i, FfMotion *m, FfMotionInput 
       walk_to = false;
     }
   }
-  // SetDestObj follows the commanded target until it is in reach
-  if (p->cmd >= 0 && (u32)p->cmd_target < p->count && !ff_play_reaches(p, p->cmd, p->cmd_target, m->pos)) {
-    to = p->mobs[p->cmd_target].pos;
-    walk_to = true;
-  }
   if (walk_to && (!m->has_dest || m->dest.x != to.x || m->dest.z != to.z)) ff_motion_set_dest(m, to);
   in.locked = in.locked || ff_play_movement_locked(p);
   if (control) {
@@ -187,6 +187,7 @@ static b32 ff_play_step(FfPlay *p, FfInteraction *i, FfMotion *m, FfMotionInput 
     if (in.clear) m->has_dest = false;
     if (in.click && !in.ahead) ff_motion_set_dest(m, in.click_at);
   }
+  p->jumping = m->jump != FF_JUMP_NONE;
   return died;
 }
 #endif

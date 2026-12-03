@@ -203,8 +203,9 @@ static void schedules(void) {
   }
 }
 
-// auto-attack at a level through the playable step at one render rate; a skill shortcut pressed at the first draw
-// at or after press_at (zero_draw: the first such draw that runs no step) commands or reserves as the host does
+// auto-attack at a level through the playable step at one render rate; a skill shortcut pressed and let go at the
+// first draw at or after press_at (zero_draw: the first such draw that runs no step) commands or reserves as the host
+// does, and as the host's local stand-in a request is accepted before the next step
 typedef struct { i32 start; CString token; i32 slot; } Swing;
 static u32 combat(i32 level, f32 frame_dt, f32 press_at, b32 zero_draw, Swing *out, u32 cap, u32 *press_step) {
   AssetSystem assets = {0};
@@ -231,9 +232,11 @@ static u32 combat(i32 level, f32 frame_dt, f32 press_at, b32 zero_draw, Swing *o
       assert(ff_play_use(&p, 1));
       // the shortcut alone starts nothing: a swing in progress reserves the skill, otherwise it becomes the command
       assert(p.motion_seq == seq && (swinging ? p.next_action == 1 && p.cmd < 0 : p.next_action < 0 && p.cmd == 1));
+      p.skill_timer_stop = true;
     }
     ticks = ff_motion_ticks(&clock, frame_dt);
     for (; ticks && steps < 400; --ticks, ++steps) {
+      ff_play_accept(&p);
       ff_play_step(&p, &in, &m, (FfMotionInput){0}, false, .1f, &w, NULL, &assets);
       if (p.motion_seq != seq && n < cap) out[n++] = (Swing){(i32)steps, p.player_motion, p.pending_slot};
       seq = p.motion_seq;
@@ -264,20 +267,22 @@ static void attacks(void) {
     }
   }
   // a skill pressed during ATK1 at level 8 is reserved, so ATK1 does not chain into ATK2: the skill is commanded on
-  // the release step and starts the step after it, whether draws run no step, one, or ten
+  // the release step, requested on arrival the step after, and starts once accepted before the next, whether draws
+  // run no step, one, or ten
   const f32 rates[3] = {.005f, .016f, .16f};
   for (u32 k = 0; k < 3; ++k) {
     u32 press = 0;
     u32 n = combat(8, rates[k], .3f, k == 0, s, 32, &press);
     assert(n >= 3 && press > 1 && (i32)press < s[1].start);
     assert(!strcmp(s[0].token, "fixture-swing") && s[0].start == 1);
-    assert(!strcmp(s[1].token, "fixture-skill") && s[1].slot == 1 && s[1].start == 1 + length + 1);
+    assert(!strcmp(s[1].token, "fixture-skill") && s[1].slot == 1 && s[1].start == 1 + length + 2);
     assert(!strcmp(s[2].token, "fixture-swing"));
   }
-  // pressed with no swing playing, the skill is the command and starts on the next step's arrival
+  // pressed with no swing playing, the skill is the command, requested on the first step's arrival and started once
+  // accepted
   u32 press = 0;
   u32 n = combat(8, .016f, 0, false, s, 32, &press);
-  assert(n >= 1 && press == 0 && !strcmp(s[0].token, "fixture-skill") && s[0].start == 0);
+  assert(n >= 1 && press == 0 && !strcmp(s[0].token, "fixture-skill") && s[0].start == 1);
 }
 
 // an attack keeps the target it was accepted on: selecting another mob and the struck mob turning for home and moving
@@ -352,6 +357,86 @@ static void dispatch(void) {
   ff_play_destroy(&p, NULL, &assets);
 }
 
+static b32 wall_between(void *context, v3 from, v3 to) { return *(b32 *)context; }
+
+static void skilled(FfPlay *p, AssetSystem *assets, FfMotion *m, FfMotionWorld *w, FfInteraction *in) {
+  arena(p, assets, m, w, in);
+  p->level = 8;
+  p->fp = p->max_fp = 1000;
+  p->clean_hit = true;
+}
+
+// a skill shortcut is a request, not a swing (MoverMsg.cpp:47-70, 172-182, 411-419; MoverMove.cpp:80-99, 168-182,
+// 400-446; DPClient.cpp:3843-3860; WndManager.cpp:6809-6846; ActionMoverState.cpp:818-831)
+static void skills(void) {
+  AssetSystem assets = {0};
+  FfPlay p;
+  FfMotion m;
+  FfMotionWorld w;
+  FfInteraction in;
+  // refused in the air
+  skilled(&p, &assets, &m, &w, &in);
+  ff_interact_move_key(&in);
+  ff_play_step(&p, &in, &m, (FfMotionInput){.jump = true}, false, .1f, &w, NULL, &assets);
+  for (u32 i = 0; i < 4 && m.jump == FF_JUMP_NONE; ++i)
+    ff_play_step(&p, &in, &m, (FfMotionInput){0}, false, .1f, &w, NULL, &assets);
+  assert(m.jump != FF_JUMP_NONE && p.jumping);
+  assert(!ff_play_use(&p, 1) && p.cmd < 0 && p.next_action < 0);
+  ff_play_destroy(&p, NULL, &assets);
+  // out of reach, the first world update after the shortcut already walks toward the target
+  skilled(&p, &assets, &m, &w, &in);
+  ff_interact_move_key(&in);
+  p.mobs[1].pos = p.mobs[1].home = (v3){0, 0, -15};
+  f32 z = m.pos.z;
+  assert(ff_play_use(&p, 1) && p.cmd == 1);
+  ff_play_step(&p, &in, &m, (FfMotionInput){0}, false, .1f, &w, NULL, &assets);
+  assert(m.pos.z < z && m.has_dest && p.cmd == 1);
+  ff_play_destroy(&p, NULL, &assets);
+  // in reach: a wall between the actors gives up; once clear one request goes out and nothing swings until accepted
+  skilled(&p, &assets, &m, &w, &in);
+  ff_interact_move_key(&in);
+  b32 wall = true;
+  p.line_blocked = wall_between;
+  p.cue_context = &wall;
+  p.skill_timer_stop = true;
+  assert(ff_play_use(&p, 1) && p.cmd == 1);
+  ff_play_step(&p, &in, &m, (FfMotionInput){0}, false, .1f, &w, NULL, &assets);
+  assert(!p.swing.active && p.request_slot < 0 && p.cmd == 1);
+  wall = false;
+  for (u32 i = 0; i < 6; ++i) {
+    ff_play_step(&p, &in, &m, (FfMotionInput){0}, false, .1f, &w, NULL, &assets);
+    assert(!p.swing.active && p.request_slot == 1 && p.cmd < 0 && m.move == FF_MOVE_STAND && p.motion_seq == 0);
+  }
+  assert(ff_play_accept(&p) && p.swing.active && p.pending_slot == 1 && p.request_slot < 0 && p.motion_seq == 1);
+  ff_play_destroy(&p, NULL, &assets);
+  // with a key still held the 1 s skill timer from the mover's creation holds the request back
+  skilled(&p, &assets, &m, &w, &in);
+  ff_interact_move_key(&in);
+  assert(ff_play_use(&p, 1));
+  f32 sent = 0;
+  while (p.request_slot < 0 && p.time < 2) {
+    assert(p.cmd == 1);
+    sent = p.time;
+    ff_play_step(&p, &in, &m, (FfMotionInput){0}, false, .1f, &w, NULL, &assets);
+  }
+  assert(p.request_slot == 1 && sent >= 1 && sent < 1.05f && p.skill_timer_at == sent + 1);
+  ff_play_destroy(&p, NULL, &assets);
+  // an attack in progress reserves a known skill before focus is checked, and the reservation vetoes the chain
+  skilled(&p, &assets, &m, &w, &in);
+  p.skill_timer_stop = true;
+  while (!p.swing.active) ff_play_step(&p, &in, &m, (FfMotionInput){0}, false, .1f, &w, NULL, &assets);
+  p.target = -1;
+  assert(ff_play_use(&p, 1) && p.next_action == 1);
+  p.target = 1;
+  for (u32 i = 0; i < 200 && !(p.swing.active && p.pending_slot == 1); ++i) {
+    ff_play_accept(&p);
+    ff_play_step(&p, &in, &m, (FfMotionInput){0}, false, .1f, &w, NULL, &assets);
+    assert(p.combo == 0);
+  }
+  assert(p.swing.active && p.pending_slot == 1);
+  ff_play_destroy(&p, NULL, &assets);
+}
+
 // the same command stream (a first W press, Space while running, release, a ground click, Space while following)
 // through the public motion step and the playable step: every step's mover state matches
 static FfMotionInput stream(u32 step) {
@@ -389,6 +474,10 @@ static void consumers(void) {
 int main(int argc, char **argv) {
   if (argc > 1 && !strcmp(argv[1], "consumers")) {
     consumers();
+    return 0;
+  }
+  if (argc > 1 && !strcmp(argv[1], "skills")) {
+    skills();
     return 0;
   }
   if (argc > 1 && !strcmp(argv[1], "dispatch")) {

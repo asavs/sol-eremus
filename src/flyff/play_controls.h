@@ -17,6 +17,13 @@ static void ff_game_cue(void *context, u32 actor, i32 cue, CString motion, u32 a
   }
 }
 
+// IntersectObjLine(NULL, start, end, FALSE, FALSE) between the actors before a skill request (MoverMove.cpp:83-87):
+// the first touching face of a static object's collision mesh; retail walks only unculled objects, nearest first
+static b32 ff_play_line_blocked(void *context, v3 from, v3 to) {
+  f32 t;
+  return ff_collision_line(from, to, &t);
+}
+
 static void ff_play_start_session(FlyffRuntime *s, b32 assist) {
   s->play = (FfPlay){0};
   s->hud = (FfPlayHud){0};
@@ -27,6 +34,7 @@ static void ff_play_start_session(FlyffRuntime *s, b32 assist) {
   ff_play_preset(&s->play, assist);
   s->play.on_cue = ff_game_cue;
   s->play.cue_context = s;
+  s->play.line_blocked = ff_play_line_blocked;
   s->focus = ff_play_start;
   flyff_world_height(s->focus.x, s->focus.z, &s->focus.y);
   s->play.position = s->focus;
@@ -97,6 +105,15 @@ static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_ov
   FfPlay *p = &s->play;
   for (u32 i=0; i<KEY_MAX; i++) {
     if (in->buttons[i].pressed_this_frame) { ff_media_audio_gesture(&s->media); break; }
+  }
+  // OnKeyDown runs m_SkillTimer's pacing and OnKeyUp stops it; the frame's last key message decides
+  // (WndWorld.cpp:7734, 7756)
+  for (u32 i = 0; i < memory->input_events.len; ++i) {
+    const AppInputEvent *e = &memory->input_events.events[i];
+    if (e->type != INPUT_EVENT_KEYDOWN && e->type != INPUT_EVENT_KEYUP) continue;
+    if (e->key.type == MOUSE_LEFT || e->key.type == MOUSE_RIGHT || e->key.type == MOUSE_MIDDLE ||
+        e->key.type == MOUSE_4 || e->key.type == MOUSE_5) continue;
+    p->skill_timer_stop = e->type == INPUT_EVENT_KEYUP;
   }
   if (in->buttons[KEY_F10].pressed_this_frame) s->hud.confirm_reset = !s->hud.confirm_reset;
   if (in->buttons[KEY_ESCAPE].pressed_this_frame) {
@@ -236,6 +253,8 @@ clicked:
     input.click_at = s->queued.click_at;
     input.clear = s->queued.clear;
     s->queued.click = s->queued.clear = false;
+    // no server in this build: a skill request is accepted before the next step, the earliest OnUseSkill could land
+    ff_play_accept(p);
     ff_play_hud_step(&s->hud, p);
     if (ff_play_step(p, &s->interact, &s->motion, input, in->buttons[MOUSE_LEFT].is_pressed, ff_player_spec.speed,
                      &ff_motion_world, s->ecs, s->assets))
