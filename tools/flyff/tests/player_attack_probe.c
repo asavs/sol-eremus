@@ -52,16 +52,18 @@ static void ready(u32 seed) {
   p.seed = seed;
 }
 
-// ticks the swing until it lets go; prints the tick the blow landed on, the tick it let go, and whether it did damage
-static void run(CString name, f32 speed, f32 hit, f32 last, b32 want_hit) {
+// ticks a swing until it lets go and prints the tick its marker was consumed, the tick it let go, whether the
+// marker found its target (contact) and whether the blow did damage; mode 0 has no target at the marker, mode 1 a
+// contact the damage roll misses, mode 2 a contact that does damage
+static void run(CString name, f32 speed, f32 hit, f32 last, i32 slot, i32 mode) {
   for (u32 seed = 1; seed < 1000; ++seed) {
     ready(seed);
     u32 impacts = p.impacts;
     if (speed > 0) {
-      ff_play_swing_start(&p, &(FfMotionDef){.duration = last / 30.f, .hit_time = hit / 30.f}, speed);
-      p.pending_slot = 0;
+      ff_play_swing_start(&p, &(FfMotionDef){.duration = last / 30.f, .hit_time = hit / 30.f}, speed, slot);
+      p.pending_slot = slot;
       p.pending_target = 0;
-      p.pending_serial = p.mobs[0].serial;
+      p.pending_serial = p.mobs[0].serial + (mode == 0);
     } else if (!ff_play_action(&p, 0)) {
       printf("action_refused 1\n");
       return;
@@ -69,13 +71,13 @@ static void run(CString name, f32 speed, f32 hit, f32 last, b32 want_hit) {
     i32 hit_tick = 0, end_tick = 0;
     for (i32 tick = 1; tick < 1000 && !end_tick; ++tick) {
       ff_play_swing(&p);
-      if (!hit_tick && p.pending_slot < 0) hit_tick = tick;
+      if (!hit_tick && p.pending_slot < 0 && p.swinging) hit_tick = tick;
       if (!ff_play_movement_locked(&p)) end_tick = tick;
     }
     b32 damaged = p.impacts != impacts;
-    if (damaged != want_hit) continue;
-    printf("%s %.9g %.9g %.9g %d %d %d\n", name, p.motion_speed && speed <= 0 ? p.motion_speed : speed, hit, last,
-           hit_tick, end_tick, damaged);
+    if (hit_tick && damaged != (mode == 2)) continue;
+    printf("%s %.9g %.9g %.9g %d %d %d %d %d\n", name, speed > 0 ? speed : p.motion_speed, hit, last, slot, mode > 0,
+           damaged, hit_tick, end_tick);
     return;
   }
 }
@@ -92,12 +94,18 @@ int main(int argc, char **argv) {
   printf("stats %d %d\n", p.dexterity, p.level);
   f32 speeds[] = {1.0f, 0.8f, 1.37f, 2.0f, 0.5f};
   for (u32 i = 0; i < 5; ++i)
-    for (i32 hit = 0; hit < 2; ++hit) {
-      run("swing", speeds[i], 12, 21, hit);
-      run("swing", speeds[i], 10, 18, hit);
+    for (i32 mode = 0; mode < 3; ++mode) {
+      run("swing", speeds[i], 12, 21, 0, mode);
+      run("swing", speeds[i], 10, 18, 0, mode);
     }
-  run("swing", 1.0f, 21, 21, true);
-  for (i32 hit = 0; hit < 2; ++hit) run("action", 0, 12, 21, hit);
+  run("swing", 1.0f, 21, 21, 0, 2);
+  run("swing", 1.0f, 0, 21, 0, 2);
+  for (i32 mode = 0; mode < 3; mode += 2) {
+    run("swing", 1.0f, 9, 21, 1, mode);
+    run("swing", 1.0f, 15, 21, 1, mode);
+    run("swing", 0.8f, 12, 21, 2, mode);
+  }
+  for (i32 mode = 1; mode < 3; ++mode) run("action", 0, 12, 21, 0, mode);
   ff_play_destroy(&p, NULL, &assets);
   ff_play_init(&p, &assets);
   ff_play_population(&p);

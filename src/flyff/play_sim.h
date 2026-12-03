@@ -46,7 +46,7 @@ typedef struct {
   // per-tick advance m_fPerSlerp * m_fAniSpeed, m_nPause and m_bEndFrame
   b32 swinging, swing_end;
   f32 swing_old, swing_frame, swing_hit, swing_last, swing_step;
-  i32 swing_pause;
+  i32 swing_pause, swing_slot;
   i32 pending_slot, pending_target;
   u32 pending_serial;
   f32 cooldowns[2], region_due[FF_SPAWN_SPEC_COUNT];
@@ -210,10 +210,13 @@ static f32 ff_play_attack_speed(const FfPlay *s) {
 
 // CModel::FrameMove adds m_fPerSlerp 0.5 times m_fAniSpeed a client frame, so the clip's seconds count 30 motion
 // frames and its last key is frame m_nFrameMax-1 (Model.cpp:13-55, Bone.cpp:462, ActionMoverMsg.cpp:660-661)
-static void ff_play_swing_start(FfPlay *s, const FfMotionDef *clip, f32 speed) {
+static void ff_play_swing_start(FfPlay *s, const FfMotionDef *clip, f32 speed, i32 slot) {
   s->swinging = true;
   s->swing_end = false;
-  s->swing_old = s->swing_frame = 0;
+  s->swing_slot = slot;
+  // InitAnimate starts the old frame at -1, so a marker on frame 0 is crossed by the first check (Model.h:125-134)
+  s->swing_old = -1;
+  s->swing_frame = 0;
   s->swing_hit = m_roundf(clip->hit_time*30);
   s->swing_last = m_roundf(clip->duration*30);
   s->swing_step = .5f*speed;
@@ -251,7 +254,7 @@ static b32 ff_play_action(FfPlay *s, i32 slot) {
   }
   s->player_motion = token;
   s->motion_speed = k ? 1 : ff_play_attack_speed(s);
-  ff_play_swing_start(s,clip,s->motion_speed);
+  ff_play_swing_start(s,clip,s->motion_speed,slot);
   s->pending_slot = slot;
   s->pending_target = s->target;
   s->pending_serial = s->mobs[s->target].serial;
@@ -343,19 +346,18 @@ static void ff_play_coins(FfPlay *s,EcsWorld *w,AssetSystem *assets) {
   }
 }
 
-// true when the blow did damage, which is OnDamage's success (MoverActEvent.cpp:1587)
-static b32 ff_play_strike(FfPlay *s, FfPlayMob *m, const FfSkillSpec *k) {
+static void ff_play_strike(FfPlay *s, FfPlayMob *m, const FfSkillSpec *k) {
   i32 damage = k ? ff_play_skill_damage(s,k,m->spec) : ff_play_basic(s,m->spec,false);
   m->state = FF_MOB_CHASE;
   m->damage_anchor = m->pos;
   s->recovery_at = s->time+13;
-  if (!damage) return false;
+  if (!damage) return;
   ++s->impacts;
   m->hp -= MIN(damage,m->hp);
   if (m->hp>0) {
     if (!m->swinging) ff_play_mob_motion(s,m,"MTI_DMG1");
     ff_play_emit(s,m->spec->id,FF_CUE_HIT,m->swinging ? NULL : m->motion,ff_player_spec.id);
-    return true;
+    return;
   }
   ff_play_emit(s,m->spec->id,FF_CUE_HIT,NULL,ff_player_spec.id);
   m->state = FF_MOB_CORPSE;
@@ -371,43 +373,53 @@ static b32 ff_play_strike(FfPlay *s, FfPlayMob *m, const FfSkillSpec *k) {
     i64 award = (i64)(m->spec->xp*fraction);
     ff_play_gain(s,MIN(award,ff_level_specs[s->level].cap));
   }
-  return true;
 }
 
+// true on contact: the client's OnDamageMsgC answers 1 for any valid live target whatever the server's damage roll
+// turns out to be (ActionMoverDmg.cpp:54-60, 118-121), and that answer is OnAttackMelee's success
+// (MoverActEvent.cpp:1542-1547, 1587, 1655-1658)
 static b32 ff_play_impact(FfPlay *s) {
   i32 slot = s->pending_slot;
   s->pending_slot = -1;
   FfPlayMob *target = &s->mobs[s->pending_target];
   if (target->serial!=s->pending_serial || !ff_play_targetable(target)) return false;
-  if (slot!=2) return ff_play_strike(s,target,slot ? &ff_skill_specs[slot-1] : NULL);
+  if (slot!=2) {
+    ff_play_strike(s,target,slot ? &ff_skill_specs[slot-1] : NULL);
+    return true;
+  }
   const FfSkillSpec *k = &ff_skill_specs[slot-1];
   v3 anchor = target->pos;
-  b32 hit = false;
   for (u32 i=0;i<s->count;i++) {
     FfPlayMob *m = &s->mobs[i];
     if (ff_play_targetable(m) && ff_play_reach(anchor,m->pos,k->range,target->spec->radius,m->spec->radius))
-      hit |= ff_play_strike(s,m,k);
+      ff_play_strike(s,m,k);
   }
-  return hit;
+  return true;
 }
 
-// One client frame of the swing in the client's order: the end flag left by the last advance releases the swing,
-// otherwise the hit-stop counts down or the marker crossed by the last advance strikes, and only then does
-// CModel::FrameMove advance (ActionMoverState.cpp:809-814, 953-1031, 1080-1088; Mover.cpp:3819, 3862; Bone.h:162-168).
-// A player's melee blow that does damage holds the frame 5 ticks (MoverActEvent.cpp:1693-1696, Model.cpp:15-16).
+static void ff_play_swing_release(FfPlay *s) {
+  s->swinging = false;
+  s->pending_slot = -1;
+  s->player_motion = NULL;
+}
+
+// One client frame of the swing in the client's order, before CModel::FrameMove advances (Mover.cpp:3819, 3862):
+// - a basic swing lets go on the end flag the last advance left (ActionMoverState.cpp:809-814); a melee skill lets
+//   go once the frame reaches 65% of the frame count (ProcessStateMeleeSkill, l.614-619);
+// - otherwise the hit-stop counts down, or a marker the last advance crossed strikes (Bone.h:162-168). A basic
+//   contact holds the frame 5 ticks (l.1080-1088, MoverActEvent.cpp:1693-1696) and a skill blow 4 (l.632-657).
 static void ff_play_swing(FfPlay *s) {
   if (s->hp<=0) s->swinging = false;
   if (!s->swinging) return;
-  if (s->swing_end) {
-    s->swinging = false;
-    s->pending_slot = -1;
-    s->player_motion = NULL;
+  b32 skill = s->swing_slot!=0;
+  if (skill ? s->swing_frame>=(s->swing_last+1)*0.65f : s->swing_end) {
+    ff_play_swing_release(s);
     return;
   }
   if (s->swing_pause>0) --s->swing_pause;
   else if (s->pending_slot>=0 && s->swing_old<s->swing_hit && s->swing_hit<=s->swing_frame) {
-    b32 melee = s->pending_slot==0;
-    if (ff_play_impact(s) && melee) s->swing_pause = 5;
+    b32 contact = ff_play_impact(s);
+    s->swing_pause = skill ? 4 : contact ? 5 : 0;
   }
   if (s->swing_pause) return;
   s->swing_old = s->swing_frame;

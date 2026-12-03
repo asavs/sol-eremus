@@ -248,17 +248,35 @@ class PlayerAttackTests(unittest.TestCase):
 
     def test_swings_match_the_client_frame_trace(self):
         cases = self.v["swing"]
-        self.assertEqual(len(cases), 21)
-        self.assertTrue(any(c[5] for c in cases) and not all(c[5] for c in cases))
-        for speed, hit, last, hit_tick, end_tick, damaged in cases:
-            with self.subTest(speed=speed, hit=hit, last=last, damaged=damaged):
-                self.assertEqual((hit_tick, end_tick), swing_trace(speed, hit, last, damaged))
+        self.assertEqual(len(cases), 38)
+        for speed, hit, last, slot, contact, damaged, hit_tick, end_tick in cases:
+            with self.subTest(speed=speed, hit=hit, last=last, slot=slot, contact=contact, damaged=damaged):
+                self.assertEqual((hit_tick, end_tick), swing_trace(speed, hit, last, contact, skill=slot > 0))
 
     def test_sword_marker_at_speed_one_lands_on_tick_25(self):
         # 24 advances of 0.5 reach frame 12; the tick after the crossing advance consumes the marker
         self.assertEqual(swing_trace(1.0, 12, 21, True), (25, 25 + 5 + (21 * 2 - 24) + 1))
-        self.assertIn([1.0, 12, 21, 25, 25 + 5 + 18 + 1, 1], self.v["swing"])
-        self.assertIn([1.0, 12, 21, 25, 25 + 18 + 1, 0], self.v["swing"])
+
+    def test_contact_pauses_whatever_the_damage_roll(self):
+        # OnDamageMsgC answers 1 for a valid live target (ActionMoverDmg.cpp:54-60, 118-121), so a missed roll still
+        # holds the frame; with no target at the marker nothing pauses
+        rows = {(c[4], c[5]): c[6:] for c in self.v["swing"] if c[:4] == [1.0, 12, 21, 0]}
+        self.assertEqual(rows[(1, 1)], [25, 49])
+        self.assertEqual(rows[(1, 0)], [25, 49])
+        self.assertEqual(rows[(0, 0)], [25, 44])
+
+    def test_melee_skill_lets_go_at_65_percent_after_a_four_tick_pause(self):
+        # ProcessStateMeleeSkill: release once m_fFrameCurrent >= 0.65 m_nFrameMax, pause 4 on the blow
+        # (ActionMoverState.cpp:614-619, 632-657); 22 frames make the bound 14.3, first reached by advance 29
+        rows = {(c[1], c[4]): c[6:] for c in self.v["swing"] if c[3] == 1 and c[0] == 1.0}
+        self.assertEqual(rows[(9, 1)], [19, 29 + 4 + 1])
+        self.assertEqual(rows[(9, 0)], [19, 29 + 4 + 1])
+        # a marker past the release point is never consumed
+        self.assertEqual(rows[(15, 1)], [0, 29 + 1])
+
+    def test_marker_on_frame_zero_hits_on_the_first_check(self):
+        # InitAnimate sets m_fFrameOld -1 (Model.h:125-134)
+        self.assertIn([1.0, 0, 21, 0, 1, 1, 1, 1 + 5 + 43], self.v["swing"])
 
     def test_float32_adds_at_speed_point_eight_reach_the_marker_on_advance_31(self):
         frame, advances = f32(0), 0
@@ -279,10 +297,10 @@ class PlayerAttackTests(unittest.TestCase):
         speed = attack_speed(70, 0.85, int(dex), int(level))
         actions = self.v["action"]
         self.assertEqual(len(actions), 2)
-        for got, hit, last, hit_tick, end_tick, damaged in actions:
+        for got, hit, last, slot, contact, damaged, hit_tick, end_tick in actions:
             with self.subTest(damaged=damaged):
                 self.assertEqual(f32(got), speed)
-                self.assertEqual((hit_tick, end_tick), swing_trace(speed, hit, last, damaged))
+                self.assertEqual((hit_tick, end_tick), swing_trace(speed, hit, last, contact))
 
 
 def attack_speed(job_speed, weapon_speed, dex, level):
@@ -297,20 +315,21 @@ def attack_speed(job_speed, weapon_speed, dex, level):
     return min(max(speed, f32(0.1)), 2.0)
 
 
-def swing_trace(speed, hit, last, damaged):
-    """The active mover's attack, one client frame at a time: _ProcessStateAttack checks the end flag, then counts
-    the hit-stop down or consumes a marker the last advance crossed, before CModel::FrameMove adds 0.5 * speed
-    (ActionMoverState.cpp:809-814, 953-1031, 1080-1088; Mover.cpp:3819, 3862; Bone.h:162-168; Model.cpp:13-55).
-    A melee blow that does damage sets m_nPause 5 (MoverActEvent.cpp:1693-1696). Returns (hit tick, release tick)."""
-    step, old, frame, pause, end, pending, hit_tick = f32(0.5 * f32(speed)), f32(0), f32(0), 0, False, True, 0
+def swing_trace(speed, hit, last, contact, skill=False):
+    """The active mover's attack, one client frame at a time: _ProcessStateAttack checks the end flag (a melee skill
+    the 65% bound), then counts the hit-stop down or consumes a marker the last advance crossed, before
+    CModel::FrameMove adds 0.5 * speed (ActionMoverState.cpp:614-619, 632-657, 809-814, 953-1031, 1080-1088;
+    Mover.cpp:3819, 3862; Bone.h:162-168; Model.cpp:13-55; Model.h:125-134). A basic contact sets m_nPause 5
+    (MoverActEvent.cpp:1693-1696), a skill blow 4. Returns (hit tick, release tick)."""
+    step, old, frame, pause, end, pending, hit_tick = f32(0.5 * f32(speed)), f32(-1), f32(0), 0, False, True, 0
     for tick in range(1, 1000):
-        if end:
+        if (frame >= f32(f32(last + 1) * f32(0.65))) if skill else end:
             return hit_tick, tick
         if pause > 0:
             pause -= 1
         elif pending and old < hit <= frame:
             pending, hit_tick = False, tick
-            pause = 5 if damaged else 0
+            pause = 4 if skill else 5 if contact else 0
         if pause:
             continue
         old, frame = frame, f32(frame + step)
