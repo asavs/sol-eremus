@@ -44,6 +44,13 @@ class PlayInteractTests(unittest.TestCase):
         # stands and contact stays on it
         self.run_probe("target")
 
+    def test_a_command_in_reach_starts_before_held_keys_and_a_reservation_replaces_controlplayer(self):
+        # a W press only ends auto-attack; the pending ATK1 starts in the next world update, then held W or Space
+        # clears the command in ControlPlayer; Space leaves auto-attack on; a reserved skill is dispatched instead of
+        # ControlPlayer, so the held W moves nothing that step (WndWorld.cpp:7736-7740, 8500-8538;
+        # WndWorldControlPlayer.cpp:383-402)
+        self.run_probe("dispatch")
+
     def test_public_and_playable_steps_take_the_same_command_stream(self):
         # one canonical order, the world process then ControlGround (WndWorld.cpp:8500, 8530-8557): a first W press,
         # a stop, a jump and a ground click give the same mover state on every step through both consumers

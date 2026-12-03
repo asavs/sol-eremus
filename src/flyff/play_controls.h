@@ -196,14 +196,11 @@ static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_ov
     }
   }
 clicked:
-  // a move key or Space ends auto-attack and clears the command (WndWorldControlPlayer.cpp:383-402)
+  // a move key's press only turns auto-attack off; held move keys and Space clear the command in the step's
+  // ControlPlayer (WndWorld.cpp:7736-7740; WndWorldControlPlayer.cpp:383-402)
   if (in->buttons[KEY_W].pressed_this_frame || in->buttons[KEY_S].pressed_this_frame ||
-      in->buttons[KEY_A].pressed_this_frame || in->buttons[KEY_D].pressed_this_frame ||
-      in->buttons[KEY_SPACE].pressed_this_frame) {
-    ff_interact_cancel(&s->interact);
-    ff_play_hud_interrupt(&s->hud);
-    p->cmd = -1;
-  }
+      in->buttons[KEY_A].pressed_this_frame || in->buttons[KEY_D].pressed_this_frame)
+    ff_interact_move_key(&s->interact);
   // OBJMSG_MODE_WALK/RUN succeeding also clears the destination (WndWorldControlPlayer.cpp:526-553)
   if (in->buttons[KEY_X].pressed_this_frame && !s->hud.confirm_reset) {
     s->walk_mode = !s->walk_mode;

@@ -61,6 +61,12 @@ static void ff_interact_cancel(FfInteraction *i) {
   *i = (FfInteraction){0};
 }
 
+// CWndWorld::OnKeyDown: a W, A, S or D press turns auto-attack off and nothing more; the command, a reserved skill and
+// Space are left to ControlGround's held keys (WndWorld.cpp:7736-7740)
+static void ff_interact_move_key(FfInteraction *i) {
+  if (i->mode == FF_INTERACT_AUTO) ff_interact_cancel(i);
+}
+
 static void ff_interact_click(FfInteraction *i, FfPlay *p, FfPick hit) {
   ff_interact_cancel(i);
   if (p->hp <= 0) return;
@@ -117,10 +123,13 @@ static CString ff_play_pose(const FfPlay *p, const FfMotion *m, b32 landing, b32
 }
 
 // One 16 ms client step in CWndWorld::Process order: the world first (the avatar's CMover::Process, arrival at a
-// commanded target before any movement, then the swing, its combo and the monsters), then the commands: a reserved
-// skill, else the general attack, then ControlPlayer, under the lock the world left, which the next step's process
-// acts on (WndWorld.cpp:8500-8557). held is the left button. Returns true when the avatar walked onto a DIE cell this
-// step; DoDie belongs to the world server, so dying here is the local stand-in for its packet.
+// commanded target before any movement, then the swing, its combo and the monsters), then one of three alternatives
+// (WndWorld.cpp:8500-8557): a reserved skill; else, with the left button held or auto-attack on and no skill command,
+// the general attack once auto-attack is on or the held press has timed out on a target, ControlPlayer when there is no
+// target, and nothing while a press waits; else ControlPlayer, whose held W, S, A, D or Space turns auto-attack off and
+// clears the command (WndWorldControlPlayer.cpp:383-402). Its messages act on the next step's process. held is the left
+// button. Returns true when the avatar walked onto a DIE cell this step; DoDie belongs to the world server, so dying
+// here is the local stand-in for its packet.
 static void ff_play_face(FfPlay *p, FfMotion *m) {
   if (!p->face) return;
   p->face = false;
@@ -147,9 +156,23 @@ static b32 ff_play_step(FfPlay *p, FfInteraction *i, FfMotion *m, FfMotionInput 
     ff_play_player_reaction(p, "MTI_DIE1");
   }
   v3 to;
-  b32 walk_to = false;
-  if (p->next_action >= 0) ff_play_use(p, p->next_action);
-  else walk_to = ff_interact_step(i, p, held, &to);
+  b32 walk_to = false, control = false;
+  if (p->next_action >= 0) {
+    ff_play_use(p, p->next_action);
+  } else if ((held || i->mode == FF_INTERACT_AUTO) && i->mode != FF_INTERACT_LOOT && p->cmd <= 0) {
+    if (i->mode == FF_INTERACT_AUTO || (i->mode == FF_INTERACT_PRESSED && p->time >= i->hold_at)) {
+      ff_interact_step(i, p, held, &to);
+      control = i->mode == FF_INTERACT_IDLE;
+    }
+  } else {
+    walk_to = ff_interact_step(i, p, held, &to);
+    control = true;
+    if (in.ahead || in.turn || in.jump) {
+      if (i->mode != FF_INTERACT_PRESSED) ff_interact_cancel(i);
+      p->cmd = -1;
+      walk_to = false;
+    }
+  }
   // SetDestObj follows the commanded target until it is in reach
   if (p->cmd >= 0 && (u32)p->cmd_target < p->count && !ff_play_reaches(p, p->cmd, p->cmd_target, m->pos)) {
     to = p->mobs[p->cmd_target].pos;
@@ -157,7 +180,13 @@ static b32 ff_play_step(FfPlay *p, FfInteraction *i, FfMotion *m, FfMotionInput 
   }
   if (walk_to && (!m->has_dest || m->dest.x != to.x || m->dest.z != to.z)) ff_motion_set_dest(m, to);
   in.locked = in.locked || ff_play_movement_locked(p);
-  ff_motion_command(m, in);
+  if (control) {
+    ff_motion_command(m, in);
+  } else {
+    m->locked = in.locked;
+    if (in.clear) m->has_dest = false;
+    if (in.click && !in.ahead) ff_motion_set_dest(m, in.click_at);
+  }
   return died;
 }
 #endif

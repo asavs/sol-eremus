@@ -133,8 +133,7 @@ static u32 schedule(f32 frame_dt, Step *trace, Sample *samples, u32 *nsamples, u
     b32 w_down = at >= SCHED_PRESS;
     if (w_down && *pressed == SCHED_STEPS) {
       *pressed = steps;
-      ff_interact_cancel(&in);
-      p.cmd = p.next_action = -1;
+      ff_interact_move_key(&in);
     }
     FfMotionInput input = {.ahead = w_down};
     for (u32 n = ff_motion_ticks(&clock, frame_dt); n && steps < SCHED_STEPS; --n, ++steps) {
@@ -315,6 +314,44 @@ static void target(void) {
   ff_play_destroy(&p, NULL, &assets);
 }
 
+// the dispatcher after the world (WndWorld.cpp:7736-7740, 8500-8538; WndWorldControlPlayer.cpp:383-402): a W press
+// only turns auto-attack off, so a command already in reach still starts in the next world update before the held W
+// clears it; Space has no press branch and auto-attack skips ControlPlayer, so it neither cancels nor clears; and a
+// reserved skill is dispatched instead of ControlPlayer, so the held W does nothing that step
+static void dispatch(void) {
+  AssetSystem assets = {0};
+  FfPlay p;
+  FfMotion m;
+  FfMotionWorld w;
+  FfInteraction in;
+  for (u32 key = 0; key < 2; ++key) {
+    arena(&p, &assets, &m, &w, &in);
+    ff_play_step(&p, &in, &m, (FfMotionInput){0}, false, .1f, &w, NULL, &assets);
+    assert(p.cmd == 0 && !p.swing.active);
+    if (key == 0) ff_interact_move_key(&in);
+    ff_play_step(&p, &in, &m, (FfMotionInput){.ahead = key == 0, .jump = key == 1}, false, .1f, &w, NULL, &assets);
+    assert(p.swing.active && p.motion_seq == 1 && p.cmd < 0);
+    assert(in.mode == (key == 0 ? FF_INTERACT_IDLE : FF_INTERACT_AUTO));
+    ff_play_destroy(&p, NULL, &assets);
+  }
+  arena(&p, &assets, &m, &w, &in);
+  p.level = 8;
+  p.fp = p.max_fp = 1000;
+  p.clean_hit = true;
+  u32 step = 0;
+  while (!p.swing.active && step < 10) ff_play_step(&p, &in, &m, (FfMotionInput){0}, false, .1f, &w, NULL, &assets), ++step;
+  assert(p.swing.active && ff_play_use(&p, 1) && p.next_action == 1);
+  ff_interact_move_key(&in);
+  while (p.next_action >= 0 && step < 200) {
+    ff_play_step(&p, &in, &m, (FfMotionInput){.ahead = 1}, false, .1f, &w, NULL, &assets), ++step;
+    assert(m.move == FF_MOVE_STAND);
+  }
+  assert(p.next_action < 0 && p.cmd == 1 && !p.swing.active);
+  ff_play_step(&p, &in, &m, (FfMotionInput){.ahead = 1}, false, .1f, &w, NULL, &assets);
+  assert(p.cmd < 0);
+  ff_play_destroy(&p, NULL, &assets);
+}
+
 // the same command stream (a first W press, Space while running, release, a ground click, Space while following)
 // through the public motion step and the playable step: every step's mover state matches
 static FfMotionInput stream(u32 step) {
@@ -352,6 +389,10 @@ static void consumers(void) {
 int main(int argc, char **argv) {
   if (argc > 1 && !strcmp(argv[1], "consumers")) {
     consumers();
+    return 0;
+  }
+  if (argc > 1 && !strcmp(argv[1], "dispatch")) {
+    dispatch();
     return 0;
   }
   if (argc > 1 && !strcmp(argv[1], "target")) {
