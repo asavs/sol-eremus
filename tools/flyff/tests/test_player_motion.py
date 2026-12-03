@@ -377,6 +377,14 @@ class PlayerAttackTests(unittest.TestCase):
         self.assertEqual(self.v["attack_started"], 1)
         self.assertEqual(self.v["attack_out_of_range"], 0)
 
+    def test_a_chained_swing_reads_its_frame_zero_marker_before_advancing(self):
+        # ATK1 and ATK2 both mark key 0: ATK1 fires on its first tick and holds 5; ATK2, installed in ATK1's end-frame
+        # branch at -1/0, fires on the tick it is installed and holds there (ActionMoverState.cpp:827-849, 1080-1088)
+        atk1_tick, atk1_pause, atk2_tick, atk2_fired, atk2_pause, atk2_frame = self.v["chain_zero"][0]
+        self.assertEqual((atk1_tick, atk1_pause), (1, 5))
+        self.assertGreater(atk2_tick, atk1_tick)
+        self.assertEqual((atk2_fired, atk2_pause, atk2_frame), (0, 5, 0))
+
     def test_melee_range_keeps_the_native_expression_order_at_the_float_boundary(self):
         # pObj->IsRangeObj(this, fArrivalRange) (MoverMove.cpp:421): the target's 0.8 radius, plus (the player's 0.8
         # radius + range) (Obj.cpp:799-813); for .11/.22/0 that is 1.264000058, grouped radii give 1.263999939

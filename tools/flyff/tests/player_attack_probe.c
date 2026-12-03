@@ -33,8 +33,9 @@ static b32 ff_equipment_gold_spawn(EcsWorld *w, AssetSystem *a, u32 amount, Tran
 static const FfMotionMark fixture_marks[] = {{12, 12}};
 static const FfMotionDef fixture_clip = {.duration = 21 / 30.f, .hit_time = 12 / 30.f, .rate = .5f, .frames = 22,
                                          .marks = fixture_marks, .mark_count = 1};
+static const FfMotionDef *probe_clip = &fixture_clip;
 static const FfMotionDef *ff_model_motion_def(u32 type, u32 id, CString token) {
-  return token ? &fixture_clip : NULL;
+  return token ? probe_clip : NULL;
 }
 static b32 flyff_world_height(f32 x, f32 z, f32 *h) {
   *h = 0;
@@ -130,6 +131,25 @@ int main(int argc, char **argv) {
   run("swing", 1.0f, .3337f, 22, at12, 1, 0, 2);
   run("swing", 1.0f, .75f, 22, at12, 1, 0, 2);
   for (i32 mode = 1; mode < 3; ++mode) run("action", 0, .5f, 22, at12, 1, 0, mode);
+  // ATK1 then a chained ATK2, both with a marker on key 0: the tick each fires and the pause it leaves, and whether
+  // ATK2 had advanced on the tick it was installed
+  static const FfMotionDef zero_clip = {.duration = 21 / 30.f, .hit_time = 0, .rate = .5f, .frames = 22,
+                                        .marks = at0, .mark_count = 1};
+  probe_clip = &zero_clip;
+  ready(1);
+  p.chain = true;
+  p.level = 60;
+  ff_play_attack(&p, 0, p.target);
+  i32 atk1_tick = 0, atk1_pause = 0, atk2_tick = 0, atk2_pause = 0, atk2_fired = -2;
+  f32 atk2_frame = -1;
+  for (i32 tick = 1; tick < 200 && !atk2_tick; ++tick) {
+    i32 combo = p.combo, fired = p.swing.fired;
+    ff_play_swing(&p);
+    if (!atk1_tick && p.swing.fired == 0 && fired != 0) atk1_tick = tick, atk1_pause = p.swing.pause;
+    if (p.combo != combo) atk2_tick = tick, atk2_fired = p.swing.fired, atk2_pause = p.swing.pause, atk2_frame = p.swing.frame;
+  }
+  printf("chain_zero %d %d %d %d %d %.3f\n", atk1_tick, atk1_pause, atk2_tick, atk2_fired, atk2_pause, atk2_frame);
+  probe_clip = &fixture_clip;
   ff_play_destroy(&p, NULL, &assets);
   ff_play_init(&p, &assets);
   ff_play_population(&p);

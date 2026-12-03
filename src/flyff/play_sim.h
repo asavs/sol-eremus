@@ -491,6 +491,9 @@ static void ff_play_swing(FfPlay *s) {
   s->pending_slot = 0;
   ++s->motion_seq;
   ff_play_emit(s,ff_player_spec.id,FF_CUE_ATTACK,token,ff_player_spec.id);
+  // the new ATKn is installed in the old end-frame branch with old/current at -1/0, and its own marker is read before
+  // its first FrameMove (l.827-849, 953-954, 1080-1088; Mover.cpp:3819, 3862)
+  ff_swing_hit(&s->swing,ff_play_contact,s);
   ff_swing_advance(&s->swing);
 }
 
