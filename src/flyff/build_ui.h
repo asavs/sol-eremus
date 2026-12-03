@@ -139,7 +139,12 @@ static void ff_build_input(FfBuild *b, FfApplets *a, FfPlay *p, InputSystem *in,
   ff_buffs_tick(&b->buffs, p, dt);
   b32 character = ff_applet_find_open(a, ff_build_window("APP_CHARACTER3"), NULL) >= 0;
   b32 skill = ff_applet_find_open(a, ff_build_window("APP_SKILL3"), NULL) >= 0;
-  if (character && !b->character_open) ff_stats_open(&b->stats);
+  if (character && !b->character_open) {
+    // CWndCharacter::Initialize creates the window at CPoint(0, 0) (WndField.cpp:4303; S602 trace windows.rects)
+    i32 slot = ff_applet_slot(ff_build_window("APP_CHARACTER3"));
+    a->pos[slot][0] = a->pos[slot][1] = 0;
+    ff_stats_open(&b->stats);
+  }
   if (skill && !b->skill_open) {
     // the reference opens APP_SKILL3 against the right edge at y 192 (S558 trace windows.rects)
     i32 slot = ff_applet_slot(ff_build_window("APP_SKILL3"));
