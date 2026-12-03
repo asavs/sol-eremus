@@ -13,7 +13,11 @@
 #include "npc_data.h"
 #include "build_rules.h"
 #include "combat.h"
+#include "models.h"
+#include "world.h"
+#include "collision.h"
 #include "player_motion.h"
+#include "motion_world.h"
 
 _Static_assert(FF_TOWN_BAG == FF_INVENTORY_MAX && FF_TOWN_PARTS == FF_PARTS_MAX, "town bag and parts");
 _Static_assert(FF_TOWN_BANK == FF_BANK_SLOTS * FF_BANK_MAX && FF_TOWN_BANKS == FF_BANK_SLOTS, "town bank");
@@ -24,8 +28,6 @@ _Static_assert(FF_JOB_SKILL_COUNT <= FF_TOWN_SKILLS, "town skills");
 #define FF_TOWN_SPACE ((aabb){{0.0f, -1000.0f, -16384.0f}, {16384.0f, 4000.0f, 0.0f}}) // Madrigal: x east, z south of 0
 #define FF_TOWN_MENU_RANGE_SQ 1024.0f // MAX_LEN_MOVER_MENU (npchecker.h:4), squared metres
 #define FF_TOWN_PICKUP_RANGE 4.0f
-#define FF_TOWN_MOVE_SLACK 2.5f       // the run speed times this bounds what an input may move
-#define FF_TOWN_MOVE_BUDGET 6.0f      // metres of movement an avatar may bank after a stall
 #define FF_TOWN_DROP_SECONDS 180.0f
 #define FF_TOWN_TUTORIAL_MAX 16 // the last chapter (nLevel) of the client's Guide.inc; S300 needs 16 (quests.h)
 #define FF_TOWN_ATTACK_MODE 10.0 // IsAttackMode: m_nAtkCnt under SEC1 * 10 (__RECOVERY10, Mover.cpp:9227-9233)
@@ -260,6 +262,10 @@ typedef struct FfTownSeen {
   i32 tutorial; // the guide chapter last sent
   b32 guest_sent;   // the waiting session has named the guest key
   b32 session_shown; // why the server refused the session is on the HUD
+  EcsEntity own;     // the avatar this client predicts, 0 before it plays
+  u32 keys, click;   // the movement FfInput carries: FF_KEY_* levels and the destinations set so far
+  v3 dest;
+  b32 jump, clear;   // a Space press or a ClearDest since the last input tick
 } FfTownSeen;
 
 // ---------- the components as the rules' state ----------
@@ -402,9 +408,6 @@ static void ff_town_new(FfTownSave *s) {
 
 // ---------- the mobs ----------
 
-#define FF_TOWN_SWING_SECONDS 0.5333f    // MTI_ATK1_01 of the male mover: the clip ff_play_action times a swing by
-#define FF_TOWN_CLEANHIT_SECONDS 1.6667f // MTI_VAG_ONE_CLEANHIT
-#define FF_TOWN_SWING_SLACK 0.1f         // how early a swing may arrive against the server's clock
 #define FF_TOWN_CORPSE_SECONDS 4.0f
 #define FF_TOWN_FIGHT 64
 #define FF_TOWN_ENEMIES (2 * FF_TOWN_PLAYERS) // attackers a mob remembers by name; past them they still count in its total
@@ -498,6 +501,7 @@ typedef struct {
   EcsEntity self;
   const FfTownMobs *mobs;
   FfTownFight *fight;
+  FfStride *stride;
   f32 now;
 } FfTownCtx;
 
@@ -682,20 +686,134 @@ static FfItemsWearer ff_town_wearer(FfTownCtx *x) {
   return w;
 }
 
-// ff_play_action and ff_play_impact on the server: a live mob of that spawn in the weapon's or the skill's reach, the
-// last swing's clip over, and for Clean Hit its learned level, the character's level and the FP; the hit itself
-// lands in ff_town_resolve
-static u32 ff_town_attack(FfTownCtx *x, u32 slot, u32 serial, u32 skill, f64 now) {
+// ---------- the mover ----------
+
+// the 16 ms steps (player_motion.h) one 60 Hz tick spends: 25 in every 24 ticks, the same on the server and in the
+// owner's prediction
+static u32 ff_town_steps(NetTick tick) {
+  return tick ? (u32)((u64)tick * 25 / 24 - ((u64)tick - 1) * 25 / 24) : 1;
+}
+
+static FfMotion ff_town_motion(const FfBody *b, const FfStride *t) {
+  return (FfMotion){.pos = b->pos, .dest = t->dest, .angle = t->angle, .vy = t->vy, .move = t->move, .jump = t->jump,
+                    .turn = t->turn, .ground = t->ground, .walk = (t->flags & FF_STRIDE_WALK) != 0,
+                    .has_dest = (t->flags & FF_STRIDE_DEST) != 0, .dest_x = (t->flags & FF_STRIDE_DEST_X) != 0,
+                    .dest_z = (t->flags & FF_STRIDE_DEST_Z) != 0, .jump_latch = (t->flags & FF_STRIDE_LATCH) != 0,
+                    .locked = (t->flags & FF_STRIDE_LOCKED) != 0, .walk_key = (t->flags & FF_STRIDE_WALK_KEY) != 0};
+}
+
+static void ff_town_motion_keep(FfBody *b, FfStride *t, const FfMotion *m) {
+  b->pos = m->pos;
+  b->yaw = ff_motion_heading(m);
+  t->dest = m->dest, t->angle = m->angle, t->vy = m->vy, t->move = m->move, t->jump = m->jump, t->turn = m->turn;
+  t->ground = m->ground;
+  t->flags = (t->flags & (FF_STRIDE_SWING | FF_STRIDE_SWING_END | FF_STRIDE_SWING_SKILL)) |
+             (m->walk ? FF_STRIDE_WALK : 0) | (m->has_dest ? FF_STRIDE_DEST : 0) | (m->dest_x ? FF_STRIDE_DEST_X : 0) |
+             (m->dest_z ? FF_STRIDE_DEST_Z : 0) | (m->jump_latch ? FF_STRIDE_LATCH : 0) |
+             (m->locked ? FF_STRIDE_LOCKED : 0) | (m->walk_key ? FF_STRIDE_WALK_KEY : 0);
+}
+
+static FfSwing ff_town_swing_of(const FfStride *t) {
+  const FfMotionDef *clip = t->clip ? &ff_motion_defs[t->clip - 1] : NULL;
+  return (FfSwing){.active = (t->flags & FF_STRIDE_SWING) != 0, .end = (t->flags & FF_STRIDE_SWING_END) != 0,
+                   .skill = (t->flags & FF_STRIDE_SWING_SKILL) != 0, .old = t->old, .frame = t->frame, .last = t->last,
+                   .step = t->step, .pause = t->pause, .fired = t->fired, .marks = clip ? clip->marks : NULL,
+                   .mark_count = clip ? clip->mark_count : 0};
+}
+
+static void ff_town_swing_keep(FfStride *t, const FfSwing *w) {
+  t->flags = (t->flags & ~(FF_STRIDE_SWING | FF_STRIDE_SWING_END | FF_STRIDE_SWING_SKILL)) |
+             (w->active ? FF_STRIDE_SWING : 0) | (w->end ? FF_STRIDE_SWING_END : 0) | (w->skill ? FF_STRIDE_SWING_SKILL : 0);
+  t->old = w->old, t->frame = w->frame, t->last = w->last, t->step = w->step, t->pause = w->pause, t->fired = w->fired;
+  if (!w->active) t->clip = 0;
+}
+
+// a marker reached: the server's tick lands it. A network swing holds the hit-stop as ff_play_impact does for a
+// target it sends the strike for
+static b32 ff_town_contact(void *context) {
+  ++((FfStride *)context)->contacts;
+  return true;
+}
+
+// an accepted attack: the clip at its speed (CModel::SetMotion), and ATKn's STOP_TURN and STAND or a melee skill's
+// cleared move state, facing the target with movement locked (ActionMoverMsg.cpp:640-648, 682-687, 748-754)
+static void ff_town_swing_begin(FfStride *t, v3 at, v3 to, const FfMotionDef *clip, f32 speed, b32 skill) {
+  FfSwing w = ff_swing_start(clip->marks, clip->mark_count, clip->frames, clip->rate, speed, skill);
+  t->clip = (u32)(clip - ff_motion_defs) + 1;
+  ff_town_swing_keep(t, &w);
+  t->angle = ff_motion_angle(ff_motion_degree(at, to));
+  t->turn = 0;
+  t->flags |= FF_STRIDE_LOCKED;
+  if (t->jump == FF_JUMP_NONE) t->move = FF_MOVE_STAND;
+  ++t->swings;
+}
+
+// a REPLACE: standing still on the ground at the new place, nothing swung or followed
+static void ff_town_stand(FfStride *t) {
+  *t = (FfStride){.angle = t->angle, .ground = 1, .flags = t->flags & FF_STRIDE_WALK, .click = t->click,
+                  .swings = t->swings, .contacts = t->contacts, .releases = t->releases};
+}
+
+// both sides, each tick: the avatar's mover in ff_play_step's order. The input's new destination is set (SetDestPos)
+// and a destination it dropped stops the mover (ProcessMoveArrival, MoverMove.cpp:250-254); then each 16 ms step runs
+// CMover::Process, the swing, and ControlPlayer's messages from the keys (WndWorld.cpp:8500-8557). A basic swing let go
+// still reads the marker its last advance crossed (ActionMoverState.cpp:953-954, 1080-1088). The server runs it for
+// every avatar, a client for the one it predicts
+ecs_system(ff_town_stride, EcsIn(FfInput), EcsInOut(FfBody), EcsInOut(FfStride), EcsOptional(NetPredicted),
+           EcsResIn(NetSimTime)) {
+  NetTick tick = net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step);
+  u32 steps = ff_town_steps(tick);
+  for (i32 i = 0; i < it->count; i++) {
+    if (!net_predicted_simulate(ecs_sys_get_component_optional(NetPredicted, i), tick)) continue;
+    const FfInput *in = ecs_sys_get_component(FfInput, i);
+    FfBody *b = ecs_sys_get_component_mut(FfBody, i);
+    FfStride *t = ecs_sys_get_component_mut(FfStride, i);
+    FfMotion m = ff_town_motion(b, t);
+    FfSwing w = ff_town_swing_of(t);
+    if (!(in->keys & FF_KEY_DEST)) {
+      if (m.has_dest && m.jump == FF_JUMP_NONE) m.move = FF_MOVE_STAND;
+      m.has_dest = false;
+    } else if (in->click != t->click) {
+      t->click = in->click;
+      ff_motion_set_dest(&m, in->dest);
+    }
+    FfMotionInput keys = ff_motion_keys(in->keys & FF_KEY_AHEAD, in->keys & FF_KEY_BACK, in->keys & FF_KEY_LEFT,
+                                        in->keys & FF_KEY_RIGHT, in->keys & FF_KEY_WALK, in->keys & FF_KEY_JUMP);
+    keys.clear = (in->keys & FF_KEY_CLEAR) != 0;
+    for (u32 s = 0; s < steps; ++s) {
+      ff_motion_process(&m, ff_player_spec.speed, &ff_motion_world);
+      m.died = m.blocked = false;
+      if (ff_swing_step(&w, ff_town_contact, t) == FF_SWING_RELEASED) {
+        if (!w.skill) ff_swing_hit(&w, ff_town_contact, t);
+        ++t->releases;
+      }
+      keys.locked = (in->keys & FF_KEY_LOCKED) || w.active;
+      ff_motion_command(&m, keys);
+      keys.clear = false;
+    }
+    ff_town_motion_keep(b, t, &m);
+    ff_town_swing_keep(t, &w);
+  }
+}
+
+// ff_play_begin on the server: a live mob of that spawn in the weapon's or the skill's reach, no attack in progress,
+// and for Clean Hit its learned level, the character's level and the FP and MP it spends; the swing then runs on the
+// tick and each marker it reaches lands in ff_town_resolve
+static u32 ff_town_attack(FfTownCtx *x, u32 slot, u32 serial, u32 skill) {
   if (slot >= FF_SPAWN_POPULATION || skill > 1) return FF_TID_INVALID;
   const FfMob *m = ecs_component_get(x->world, x->mobs->entity[slot], FfMob);
   if (!m || m->state != FF_TOWN_MOB_ALIVE || m->serial != serial) return FF_TID_TARGET;
   FfCharacter *c = x->p.character;
-  FfAvatar *a = x->p.avatar;
+  FfStride *t = x->stride;
   const FfSkillSpec *k = skill ? &ff_skill_specs[0] : NULL;
   v3 at = x->p.body->pos, to = {m->pos.x, at.y, m->pos.z};
   if (!ff_combat_reach(at, to, k ? k->reach : ff_job_specs[0].reach, ff_player_spec.radius, ff_mob_specs[m->spec].radius))
     return FF_TID_RANGE;
-  if (now < a->attack_ready - FF_TOWN_SWING_SLACK || x->fight->count == FF_TOWN_FIGHT) return FF_TID_TOOFAST;
+  // an attack in progress or a jump refuses another (MoverMsg.cpp:427-445; WndWorld.cpp:6197-6205)
+  if ((t->flags & FF_STRIDE_SWING) || t->jump != FF_JUMP_NONE) return FF_TID_TOOFAST;
+  const FfMotionDef *clip =
+      ff_model_motion_def(ff_player_type, ff_player_spec.id, k ? (CString)k->motion : (CString)ff_job_specs[0].attack_motion);
+  if (!clip || clip->duration <= 0 || clip->hit_time < 0) return FF_TID_INVALID;
   FfProgress *g = x->p.progress;
   FfFighter f = ff_town_fighter(c, g, &x->items);
   i32 learned = 0;
@@ -706,10 +824,56 @@ static u32 ff_town_attack(FfTownCtx *x, u32 slot, u32 serial, u32 skill, f64 now
     g->fp -= MAX(0, at_level.fp);
     g->mp -= MAX(0, at_level.mp);
   }
-  a->attack_ready = now + (k ? FF_TOWN_CLEANHIT_SECONDS : FF_TOWN_SWING_SECONDS / ff_combat_attack_speed(&f));
-  x->fight->hits[x->fight->count++] =
-      (FfTownHit){.avatar = x->self, .mob = slot, .serial = serial, .skill = learned, .fighter = f};
+  ff_town_swing_begin(t, at, m->pos, clip, k ? 1 : ff_combat_attack_speed(&f), k != NULL);
+  t->target = slot, t->serial = serial, t->skill = learned, t->combo = 0;
   return 0;
+}
+
+// a live mob in this life, by its spawn slot
+static const FfMob *ff_town_live(const FfTownCtx *x, u32 slot, u32 serial) {
+  if (slot >= FF_SPAWN_POPULATION) return NULL;
+  const FfMob *m = ecs_component_get(x->world, x->mobs->entity[slot], FfMob);
+  return m && m->state == FF_TOWN_MOB_ALIVE && m->serial == serial ? m : NULL;
+}
+
+// the markers the swing reached since the last tick, each a hit on its mob if it still lives that life
+static void ff_town_contacts(FfTownCtx *x) {
+  FfStride *t = x->stride;
+  for (FfAvatar *a = x->p.avatar; a->contacts != t->contacts; ++a->contacts) {
+    if (!ff_town_live(x, t->target, t->serial) || x->fight->count == FF_TOWN_FIGHT) continue;
+    x->fight->hits[x->fight->count++] =
+        (FfTownHit){.avatar = x->self, .mob = t->target, .serial = t->serial, .skill = t->skill,
+                    .fighter = ff_town_fighter(x->p.character, x->p.progress, &x->items)};
+  }
+}
+
+// the swing's markers and end on the server tick. Each marker reached lands on the swing's mob if it still lives that
+// life (ActionMoverState.cpp:1080-1088, ActionMoverDmg.cpp:54-60); a basic swing that ends with the attack still held
+// chains ATK2, ATK3 and ATK4 at levels 2, 8 and 12 at the same live target, and the new clip's marker is read before
+// its first advance (l.802-849, 953-954; Mover.cpp:3819, 3862)
+static void ff_town_fight(FfTownCtx *x, const FfInput *in) {
+  FfStride *t = x->stride;
+  FfAvatar *a = x->p.avatar;
+  ff_town_contacts(x);
+  if (a->releases == t->releases) return;
+  a->releases = t->releases;
+  const i32 chain_level[3] = {2, 8, 12};
+  const FfMob *m = ff_town_live(x, t->target, t->serial);
+  if (t->skill || !(in->keys & FF_KEY_CHAIN) || (t->flags & FF_STRIDE_SWING) || t->combo >= 3 ||
+      x->p.character->level < chain_level[t->combo] || !m)
+    return;
+  const FfJobSpec *j = &ff_job_specs[0];
+  const char *combo[3] = {j->attack2_motion, j->attack3_motion, j->attack4_motion};
+  const FfMotionDef *clip = ff_model_motion_def(ff_player_type, ff_player_spec.id, (CString)combo[t->combo]);
+  if (!clip || clip->duration <= 0 || clip->hit_time < 0) return;
+  FfFighter f = ff_town_fighter(x->p.character, x->p.progress, &x->items);
+  ff_town_swing_begin(t, x->p.body->pos, m->pos, clip, ff_combat_attack_speed(&f), false);
+  ++t->combo;
+  FfSwing w = ff_town_swing_of(t);
+  ff_swing_hit(&w, ff_town_contact, t);
+  ff_swing_advance(&w);
+  ff_town_swing_keep(t, &w);
+  ff_town_contacts(x);
 }
 
 // AddExperienceSolo for one enemy's part of fExpValue (Mover.cpp:6150): its share of all the damage, 70%, 40% or 10% at
@@ -806,7 +970,7 @@ static u32 ff_town_revive(FfTownCtx *x) {
   ff_combat_max_pools(&f, &hp, &mp, &fp);
   c->hp = (i32)(hp * 0.2f), g->mp = (i32)(mp * 0.2f), g->fp = (i32)(fp * 0.2f);
   x->p.body->pos = ff_play_revival;
-  x->p.avatar->replaced = true;
+  ff_town_stand(x->stride);
   x->p.avatar->bank_npc = x->p.bank->open = 0;
   ff_town_feed(x->p.feed, FF_FEED_REVIVED, 0, 0);
   return 0;
@@ -876,7 +1040,7 @@ static u32 ff_town_request(FfTownCtx *x, const FfInput *in, f64 now) {
     ff_town_pools(x->p.character, x->p.progress, &x->items, x->p.character->level > level);
     return 0;
   }
-  case FF_REQ_ATTACK: return ff_town_attack(x, in->a, in->b, in->c, now);
+  case FF_REQ_ATTACK: return ff_town_attack(x, in->a, in->b, in->c);
   case FF_REQ_PICKUP: return ff_town_pickup(x, in->a);
   case FF_REQ_STATS: {
     // the words are OnModifyStatus's four ints (DPSrvr.cpp:10390)
@@ -904,26 +1068,6 @@ static u32 ff_town_request(FfTownCtx *x, const FfInput *in, f64 now) {
   case FF_REQ_BANK_CLOSE: x->p.avatar->bank_npc = x->p.bank->open = 0; return 0;
   default: return FF_TID_INVALID;
   }
-}
-
-static b32 ff_town_inside(v3 p) {
-  aabb box = FF_TOWN_SPACE;
-  return p.x >= box.min.x && p.x <= box.max.x && p.y >= box.min.y && p.y <= box.max.y && p.z >= box.min.z && p.z <= box.max.z;
-}
-
-// the reported position, moved at most the run speed the ticks since the last one allow, height included; a
-// position outside the world (or not a number) is ignored
-static void ff_town_move(FfBody *body, FfAvatar *a, const FfInput *in) {
-  a->budget = MIN(a->budget + ff_player_spec.speed / FF_STEP_SECONDS * FF_TOWN_MOVE_SLACK / 60.0f, FF_TOWN_MOVE_BUDGET);
-  if ((in->pos.x == 0 && in->pos.z == 0) || !ff_town_inside(in->pos) || !(in->yaw == in->yaw)) return;
-  if (a->replaced && v3_distancesq(in->pos, body->pos) > FF_TOWN_MOVE_BUDGET * FF_TOWN_MOVE_BUDGET) return;
-  a->replaced = false;
-  v3 step = v3_sub(in->pos, body->pos);
-  f32 length = v3_length(step);
-  if (length > a->budget) step = v3_scale(step, a->budget / length), length = a->budget;
-  a->budget -= length;
-  body->pos = v3_add(body->pos, step);
-  body->yaw = in->yaw;
 }
 
 #define FF_TOWN_PARTS_OF(i)                                                                                           \
@@ -988,7 +1132,7 @@ ecs_system(ff_town_ground, EcsResInOut(FfTownGround), EcsResIn(NetSimTime), ecs_
 ecs_system(ff_town_tick, EcsIn(FfInput), EcsInOut(FfAvatar), EcsInOut(FfBody), EcsInOut(FfGear),
            EcsInOut(FfCharacter), EcsInOut(FfProgress), EcsInOut(FfPurse), EcsInOut(FfBank), EcsInOut(FfQuestLog),
            EcsInOut(FfFeed), EcsResIn(NetSimTime), EcsResInOut(FfRoster), EcsResIn(FfTownSide), EcsResIn(FfTownMobs),
-           EcsResInOut(FfTownFight), EcsResInOut(FfTownGround), ecs_deps(EcsExternIn(FfMob), EcsExternInOut(FfGround))) {
+           EcsResInOut(FfTownFight), EcsResInOut(FfTownGround), ecs_deps(EcsExternIn(FfMob), EcsExternInOut(FfGround), EcsExternInOut(FfStride))) {
   NetTick tick = net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step);
   f64 now = (f64)tick / 60.0;
   FfRoster *roster = ecs_sys_get_resource_mut(FfRoster);
@@ -999,17 +1143,17 @@ ecs_system(ff_town_tick, EcsIn(FfInput), EcsInOut(FfAvatar), EcsInOut(FfBody), E
     FfTownCtx *x = ALLOC(&ta.allocator, FfTownCtx);
     *x = (FfTownCtx){.p = FF_TOWN_PARTS_OF(i), .world = it->world, .self = it->entities[i],
                      .mobs = ecs_sys_get_resource(FfTownMobs), .fight = ecs_sys_get_resource_mut(FfTownFight), .now = (f32)now,
-                     .ground = ecs_sys_get_resource_mut(FfTownGround)};
+                     .ground = ecs_sys_get_resource_mut(FfTownGround), .stride = ecs_component_get_mut(it->world, it->entities[i], FfStride)};
     FfTownParts p = x->p;
-    ff_town_move(p.body, p.avatar, in);
     // a bank session ends out of its banker's reach: v15 checks IsCloseNpc on every bank packet (DPSrvr.cpp:3442)
     if (p.avatar->bank_npc && !ff_town_npc_close(p.avatar->bank_npc - 1, FF_MMI_BANKING, p.body->pos))
       p.avatar->bank_npc = p.bank->open = 0;
     b32 asked = in->seq && in->seq != p.avatar->applied;
+    b32 fought = x->stride->contacts != p.avatar->contacts || x->stride->releases != p.avatar->releases;
     if (now < p.avatar->attack_mode) p.avatar->recovery_at = now + 3;
     // the bag, bank, gear and quest book are opened only for a request, a recovery due or a patrol area entered; an
     // idle or walking character keeps them as they are and only its body is saved
-    if (!asked && now < p.avatar->recovery_at && !ff_town_patrol_due(p.log, p.body->pos)) {
+    if (!asked && !fought && now < p.avatar->recovery_at && !ff_town_patrol_due(p.log, p.body->pos)) {
       tctx_temp_allocator_end(ta);
       if (p.avatar->slot < roster->count) roster->saves[p.avatar->slot].body = *p.body;
       if (srv) netcode_server_set_view(srv, p.avatar->connection, p.body->pos, 400.0f);
@@ -1017,6 +1161,7 @@ ecs_system(ff_town_tick, EcsIn(FfInput), EcsInOut(FfAvatar), EcsInOut(FfBody), E
     }
     ff_town_open(x);
     u32 refused = 0;
+    if (fought) ff_town_fight(x, in);
     if (asked) {
       // a swing the fight list kept stays in it only if the transaction stands
       u32 hits = x->fight->count;
@@ -1188,9 +1333,14 @@ static void ff_town_spawn(EcsWorld *w, NetcodeServer *srv, const FfRoster *roste
   ecs_component_set(w, e, FfBank, bank);
   ecs_component_set(w, e, FfQuestLog, s->quests);
   ecs_component_set(w, e, FfFeed, {.ack = applied});
-  ecs_component_set(w, e, FfInput, {.pos = s->body.pos, .yaw = s->body.yaw, .seq = applied});
+  FfBody body = s->body;
+  FfStride stride = {0};
+  FfMotion m = ff_motion_start(body.pos, body.yaw);
+  ff_town_motion_keep(&body, &stride, &m);
+  ecs_component_set(w, e, FfStride, stride);
+  ecs_component_set(w, e, FfInput, {.seq = applied});
   ecs_component_set(w, e, FfAvatar, {.connection = s->connection, .slot = slot, .applied = applied, .rng = s->rng,
-                                     .budget = FF_TOWN_MOVE_BUDGET, .bank_pin = s->bank_pin});
+                                     .bank_pin = s->bank_pin});
   ecs_component_set(w, e, NetGhost, {.type = NET_GHOST_ID(FfAvatarGhost), .owner = NET_OWNER(s->connection)});
   if (srv) netcode_server_set_view(srv, s->connection, s->body.pos, 400.0f);
   log_info("Flaris: connection % plays character % (level %, % Penya)", fmt_u32(s->connection), fmt_u32(slot),
@@ -1265,15 +1415,18 @@ ecs_system(ff_town_leave, EcsIn(NetConnection), EcsWith(NetConnectionLeft), EcsR
   }
 }
 
-// both worlds' simulate: the server joins, spawns, ticks avatars, resolves their swings and credits the deaths; a
-// client predicts nothing of the town
+// both worlds' simulate: the server joins, spawns, moves and ticks avatars, resolves their swings and credits the
+// deaths; a client predicts its own avatar's mover
 static void ff_town_schedule(EcsWorld *w, b32 server) {
+  if (server) {
+    ecs_schedule_single(w, ff_town_leave);
+    ecs_schedule_single(w, ff_town_join);
+    ecs_schedule_single(w, ff_town_claim);
+    ecs_schedule_single(w, ff_town_mobs);
+    ecs_schedule_single(w, ff_town_ground);
+  }
+  ecs_schedule_single(w, ff_town_stride);
   if (!server) return;
-  ecs_schedule_single(w, ff_town_leave);
-  ecs_schedule_single(w, ff_town_join);
-  ecs_schedule_single(w, ff_town_claim);
-  ecs_schedule_single(w, ff_town_mobs);
-  ecs_schedule_single(w, ff_town_ground);
   ecs_schedule_single(w, ff_town_tick);
   ecs_schedule_single(w, ff_town_resolve);
   ecs_schedule_single(w, ff_town_credit);

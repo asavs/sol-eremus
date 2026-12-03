@@ -187,7 +187,7 @@ typedef struct FfFeed {
   i32 b[FF_TOWN_FEED];
 } FfFeed;
 
-// where the avatar stands: the owner reports it in its input, the server bounds it
+// where the avatar stands and faces: the server's motion step moves it, its owner predicts it
 ECS_COMPONENT_TYPEDEF(FfBody);
 HZ_REFLECT()
 NET_COMPONENT()
@@ -196,18 +196,74 @@ typedef struct FfBody {
   f32 yaw;
 } FfBody;
 
-// the client's tick: where it stands and its oldest unanswered request. The request rides every tick under its
-// sequence number until FfFeed.ack reaches it, so a lost or late input never loses or repeats it
+// FfInput.keys: the levels ControlGround reads each pass (WndWorldControlPlayer.cpp:383-553), the pass's ClearDest,
+// the held attack (button or auto-attack) a basic swing's end reads (ActionMoverState.cpp:802-831), and whether the
+// mover still has a destination
+enum {
+  FF_KEY_AHEAD = 1u << 0,
+  FF_KEY_BACK = 1u << 1,
+  FF_KEY_LEFT = 1u << 2,
+  FF_KEY_RIGHT = 1u << 3,
+  FF_KEY_WALK = 1u << 4,
+  FF_KEY_JUMP = 1u << 5,
+  FF_KEY_CLEAR = 1u << 6,
+  FF_KEY_LOCKED = 1u << 7,
+  FF_KEY_CHAIN = 1u << 8,
+  FF_KEY_DEST = 1u << 9,
+};
+
+// the client's tick: the movement it asks for and its oldest unanswered request. A new destination comes with a new
+// click count, so a late or repeated input sets it once. The request rides every tick under its sequence number until
+// FfFeed.ack reaches it, so a lost or late input never loses or repeats it
 ECS_COMPONENT_TYPEDEF(FfInput);
 HZ_REFLECT()
 NET_INPUT()
 typedef struct FfInput {
-  v3 pos;
-  NET_F(.quant = 10000) f32 yaw;
+  u32 keys; // FF_KEY_*
+  v3 dest;
+  u32 click;
   u32 seq; // the request's sequence number; the server takes each one once
   u32 op;  // FF_REQ_*
   u32 a, b, c, d;
 } FfInput;
+
+// FfStride.flags: FfMotion's and FfSwing's flags
+enum {
+  FF_STRIDE_WALK = 1u << 0,
+  FF_STRIDE_DEST = 1u << 1,
+  FF_STRIDE_DEST_X = 1u << 2,
+  FF_STRIDE_DEST_Z = 1u << 3,
+  FF_STRIDE_LATCH = 1u << 4,
+  FF_STRIDE_LOCKED = 1u << 5,
+  FF_STRIDE_WALK_KEY = 1u << 6,
+  FF_STRIDE_SWING = 1u << 7,
+  FF_STRIDE_SWING_END = 1u << 8,
+  FF_STRIDE_SWING_SKILL = 1u << 9,
+};
+
+// the avatar's mover between ticks beside FfBody: FfMotion and the swing's FfSwing, whose clip is an ff_motion_defs
+// index + 1. Only its owner gets it, so a rollback restarts from the server's numbers. target and serial are the
+// swing's mob; swings, contacts and releases count the swings started, the hit markers reached and the swings let
+// go, for the server's tick and the owner to act on once
+ECS_COMPONENT_TYPEDEF(FfStride);
+HZ_REFLECT()
+NET_COMPONENT(.send = NET_SEND_PREDICTED, .owner = NET_OWNER_ONLY)
+typedef struct FfStride {
+  NET_F(.smooth = NET_SMOOTH_NONE) v3 dest;
+  NET_F(.smooth = NET_SMOOTH_NONE) f32 angle;
+  NET_F(.smooth = NET_SMOOTH_NONE) f32 vy;
+  i32 move, jump, turn, ground;
+  u32 flags, click;
+  u32 clip;
+  NET_F(.smooth = NET_SMOOTH_NONE) f32 old;
+  NET_F(.smooth = NET_SMOOTH_NONE) f32 frame;
+  NET_F(.smooth = NET_SMOOTH_NONE) f32 last;
+  NET_F(.smooth = NET_SMOOTH_NONE) f32 step;
+  i32 pause, fired;
+  u32 target, serial;
+  i32 combo, skill;
+  u32 swings, contacts, releases;
+} FfStride;
 
 // the server's bookkeeping of an avatar: never sent
 ECS_COMPONENT_TYPEDEF(FfAvatar);
@@ -215,14 +271,12 @@ HZ_REFLECT()
 typedef struct FfAvatar {
   u32 connection, slot;
   u32 applied; // the last request sequence taken
-  f32 budget; // metres the next inputs may move
   u64 rng;
-  f64 attack_ready; // when the next swing may land
+  u32 contacts, releases; // the FfStride counts this tick has acted on
   f64 recovery_at;  // the next three-second recovery
   f64 attack_mode;  // until when IsAttackMode holds: no standing recovery before it (Mover.cpp:8384-8405)
   u32 bank_pin;     // CUser::m_szBankPass as a number, 0 for the default 0000
   u32 bank_npc;     // the banker npc + 1 of the open bank session, 0 when none
-  b32 replaced;     // the server moved it (REPLACE): inputs from the old place count only once one is near the new
 } FfAvatar;
 
 // a spawn region's mob: the server owns its life; every viewer animates what changes
@@ -241,6 +295,7 @@ typedef struct FfMob {
 NET_GHOST(.mode = NET_GHOST_OWNER_PREDICTED, .input = FfInput, .position = body.pos)
 typedef struct FfAvatarGhost {
   FfBody body;
+  FfStride stride;
   FfGear gear;
   FfCharacter character;
   FfProgress progress;

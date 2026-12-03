@@ -57,7 +57,7 @@ static void ff_game_cue(void *context, u32 actor, i32 cue, CString motion, u32 a
   }
 }
 
-// the sim's swing reached its hit frame: the server decides whether and how hard it lands
+// a basic attack starts: the server starts the swing on its tick and lands each hit at the clip's marker
 static void ff_town_strike(void *context, i32 mob, u32 serial, i32 slot) {
   ff_town_ask(&((FlyffRuntime *)context)->asks, FF_REQ_ATTACK, (u32)mob, serial, (u32)slot, 0);
 }
@@ -190,6 +190,16 @@ static void ff_town_waiting(FlyffRuntime *s, EcsEntity own, const FfSession *ses
   ff_town_ask_send(&s->asks, in, 0);
 }
 
+// the owned avatar's mover as the netcode predicts it, with a destination not yet taken already set
+static b32 ff_town_predicted(FlyffRuntime *s, FfMotion *m) {
+  const FfBody *b = s->seen.own ? ecs_component_get(s->ecs, s->seen.own, FfBody) : NULL;
+  const FfStride *t = s->seen.own ? ecs_component_get(s->ecs, s->seen.own, FfStride) : NULL;
+  if (!b || !t) return false;
+  *m = ff_town_motion(b, t);
+  if (s->seen.click != t->click) ff_motion_set_dest(m, s->seen.dest);
+  return true;
+}
+
 // main lane, before the netcode samples input: the owned avatar's input, then what the server says it holds
 static void ff_town_client(FlyffRuntime *s) {
   if (!s->net) return;
@@ -205,6 +215,7 @@ static void ff_town_client(FlyffRuntime *s) {
       }
   }
   if (!own && waiting) ff_town_waiting(s, waiting, ecs_component_get(s->ecs, waiting, FfSession));
+  s->seen.own = own;
   if (!own) return;
   FfInput *in = ecs_component_get_mut(s->ecs, own, FfInput);
   const FfBody *body = ecs_component_get(s->ecs, own, FfBody);
@@ -217,19 +228,24 @@ static void ff_town_client(FlyffRuntime *s) {
   const FfFeed *feed = ecs_component_get(s->ecs, own, FfFeed);
   if (!in || !body || !purse || !bank || !gear || !character || !progress || !log || !feed) return;
   if (!s->seen.joined) {
-    // a returning character stands where it left
+    // a returning character stands where it left, facing the way it faced, the camera behind it
     s->seen.joined = true;
     s->focus = s->play.position = body->pos;
     s->seen.feed_seq = feed->seq;
+    s->seen.own = own;
+    if (ff_town_predicted(s, &s->motion)) {
+      s->heading = ff_motion_heading(&s->motion);
+      ff_camera_lock(&s->cam, s->motion.angle);
+      ff_camera_frame(&s->cam, s->motion.angle, 15);
+    }
   }
   NetTick tick = netcode_client_input_tick(netcode_client(s->net));
-  // the server's place wins when the two have drifted further than its movement bound lets them
-  if (v3_distancesq(body->pos, s->play.position) > 4 * FF_TOWN_MOVE_BUDGET * FF_TOWN_MOVE_BUDGET)
-    s->focus = s->play.position = body->pos;
   if (tick && tick != s->seen.input_tick) {
     s->seen.input_tick = tick;
-    in->pos = s->play.position;
-    in->yaw = s->heading;
+    in->keys = s->seen.keys | (s->seen.jump ? FF_KEY_JUMP : 0) | (s->seen.clear ? FF_KEY_CLEAR : 0);
+    in->dest = s->seen.dest;
+    in->click = s->seen.click;
+    s->seen.jump = s->seen.clear = false;
     ff_town_ask_send(&s->asks, in, feed->ack);
   }
   // what lies on the ground is the server's: each Penya pile or item where and until when it says; new ones appear once
@@ -403,6 +419,14 @@ static i32 ff_play_next_target(FlyffRuntime *s) {
 static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_over) {
   InputSystem *in = &s->input;
   FfPlay *p = &s->play;
+  // network play: the frame's clicks and steps start from the mover the netcode predicts, and what they set becomes
+  // the input
+  FfMotion predicted;
+  b32 net_motion = s->net && ff_town_predicted(s, &predicted);
+  if (net_motion) {
+    s->motion = predicted;
+    s->focus = predicted.pos;
+  }
   for (u32 i=0; i<KEY_MAX; i++) {
     if (in->buttons[i].pressed_this_frame) { ff_media_audio_gesture(&s->media); break; }
   }
@@ -529,6 +553,10 @@ clicked:
   // X is read as a level by ControlGround itself, so a tap between two passes is never seen
   FfMotionInput input = ff_motion_keys(w, back, left, right, s->keys.down[KEY_X] && !s->hud.confirm_reset,
                                        s->keys.down[KEY_SPACE]);
+  if (net_motion) {
+    s->seen.jump = s->seen.jump || in->buttons[KEY_SPACE].pressed_this_frame;
+    s->seen.clear = s->seen.clear || s->queued.clear;
+  }
   b32 was_walk = s->motion.walk;
   if (in->buttons[KEY_SPACE].pressed_this_frame) s->motion.jump_latch = true;
   s->motion.pos = s->focus;
@@ -565,6 +593,19 @@ clicked:
     } else if (s->landing > 0) {
       --s->landing;
     }
+  }
+  if (net_motion) {
+    // the destination the steps set is a new click unless the prediction already follows it
+    if (s->motion.has_dest && (!predicted.has_dest || s->motion.dest.x != predicted.dest.x ||
+                               s->motion.dest.z != predicted.dest.z || s->motion.dest.y != predicted.dest.y)) {
+      ++s->seen.click;
+      s->seen.dest = s->motion.dest;
+    }
+    s->seen.keys = (w ? FF_KEY_AHEAD : 0) | (back ? FF_KEY_BACK : 0) | (left ? FF_KEY_LEFT : 0) |
+                   (right ? FF_KEY_RIGHT : 0) | (input.walk ? FF_KEY_WALK : 0) | (input.jump ? FF_KEY_JUMP : 0) |
+                   (s->hud.confirm_reset ? FF_KEY_LOCKED : 0) | (p->chain && p->next_action < 0 ? FF_KEY_CHAIN : 0) |
+                   (s->motion.has_dest ? FF_KEY_DEST : 0);
+    s->motion = predicted;
   }
   s->focus = s->motion.pos;
   if (was_jump == FF_JUMP_NONE && s->motion.jump != FF_JUMP_NONE) log_info("Flaris: jump");

@@ -264,6 +264,7 @@ static b32 ff_play_begin(FfPlay *s, i32 slot, i32 target) {
     s->mp -= MAX(0,k->mp);
     s->cooldowns[slot-1] = s->time + MAX(0,k->cooldown_ms)*.001f;
   }
+  if (s->on_strike && !k) s->on_strike(s->cue_context,target,s->mobs[target].serial,slot);
   s->player_motion = token;
   s->motion_speed = k ? 1 : ff_play_attack_speed(s);
   ff_play_swing_start(s,clip,s->motion_speed,slot);
@@ -473,10 +474,7 @@ static b32 ff_play_impact(FfPlay *s) {
   if (slot < 0 || (u32)s->pending_target >= s->count) return false;
   FfPlayMob *target = &s->mobs[s->pending_target];
   if (target->serial!=s->pending_serial || target->hp<=0) return false;
-  if (s->on_strike) {
-    s->on_strike(s->cue_context, s->pending_target, target->serial, slot);
-    return true;
-  }
+  if (s->on_strike) return true;
   if (slot!=2) {
     ff_play_strike(s,target,slot ? &ff_skill_specs[slot-1] : NULL);
     return true;

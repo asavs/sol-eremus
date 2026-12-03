@@ -14,7 +14,7 @@
 
 #define FT_MAX 3
 #define FT_PACKETS 8192
-#define FT_STEP (ff_player_spec.speed / FF_STEP_SECONDS * 0.95f / 60.0f) // metres a client moves an input tick, under the run speed
+#define FT_STEP (ff_player_spec.speed * 25.0f / 24.0f) // metres the server runs an avatar a tick
 
 typedef struct FtPacket {
   u64 at;
@@ -30,7 +30,11 @@ typedef struct FtClient {
   u32 conn, client_id;
   EcsEntity conn_entity;
   b32 up, joining;
-  v3 pos, goal;
+  v3 goal;       // where it walks: a click on it, counted
+  u32 click;
+  b32 going;
+  v3 *route;     // the clicks of a walk around the town's walls
+  u32 keys;      // FF_KEY_* it holds
   FfTownAsks asks;
   NetTick input_tick;
   u64 guest;      // the guest key this client's profile keeps
@@ -74,7 +78,7 @@ hz_internal void ft_client_open(FtSim *s, u32 k, u32 client_id, u64 guest) {
   ecs_component_set(s->sw, c->conn_entity, NetConnection, {.id = c->conn, .client_id = client_id});
   ecs_component_set(s->sw, c->conn_entity, NetConnectionJoined, {0});
   c->joining = c->up = true;
-  c->pos = c->goal = (v3){0};
+  c->goal = (v3){0}, c->click = 0, c->going = false;
   c->asks = (FfTownAsks){0};
   c->input_tick = 0;
   c->guest = guest, c->guest_sent = false, c->feed_seq = 0;
@@ -193,7 +197,7 @@ hz_internal void ft_server_frame(FtSim *s) {
   lane_sync();
 }
 
-// the client's input tick: one step toward its goal and the oldest waiting request, as ff_town_client sends them
+// the client's input tick: its destination and the oldest waiting request, as ff_town_client sends them
 hz_internal void ft_client_frame(FtSim *s, u32 k) {
   FtClient *c = &s->c[k];
   netcode_client_update(c->cl, 1.0f / 60.0f, s->now);
@@ -217,14 +221,11 @@ hz_internal void ft_client_frame(FtSim *s, u32 k) {
       c->input_tick = tick;
       FfInput *in = ecs_component_get_mut(c->w, own, FfInput);
       const FfFeed *feed = ecs_component_get(c->w, own, FfFeed);
-      if (c->pos.x == 0 && c->pos.z == 0) c->pos = c->goal = ecs_component_get(c->w, own, FfBody)->pos;
       // as ff_town_client: a revival stands the character where the server put it
       for (; c->feed_seq < feed->seq; ++c->feed_seq)
-        if (feed->kind[c->feed_seq % FF_TOWN_FEED] == FF_FEED_REVIVED) c->pos = c->goal = ecs_component_get(c->w, own, FfBody)->pos;
-      v3 to = v3_sub(c->goal, c->pos);
-      f32 d = v3_length(to);
-      c->pos = d <= FT_STEP ? c->goal : v3_add(c->pos, v3_scale(to, FT_STEP / d));
-      in->pos = c->pos;
+        if (feed->kind[c->feed_seq % FF_TOWN_FEED] == FF_FEED_REVIVED) c->going = false;
+      in->keys = c->keys | (c->going ? FF_KEY_DEST : 0);
+      in->dest = c->goal, in->click = c->click;
       ff_town_ask_send(&c->asks, in, ecs_component_get(c->w, own, FfFeed)->ack);
     }
     ft_send(s, k, true, s->buf, netcode_client_write_commands(c->cl, s->buf, 1200), false);
@@ -266,12 +267,137 @@ hz_internal void ft_run(FtSim *s, u32 ticks) {
   }
 }
 
-// every lane: client k walks to a point and stands there until the server agrees
+#define FT_CELL 1.5f // metres between the route grid's points
+#define FT_GRID 200  // route grid points a side at most
+#define FT_MARGIN 80.0f // metres the grid reaches past the trip
+#define FT_ROUTE 64  // clicks a walk takes at most
+#define FT_EXPAND 6000 // grid points a search opens before it settles for the nearest one
+
+// where a mover stands: the terrain, or an object's top up to 1.5 m above it
+hz_internal b32 ft_stand(v3 p, f32 *y) {
+  f32 top;
+  v3 slide;
+  if (!flyff_world_height(p.x, p.z, y)) return false;
+  if (ff_collision_under((v3){p.x, *y + 1.5f, p.z}, &top, &slide)) *y = m_maxf(*y, top);
+  return true;
+}
+
+// a mover 1.4 m wide (or its centre line, not wide) walks straight from a to b: every half metre the knee-height probe
+// ProcessCollisionGround slides along walls with (player_motion.h) passes untouched, the cell is walkable and the
+// ground or an object stays under its feet without a step of more than 0.3 m
+hz_internal b32 ft_clear(v3 a, v3 b, b32 wide) {
+  f32 dx = b.x - a.x, dz = b.z - a.z, len = m_sqrtf(dx * dx + dz * dz), last = 0;
+  if (len < 0.001f) return true;
+  f32 ux = dx / len, uz = dz / len;
+  v3 test = {ux * 0.65f, 0, uz * 0.65f};
+  for (f32 d = 0;; d = MIN(d + 0.5f, len)) {
+    for (i32 k = wide ? -1 : 0; k <= (wide ? 1 : 0); ++k) {
+      f32 x = a.x + ux * d - uz * 0.7f * (f32)k, z = a.z + uz * d + ux * 0.7f * (f32)k, y;
+      if (!ft_stand((v3){x, 0, z}, &y) || flyff_world_attribute(x, z) % FF_ATTR_NOFLY) return false;
+      if (k == 0 && d > 0 && m_absf(y - last) > 0.3f) return false;
+      if (k == 0) last = y;
+      v3 probe = ff_collision_slide((v3){x, y + 0.4f, z}, test);
+      if (probe.x != test.x || probe.z != test.z) return false;
+    }
+    if (d >= len) return true;
+  }
+}
+
+// v15 walks a click in a straight line, so a test client clicks its way around walls: A* (its estimate weighted 1.5
+// for speed) over a grid around the trip
+// whose steps ft_clear passes (out of the start and into the goal a line from or to the point itself will do), pulled straight between the points
+// it can see; returns the clicks, the last one to, by way of the nearest point it reaches when to is walled in
+hz_internal u32 ft_route(Allocator *a, v3 from, v3 to, v3 *out) {
+  if (ft_clear(from, to, true)) return out[0] = to, 1u;
+  f32 x0 = m_minf(from.x, to.x) - FT_MARGIN, z0 = m_minf(from.z, to.z) - FT_MARGIN;
+  i32 nx = MIN(FT_GRID, (i32)((m_maxf(from.x, to.x) + FT_MARGIN - x0) / FT_CELL) + 1);
+  i32 nz = MIN(FT_GRID, (i32)((m_maxf(from.z, to.z) + FT_MARGIN - z0) / FT_CELL) + 1);
+  i32 n = nx * nz;
+  f32 *g = ALLOC_ARRAY(a, f32, n);
+  i32 *came = ALLOC_ARRAY(a, i32, n), *heap = ALLOC_ARRAY(a, i32, n * 8 + 1);
+  f32 *key = ALLOC_ARRAY(a, f32, n * 8 + 1);
+  u8 *closed = ALLOC_ARRAY(a, u8, n);
+  for (i32 i = 0; i < n; ++i) g[i] = 1e30f, came[i] = -1, closed[i] = 0;
+  i32 start = (i32)((from.z - z0) / FT_CELL + 0.5f) * nx + (i32)((from.x - x0) / FT_CELL + 0.5f);
+  i32 goal = (i32)((to.z - z0) / FT_CELL + 0.5f) * nx + (i32)((to.x - x0) / FT_CELL + 0.5f);
+  i32 count = 0, best = start;
+  f32 best_left = 1e30f;
+  g[start] = 0;
+  heap[count] = start, key[count++] = 0;
+  for (i32 expanded = 0; count && expanded < FT_EXPAND; ++expanded) {
+    i32 at = heap[0];
+    heap[0] = heap[--count], key[0] = key[count];
+    for (i32 i = 0;;) {
+      i32 l = 2 * i + 1, r = l + 1, m = i;
+      if (l < count && key[l] < key[m]) m = l;
+      if (r < count && key[r] < key[m]) m = r;
+      if (m == i) break;
+      i32 th = heap[i]; heap[i] = heap[m], heap[m] = th;
+      f32 tk = key[i]; key[i] = key[m], key[m] = tk;
+      i = m;
+    }
+    if (closed[at]) {
+      --expanded;
+      continue;
+    }
+    closed[at] = 1;
+    if (at == goal) break;
+    i32 ax = at % nx, az = at / nx;
+    v3 pa = {x0 + (f32)ax * FT_CELL, 0, z0 + (f32)az * FT_CELL};
+    f32 left = v3_length(v3_sub((v3){to.x, 0, to.z}, pa));
+    if (left < best_left) best_left = left, best = at;
+    for (i32 d = 0; d < 9; ++d) {
+      i32 bx = ax + d % 3 - 1, bz = az + d / 3 - 1, b = bz * nx + bx;
+      if (d == 4 || bx < 0 || bz < 0 || bx >= nx || bz >= nz || closed[b] || count >= n * 8) continue;
+      v3 pb = {x0 + (f32)bx * FT_CELL, 0, z0 + (f32)bz * FT_CELL};
+      f32 cost = g[at] + v3_length(v3_sub(pb, pa));
+      if (cost >= g[b] || !ft_clear(at == start ? from : pa, b == goal ? to : pb, at != start && b != goal)) continue;
+      g[b] = cost, came[b] = at;
+      i32 i = count++;
+      heap[i] = b, key[i] = cost + 1.5f * v3_length(v3_sub((v3){to.x, 0, to.z}, pb));
+      for (; i > 0 && key[(i - 1) / 2] > key[i]; i = (i - 1) / 2) {
+        i32 th = heap[i]; heap[i] = heap[(i - 1) / 2], heap[(i - 1) / 2] = th;
+        f32 tk = key[i]; key[i] = key[(i - 1) / 2], key[(i - 1) / 2] = tk;
+      }
+    }
+  }
+  i32 *path = ALLOC_ARRAY(a, i32, n), length = 0;
+  for (i32 at = closed[goal] ? goal : best; at >= 0; at = came[at]) path[length++] = at;
+  u32 legs = 0;
+  v3 here = from;
+  for (i32 i = length - 1; i >= 0 && legs + 1 < FT_ROUTE;) {
+    i32 j = 0;
+    while (j < i && !ft_clear(here, (v3){x0 + (f32)(path[j] % nx) * FT_CELL, 0, z0 + (f32)(path[j] / nx) * FT_CELL}, true)) ++j;
+    here = (v3){x0 + (f32)(path[j] % nx) * FT_CELL, to.y, z0 + (f32)(path[j] / nx) * FT_CELL};
+    out[legs++] = here;
+    i = j - 1;
+  }
+  out[legs++] = to;
+  ALLOC_FREE(a, g), ALLOC_FREE(a, came), ALLOC_FREE(a, heap), ALLOC_FREE(a, key), ALLOC_FREE(a, closed), ALLOC_FREE(a, path);
+  return legs;
+}
+
+// every lane: client k clicks its way to a point and stands there until the server agrees
 hz_internal void ft_walk(FtSim *s, u32 k, v3 at) {
-  if (is_main_thread()) s->c[k].goal = at;
+  local_shared u32 legs;
+  local_shared f32 metres;
+  FtClient *c = &s->c[k];
+  if (is_main_thread()) {
+    if (!c->route) c->route = ALLOC_ARRAY(&s->a, v3, FT_ROUTE);
+    EcsEntity own = ft_own(s, k);
+    legs = ft_route(&s->a, own ? ecs_component_get(c->w, own, FfBody)->pos : ff_play_start, at, c->route);
+  }
   lane_sync();
-  f32 metres = v3_length(v3_sub(at, s->c[k].pos.x ? s->c[k].pos : ff_play_start));
-  ft_run(s, (u32)(metres / FT_STEP) + 60u);
+  for (u32 i = 0; i < legs; ++i) {
+    if (is_main_thread()) {
+      EcsEntity own = ft_own(s, k);
+      metres = v3_length(v3_sub(c->route[i], own ? ecs_component_get(c->w, own, FfBody)->pos : ff_play_start));
+      c->goal = c->route[i], c->going = true, ++c->click;
+    }
+    lane_sync();
+    ft_run(s, (u32)(metres / FT_STEP) + 20u);
+  }
+  ft_run(s, 40u);
 }
 
 // every lane: one request from client k, given time to reach the server and come back
@@ -1156,7 +1282,11 @@ void test_ff_town_character(void) {
   ft_ask(s, 0, FF_REQ_REVIVE, 0, 0, 0, 0);
   if (is_main_thread()) {
     test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_INVALID);
-    test_check_true(memcmp(FT_SERVER(s, 0, FfCharacter), &alive, sizeof alive) == 0);
+    // only the standing recovery, whichever tick it fell on, may have raised its HP
+    FfCharacter now = *FT_SERVER(s, 0, FfCharacter);
+    test_check_true(now.hp >= alive.hp);
+    now.hp = alive.hp;
+    test_check_true(memcmp(&now, &alive, sizeof alive) == 0);
     // setup: the character dead where it stands (mob retaliation is not in this test)
     ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfCharacter)->hp = 0;
   }
@@ -1580,5 +1710,83 @@ void test_ff_town_loot(void) {
     }
     tctx_temp_allocator_end(ta);
   }
+  lane_sync();
+}
+
+// the server's mover on open flat ground by the start, measured over the steps of whole ticks once the input is under
+// way: W runs 6.256 m/s and S backs 1.251 m/s, a step every 16 ms; A turns about 250 degrees a second (oracle
+// v15-vectors README section 5), and a jump rises 3.9 m
+void test_ff_town_motion(void) {
+  local_shared FtSim *s;
+  local_shared v3 from, ahead;
+  local_shared f32 angle;
+  local_shared NetTick first;
+  if (is_main_thread()) {
+    s = ft_create(NULL);
+    ft_client_open(s, 0, 6001u, 0x6001ull);
+    ahead = (v3){0};
+    for (i32 d = 0; d < 16 && !ahead.x; ++d) {
+      v3 to = {ff_play_start.x + 20.0f * m_cosf((f32)d * M_PI / 8.0f), 0, ff_play_start.z + 20.0f * m_sinf((f32)d * M_PI / 8.0f)};
+      f32 y0, y1;
+      if (ft_clear(ff_play_start, to, true) && ft_stand(ff_play_start, &y0) && ft_stand(to, &y1) && m_absf(y1 - y0) < 0.05f) ahead = to;
+    }
+    test_check_true(ahead.x != 0);
+  }
+  lane_sync();
+  ft_run(s, 60);
+  // a click a metre on turns it that way
+  ft_walk(s, 0, v3_add(ff_play_start, v3_scale(v3_sub(ahead, ff_play_start), 0.05f)));
+  for (u32 k = 0; k < 3; ++k) {
+    if (is_main_thread()) s->c[0].going = false, s->c[0].keys = k == 0 ? FF_KEY_AHEAD : k == 1 ? FF_KEY_BACK : FF_KEY_LEFT;
+    lane_sync();
+    ft_run(s, 30);
+    if (is_main_thread()) {
+      from = FT_SERVER(s, 0, FfBody)->pos, angle = FT_SERVER(s, 0, FfStride)->angle;
+      first = ecs_resource_get(s->sw, NetSimTime)->first_tick;
+    }
+    lane_sync();
+    ft_run(s, k == 2 ? 30u : 90u);
+    if (is_main_thread()) {
+      NetTick last = ecs_resource_get(s->sw, NetSimTime)->first_tick;
+      f32 seconds = (f32)((u64)last * 25 / 24 - (u64)first * 25 / 24) * FF_STEP_SECONDS;
+      v3 to = FT_SERVER(s, 0, FfBody)->pos;
+      f32 speed = m_sqrtf((to.x - from.x) * (to.x - from.x) + (to.z - from.z) * (to.z - from.z)) / seconds;
+      f32 turned = FT_SERVER(s, 0, FfStride)->angle - angle;
+      while (turned < 0) turned += 360.0f;
+      while (turned >= 360.0f) turned -= 360.0f;
+      log_info("Flaris motion %: % m/s, % degrees/s", fmt_u32(k), fmt_f32(speed), fmt_f32(turned / seconds));
+      if (k == 0) test_check_true(m_absf(speed - 6.256f) < 0.05f);
+      if (k == 1) test_check_true(m_absf(speed - 1.251f) < 0.02f);
+      if (k == 2) test_check_true(speed < 0.01f && m_absf(turned / seconds - 250.0f) < 5.0f);
+      s->c[0].keys = 0;
+    }
+    lane_sync();
+    ft_run(s, 30);
+  }
+  // Space once: the apex 3.9 m up, landing on step 80 (1.28 s, test_player_motion.py; the oracle's 63 ms tap saw
+  // 1.14 to 1.20 s), timed by the server's steps from the first tick off the ground to the first back on it
+  local_shared f32 ground, apex;
+  local_shared NetTick off, on;
+  if (is_main_thread()) ground = apex = FT_SERVER(s, 0, FfBody)->pos.y, off = on = 0, s->c[0].keys = FF_KEY_JUMP;
+  lane_sync();
+  for (u32 t = 0; t < 600 && !on; ++t) {
+    ft_run(s, 1);
+    if (is_main_thread()) {
+      s->c[0].keys = 0;
+      f32 y = FT_SERVER(s, 0, FfBody)->pos.y;
+      NetTick tick = ecs_resource_get(s->sw, NetSimTime)->first_tick;
+      apex = m_maxf(apex, y);
+      if (!off && y > ground) off = tick;
+      if (off && y <= ground) on = tick;
+    }
+    lane_sync();
+  }
+  if (is_main_thread()) {
+    f32 air = (f32)((u64)on * 25 / 24 - (u64)off * 25 / 24) * FF_STEP_SECONDS;
+    log_info("Flaris motion jump: apex % m, % s in the air", fmt_f32(apex - ground), fmt_f32(air));
+    test_check_true(m_absf(apex - ground - 3.9f) < 0.01f && air >= 1.14f && air <= 1.30f);
+  }
+  lane_sync();
+  if (is_main_thread()) ft_destroy(s);
   lane_sync();
 }

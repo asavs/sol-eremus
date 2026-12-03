@@ -31,4 +31,5 @@ void test_app_register(void) {
   REGISTER_TEST_MULTICORE(test_ff_town_share_range);
   REGISTER_TEST_MULTICORE(test_ff_town_kill_rewards);
   REGISTER_TEST_MULTICORE(test_ff_town_loot);
+  REGISTER_TEST_MULTICORE(test_ff_town_motion);
 }
