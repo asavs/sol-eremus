@@ -243,6 +243,15 @@ int main(void) {
   printf("arrival_axis_frames %d\narrival_axis_x %.6f\narrival_axis_z %.6f\narrival_axis_moving %d\n", frames, m.pos.x,
          m.pos.z, m.move);
 
+  // a click from (1, 0) to (0, 1), checked from (0.5, 1) facing +X: X has not crossed, Z sits on the destination
+  m = ff_motion_start((v3){1, 0, 0}, 0);
+  ff_motion_set_dest(&m, (v3){0, 0, 1});
+  m.pos = (v3){0.5f, 0, 1};
+  m.angle = ff_motion_angle(90);
+  m.move = FF_MOVE_FORWARD;
+  ff_motion_process(&m, 0, &w);
+  printf("arrival_equal_z %d %.6f\n", m.has_dest, m_sinf(ff_motion_heading(&m)));
+
   m = ff_motion_start((v3){0, 2, 0}, 0);
   flat.ground = 2;
   flat.wall_z = 1;

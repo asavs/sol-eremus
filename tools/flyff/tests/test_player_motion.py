@@ -152,6 +152,14 @@ class PlayerMotionTests(unittest.TestCase):
             self.assertAlmostEqual(self.v[name + "_z"], z, places=3)
             self.assertEqual(self.v[name + "_moving"], 0)
 
+    def test_arrival_on_the_destination_z_compares_in_native_z(self):
+        # from (1, 0) to (0, 1), at (0.5, 1) facing +X: X has not changed side and the dot is positive; native z
+        # (ours negated) has left its starting side at equality, so the mover arrives (MoverMsg.cpp:98-101;
+        # MoverMove.cpp:360-379); comparing our z the same way would keep the destination
+        has_dest, facing = self.v["arrival_equal_z"][0]
+        self.assertAlmostEqual(facing, 1, places=5)
+        self.assertEqual(has_dest, 0)
+
     def test_turnmove_at_the_running_whole_degree_is_void(self):
         # running at SetAngle(12) the angle is 11.997070; a click 2.1 m across and 10.1 m on asks GetDegree 11, the same whole
         # degree, so OBJMSG_TURNMOVE returns before SetAngle (ActionMoverMsg.cpp:253-254) and 11.997070 stands
