@@ -77,6 +77,21 @@ Use a current desktop Chromium browser with WebGPU in a secure top-level tab. A 
 
 The normal session starts as a level-one Vagrant. F10 then Enter deliberately starts a **new** level-28 Assist practice session to test gathering monsters and Burst Crack without claiming the level was earned. Repeat to start a fresh Vagrant; Escape cancels before the reset. Refreshing the page starts over. Only the chosen native RGN groups are populated: this is local, solo PvE with a bounded set of abilities, not a server, multiplayer world, persistent character or full skill tree.
 
+## Fonts
+
+The original client draws text with Windows system fonts (Arial, Arial Black, and Gulim at sizes 8, 9, 13 and 20). Those fonts are not part of the game's files, so the one sanctioned substitute is the metric-compatible free set bundled under `assets/fonts/`, each with its licence beside it. `tools/flyff/fonts.py` maps a client font name to a bundled face (`resolve(name, bold)`): Arial to Liberation Sans, Arial Black to Liberation Sans Bold, and Gulim (`굴림`) to Nanum Gothic. Any other name is refused rather than guessed. Each directory also holds a family manifest (`liberation-sans.hzt`, `nanum-gothic.hzt`, Regular 400 and Bold 700) that the cook turns into a `UIFontFamilyBlobAsset`; the root cook finds them under `assets/`, and `prepare` copies the faces, manifests and licences into the private project's `assets/fonts/`. The client loads Liberation Sans as its default UI family with Nanum Gothic as the per-glyph fallback for Hangul, and logs `default font family Liberation Sans ready` once its faces are drawable. Do not add Windows fonts or other substitutes.
+
+Open question: the client also names MS Sans Serif. It has no bundled substitute yet and `resolve` refuses it until the Captain picks one.
+
+| File | Licence | Source | sha256 |
+|---|---|---|---|
+| `liberation-sans/LiberationSans-Regular.ttf` | SIL OFL 1.1 (`LICENSE`) | [liberation-fonts-ttf-2.1.5.tar.gz](https://github.com/liberationfonts/liberation-fonts/files/7261482/liberation-fonts-ttf-2.1.5.tar.gz) from the [2.1.5 release](https://github.com/liberationfonts/liberation-fonts/releases/tag/2.1.5) (archive sha256 `7191c669bf38899f73a2094ed00f7b800553364f90e2637010a69c0e268f25d0`) | `76d04c18ea243f426b7de1f3ad208e927008f961dc5945e5aad352d0dfde8ee8` |
+| `liberation-sans/LiberationSans-Bold.ttf` | SIL OFL 1.1 (`LICENSE`) | same archive | `788abee4c806d660e8aee46689dd8540cd4bb98da03dcc9d171ce3efd99a9173` |
+| `liberation-sans/LICENSE` | | same archive | `93fed46019c38bbe566b479d22148e2e8a1e85ada614accb0211c37b2c61c19b` |
+| `nanum-gothic/NanumGothic-Regular.ttf` | SIL OFL 1.1 (`OFL.txt`) | [google/fonts ofl/nanumgothic](https://github.com/google/fonts/tree/659809eda7ec80537c26fcc286990c183a71dab0/ofl/nanumgothic) at `659809e` | `76f45ef4a6bcff344c837c95a7dcc26e017e38b5846d5ae0cdcb5b86be2e2d31` |
+| `nanum-gothic/NanumGothic-Bold.ttf` | SIL OFL 1.1 (`OFL.txt`) | same directory | `f96298f9fb18e364d2370f4c3ce948ac67a2b61af992d7234bc15c42b033c674` |
+| `nanum-gothic/OFL.txt` | | same directory | `eeacf16032901d0ed0456876ec77b8f0fda6b3fecec7d972f8543eb602e6c30f` |
+
 ## Parity scores
 
 `tools/flyff/parity/` plays the scenarios in the Captain's `handoffs/parity/scenarios.json` against a sealed Web build with ordinary mouse and keyboard input (`runner.py`), and scores the traces against the original reference traces (`score.py`, one line per scenario: pass or the first differing field). Traces, screenshots and builds are private and never go into Git or Drive. The runner launches headless Chromium only: `--gpu metal` (the default on macOS) uses the Mac GPU without a window, and `--gpu swiftshader` (the default elsewhere) renders in software.

@@ -1,0 +1,14 @@
+type UIFontFamilyBlobAsset
+version 1
+---
+family_name "Liberation Sans"
+styles 2
+  weight 400
+  italic 0
+  width 5
+  font "fonts/liberation-sans/LiberationSans-Regular.ttf" UIFontBlobAsset
+
+  weight 700
+  italic 0
+  width 5
+  font "fonts/liberation-sans/LiberationSans-Bold.ttf" UIFontBlobAsset

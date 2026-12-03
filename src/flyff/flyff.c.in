@@ -64,6 +64,8 @@ typedef struct {
   u32 inspector;
   b32 player_live, music_reported, world_reported, browser_ready_sent;
   u32 tut_report;
+  HzHandleT(UIFontFamily) font_family;
+  b32 font_reported;
   Camera camera;
   v3 focus;
   f32 heading, yaw, pitch, distance;
@@ -165,6 +167,10 @@ HZ_APP_API void app_init(AppMemory *memory) {
   renderer_set_scene_settings(s->renderer, &(RendererSceneSettings){.ambient = {1,1,1,1}, .ambient_intensity = 16000});
   s->ui = ui_create(&(UIInitDesc){0}, s->assets);
   ui_system_attach_to_renderer(s->ui, s->renderer);
+  s->font_family = ui_load_family(s->ui, "fonts/liberation-sans/liberation-sans.hzt");
+  HzHandleT(UIFontFamily) hangul = ui_load_family(s->ui, "fonts/nanum-gothic/nanum-gothic.hzt");
+  ui_family_set_fallbacks(s->ui, s->font_family, &hangul, 1);
+  ui_font_push_default(s->ui, s->font_family, (UIFontStyleTag){UI_FONT_REGULAR, 0, UI_FONT_WIDTH_NORMAL});
   flyff_world_init(s->ecs, &s->allocator, &s->field);
   s->focus = flyff_world_spawn();
   s->distance = 12;
@@ -435,6 +441,11 @@ HZ_APP_API void app_update_and_render(AppMemory *memory) {
   if (is_main_thread()) {
     ui_set_screen(s->ui, memory->canvas_width, memory->canvas_height, memory->dpr);
     ui_begin_frame(s->ui, &s->input, memory->dt);
+    if (!s->font_reported && ui_family_fonts_ready(s->ui, s->font_family,
+                                                   (UIFontStyleTag){UI_FONT_REGULAR, 0, UI_FONT_WIDTH_NORMAL})) {
+      s->font_reported = true;
+      log_info("FlyFF local: default font family Liberation Sans ready, Hangul fallback Nanum Gothic");
+    }
 #if FF_PLAYABLE
     ff_media_draw(&s->media, &s->input, s->hud.hidden);
 #else
