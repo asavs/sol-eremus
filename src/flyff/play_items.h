@@ -1,9 +1,7 @@
 #ifndef FLYFF_PLAY_ITEMS_H
 #define FLYFF_PLAY_ITEMS_H
 
-// The client half of the item systems: the inventory (CWndInventory, WndField.cpp), the NPC shop
-// (CWndShop and CWndConfirmBuy/Sell, WndShop.cpp), the bank and its PIN prompt (WndBank.cpp) and item
-// shortcuts on the taskbar (CWndTaskBar, WndTaskBar.cpp). Every server decision goes through items.h.
+// client item windows (WndField.cpp, WndShop.cpp, WndBank.cpp, WndTaskBar.cpp); server rules live in items.h
 
 enum {
   FF_APP_CONFIRM_SELL = 114, FF_APP_CONFIRM_BANK = 256, FF_APP_SHOP = 280, FF_APP_CONFIRM_BUY = 306,
@@ -56,7 +54,8 @@ static void ff_item_ui_logged(void *context, CString event, u32 item, i32 count)
   log_info("Flaris: item % % %", fmt_cstr(event), fmt_cstr(p ? p->symbol : "PENYA"), fmt_i32(count));
 }
 
-// a new Vagrant (S000 reference): the starter set worn and the starter bag; the PIN is the session's
+// a new male Vagrant: BASE_VALUE_TBL g_nSex 0 (Database/1. Database.sql:2741, read by CHARACTER_STR :10358),
+// m_adwEquipment and m_apIndex slots 0..2; the PIN is the session's
 // character PIN, 1234 in every reference run (trace-schema.md character.pin)
 static void ff_item_ui_start(FfItemUi *u, FfPlay *p) {
   *u = (FfItemUi){.shop_npc = -1, .buy_entry = -1, .sell_slot = -1, .click_src = FF_ITEM_SRC_NONE};

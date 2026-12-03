@@ -1,9 +1,7 @@
 #ifndef FLYFF_ITEMS_H
 #define FLYFF_ITEMS_H
 
-// Item container, equipment slots and Penya: the server-side state of CMover::m_Inventory, m_Bank and
-// m_dwGold. Ported from _Common/Item.h (CItemContainer) and _Common/MoverParam.cpp (GetItemNum, RemoveItemA).
-// The quest port calls ff_items_create / ff_items_quest_count / ff_items_quest_remove / ff_items_add_penya.
+// CMover::m_Inventory, m_Bank and m_dwGold, ported from _Common/Item.h (CItemContainer) and MoverParam.cpp
 
 #define FF_INVENTORY_MAX 42
 #define FF_BANK_MAX 42
@@ -222,14 +220,14 @@ static b32 ff_items_unequip(FfItems *s, i32 part) {
     if (s->bag.slots[i].item) continue;
     s->bag.slots[i] = *e;
     *e = (FfItemElem){0};
-    ff_items_notify(s, "item_add", s->bag.slots[i].item, 1);
+    ff_items_notify(s, "item_add", s->bag.slots[i].item, s->bag.slots[i].count);
     return true;
   }
   return false;
 }
 
-// CMover::DoEquip (MoverEquip.cpp:1051): a shield drops a two-handed weapon, a two-handed weapon drops
-// the shield, dwExclusive empties its part and the part's old item returns to the bag before the new one moves in
+// the compiled CMover::DoEquip (MoverEquip.cpp:459): a shield drops a two-handed weapon; a two-handed weapon
+// drops the shield, then the right hand, then dwExclusive; the part's old item returns to the bag last
 static b32 ff_items_equip(FfItems *s, u32 slot, FfItemsWearer w) {
   if (slot >= s->bag.size || !s->bag.slots[slot].item) return false;
   const FfItemProp *p = ff_item_prop(s->bag.slots[slot].item);
@@ -237,12 +235,14 @@ static b32 ff_items_equip(FfItems *s, u32 slot, FfItemsWearer w) {
   const FfItemProp *hand = ff_item_prop(s->equip[FF_PARTS_RWEAPON].item);
   if (p->kind3 == FF_IK3_SHIELD && hand && hand->handed == FF_HD_TWO && !ff_items_unequip(s, FF_PARTS_RWEAPON))
     return false;
-  if (p->handed == FF_HD_TWO && p->parts == FF_PARTS_RWEAPON && !ff_items_unequip(s, FF_PARTS_SHIELD)) return false;
+  if (p->handed == FF_HD_TWO && p->parts == FF_PARTS_RWEAPON &&
+      (!ff_items_unequip(s, FF_PARTS_SHIELD) || !ff_items_unequip(s, FF_PARTS_RWEAPON)))
+    return false;
   if (p->exclusive >= 0 && !ff_items_unequip(s, p->exclusive)) return false;
   if (!ff_items_unequip(s, p->parts)) return false;
   s->equip[p->parts] = s->bag.slots[slot];
   s->bag.slots[slot] = (FfItemElem){0};
-  ff_items_notify(s, "item_remove", p->id, 1);
+  ff_items_notify(s, "item_remove", p->id, s->equip[p->parts].count);
   return true;
 }
 
@@ -274,7 +274,7 @@ static b32 ff_items_use(FfItems *s, u32 slot, FfItemsWearer w) {
   if (p->parts >= 0) return ff_items_equip(s, slot, w);
   if (p->kind2 != FF_IK2_FOOD && p->kind2 != FF_IK2_POTION && p->kind2 != FF_IK2_REFRESHER) return false;
   i32 group = ff_items_cool_group(p);
-  if (group && w.now < s->cool_until[group]) return false;
+  if (group && w.now <= s->cool_until[group]) return false;
   ff_items_food(p, w);
   if (group) s->cool_until[group] = w.now + p->cool_ms / 1000.0f;
   ff_items_take(&s->bag, slot, 1);
@@ -305,7 +305,9 @@ static i32 ff_items_sell(FfItems *s, u32 slot, i32 count) {
   if (slot >= s->bag.size || !s->bag.slots[slot].item || count < 1) return 0;
   FfItemElem *e = &s->bag.slots[slot];
   const FfItemProp *p = ff_item_prop(e->item);
-  if (!p || p->kind3 == FF_IK3_EVENTMAIN || (p->parts == FF_PARTS_RIDE && p->job == FF_JOB_VAGRANT)) return 0;
+  if (!p || p->kind3 == FF_IK3_EVENTMAIN || p->kind3 == FF_IK3_QUEST || ff_item_id("II_SYS_SYS_SCR_SEALCHARACTER") == p->id ||
+      ff_item_id("II_SYS_SYS_SCR_PERIN") == p->id || (p->parts == FF_PARTS_RIDE && p->job == FF_JOB_VAGRANT))
+    return 0;
   count = MIN(count, e->count);
   i32 each = MAX(1, (i32)(p->cost / 4));
   if ((i64)*s->penya + (i64)each * count >= 2100000000) return 0;
