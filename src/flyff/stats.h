@@ -3,7 +3,7 @@
 
 // Stat points: the CWndCharInfo staging buttons (client) and CDPSrvr::OnModifyStatus (server).
 
-enum { FF_STAT_STR, FF_STAT_STA, FF_STAT_DEX, FF_STAT_INT, FF_STAT_COUNT };
+#include "build_rules.h"
 
 typedef struct {
   i32 count[FF_STAT_COUNT];
@@ -12,15 +12,11 @@ typedef struct {
 
 // ---------- server half ----------
 
-// CDPSrvr::OnModifyStatus (DPSrvr.cpp:10382)
+// CDPSrvr::OnModifyStatus on the sim's own character
 static b32 ff_stats_modify(FfPlay *p, i32 str, i32 sta, i32 dex, i32 intl) {
-  i32 sum = str + sta + dex + intl;
-  if (str < 0 || sta < 0 || dex < 0 || intl < 0 || sum <= 0 || p->stat_points < sum) return false;
-  p->strength += str;
-  p->stamina += sta;
-  p->dexterity += dex;
-  p->intelligence += intl;
-  p->stat_points -= sum;
+  i32 *const stat[FF_STAT_COUNT] = {&p->strength, &p->stamina, &p->dexterity, &p->intelligence};
+  const i32 add[FF_STAT_COUNT] = {str, sta, dex, intl};
+  if (!ff_stats_spend(&p->stat_points, stat, add)) return false;
   ff_play_pools(p, false);
   log_info("Flaris: modify_status str % sta % dex % int %, % points left", fmt_i32(str), fmt_i32(sta), fmt_i32(dex),
            fmt_i32(intl), fmt_i32(p->stat_points));
@@ -63,15 +59,19 @@ static b32 ff_stats_apply(FfStatStage *c) {
   return true;
 }
 
-// CWndStateConfirm::OnChildNotify (WndField.cpp:4444): WIDC_YES sends SendModifyStatus and clears the
-// staged counts; WIDC_NO only closes the dialog
-static b32 ff_stats_confirm(FfStatStage *c, FfPlay *p, b32 yes) {
+// CWndStateConfirm::OnChildNotify (WndField.cpp:4444): WIDC_YES takes the staged counts for SendModifyStatus;
+// WIDC_NO only closes the dialog
+static b32 ff_stats_take(FfStatStage *c, b32 yes, i32 add[FF_STAT_COUNT]) {
   if (!c->confirm) return false;
   c->confirm = false;
   if (!yes) return false;
-  b32 ok = ff_stats_modify(p, c->count[0], c->count[1], c->count[2], c->count[3]);
-  c->count[0] = c->count[1] = c->count[2] = c->count[3] = 0;
-  return ok;
+  for (i32 i = 0; i < FF_STAT_COUNT; ++i) add[i] = c->count[i], c->count[i] = 0;
+  return true;
+}
+
+static b32 ff_stats_confirm(FfStatStage *c, FfPlay *p, b32 yes) {
+  i32 add[FF_STAT_COUNT] = {0};
+  return ff_stats_take(c, yes, add) && ff_stats_modify(p, add[0], add[1], add[2], add[3]);
 }
 
 #endif

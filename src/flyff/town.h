@@ -11,17 +11,18 @@
 #include "quests.h"
 #include "play_data.h"
 #include "npc_data.h"
+#include "build_rules.h"
 
 _Static_assert(FF_TOWN_BAG == FF_INVENTORY_MAX && FF_TOWN_PARTS == FF_PARTS_MAX, "town bag and parts");
 _Static_assert(FF_TOWN_BANK == FF_BANK_SLOTS * FF_BANK_MAX && FF_TOWN_BANKS == FF_BANK_SLOTS, "town bank");
-_Static_assert(FF_TOWN_DONE == FF_MAX_COMPLETE_QUEST, "town completed quests");
+_Static_assert(FF_TOWN_DONE == FF_MAX_COMPLETE_QUEST && FF_TOWN_QUESTS == FF_MAX_QUEST, "town quests");
+_Static_assert(FF_JOB_SKILL_COUNT <= FF_TOWN_SKILLS && FF_SPAWN_SPEC_COUNT <= FF_TOWN_SPAWNS, "town skills and spawns");
 
 #define FF_TOWN_ROSTER 64
 #define FF_TOWN_SPACE ((aabb){{0.0f, -1000.0f, -16384.0f}, {16384.0f, 4000.0f, 0.0f}}) // Madrigal: x east, z south of 0
 #define FF_TOWN_MENU_RANGE_SQ 1024.0f // MAX_LEN_MOVER_MENU (npchecker.h:4), squared metres
 #define FF_TOWN_PICKUP_RANGE 4.0f
 #define FF_TOWN_KILL_RANGE 64.0f      // the experience range of CMover::DoDie
-#define FF_TOWN_KILL_INTERVAL 1.0     // seconds between two kills the server credits
 #define FF_TOWN_MOVE_SLACK 2.5f       // the run speed times this bounds what an input may move
 #define FF_TOWN_MOVE_BUDGET 6.0f      // metres of movement an avatar may bank after a stall
 #define FF_TOWN_DROP_SECONDS 180.0f
@@ -86,6 +87,7 @@ typedef struct FfTownSeen {
   FfBank bank;
   FfGear gear;
   FfQuestLog quests;
+  FfCharacter character;
   u32 drops[FF_TOWN_DROPS];
 } FfTownSeen;
 
@@ -158,7 +160,7 @@ static void ff_town_feed(FfFeed *f, u32 kind, u32 a, i32 b) {
 // BASE_VALUE_TBL for a new male Vagrant (Database/1. Database.sql:2741, read by CHARACTER_STR :10358): the worn
 // starter set and the job's weapon, Lollipops, a Biscuit and Blinkwings in the bag, no Penya
 static void ff_town_new(FfTownSave *s, u64 key) {
-  *s = (FfTownSave){.key = key, .body = {.pos = ff_play_start}, .character = {.level = 1, .job = FF_JOB_VAGRANT, .sex = FF_SEX_MALE}};
+  *s = (FfTownSave){.key = key, .body = {.pos = ff_play_start}, .character = {.level = 1, .job = FF_JOB_VAGRANT, .sex = FF_SEX_MALE, .str = 15, .sta = 15, .dex = 15, .intl = 15}};
   FfItems items;
   ff_items_init(&items);
   static const char *const worn[] = {"II_ARM_M_VAG_SUIT01", "II_ARM_M_VAG_GAUNTLET01", "II_ARM_M_VAG_BOOTS01"};
@@ -320,15 +322,24 @@ static u32 ff_town_kill(FfTownCtx *x, u32 mover, f64 now) {
     if (ff_mob_specs[i].id == mover) m = &ff_mob_specs[i], spec = (i32)i;
   if (!m) return FF_TID_INVALID;
   b32 near = false;
+  i32 region = -1;
   v3 at = x->body->pos;
-  for (u32 i = 0; i < FF_SPAWN_SPEC_COUNT && !near; ++i) {
+  FfAvatar *a = x->avatar;
+  f64 elapsed = now - a->kills_at;
+  a->kills_at = now;
+  for (u32 i = 0; i < FF_SPAWN_SPEC_COUNT; ++i) {
     const FfSpawnSpec *s = &ff_spawn_specs[i];
-    near = s->spec == spec && at.x > s->xmin - FF_TOWN_KILL_RANGE && at.x < s->xmax + FF_TOWN_KILL_RANGE &&
-           at.z > s->zmin - FF_TOWN_KILL_RANGE && at.z < s->zmax + FF_TOWN_KILL_RANGE;
+    // a region refills its count at most every 1 + seconds/2 (the fastest wave of ff_play_population)
+    a->kills[i] = MAX(0.0f, a->kills[i] - (f32)(elapsed * s->count / (1.0 + s->seconds * 0.5)));
+    if (s->spec != spec || at.x < s->xmin - FF_TOWN_KILL_RANGE || at.x > s->xmax + FF_TOWN_KILL_RANGE ||
+        at.z < s->zmin - FF_TOWN_KILL_RANGE || at.z > s->zmax + FF_TOWN_KILL_RANGE)
+      continue;
+    near = true;
+    if (region < 0 && a->kills[i] + 1.0f <= (f32)s->count) region = (i32)i;
   }
   if (!near) return FF_TID_RANGE;
-  if (now < x->avatar->last_kill + FF_TOWN_KILL_INTERVAL) return FF_TID_TOOFAST;
-  x->avatar->last_kill = now;
+  if (region < 0) return FF_TID_TOOFAST;
+  a->kills[region] += 1.0f;
   FfCharacter *c = x->character;
   i32 delta = c->level - m->level;
   i32 chance = delta <= 1 ? 100 : delta == 2 ? 80 : delta <= 4 ? 60 : delta <= 7 ? 30 : 10;
@@ -380,7 +391,7 @@ static u32 ff_town_request(FfTownCtx *x, const FfInput *in, f64 now) {
     u32 item = in->a < FF_TOWN_BAG ? x->items.bag.slots[in->a].item : 0;
     const FfItemProp *p = ff_item_prop(item);
     if (!p || !ff_items_use(&x->items, in->a, ff_town_wearer(x))) return FF_TID_CANNOT_EQUIP;
-    ff_town_feed(x->feed, p->parts >= 0 ? FF_FEED_EQUIP : FF_FEED_ITEM, item, p->parts >= 0 ? p->parts : -1);
+    ff_town_feed(x->feed, p->parts >= 0 ? FF_FEED_EQUIP : FF_FEED_USED, item, p->parts);
     return 0;
   }
   case FF_REQ_TAKE_OFF: return ff_items_take_off(&x->items, (i32)in->a) ? 0 : FF_TID_LACKSPACE;
@@ -409,6 +420,16 @@ static u32 ff_town_request(FfTownCtx *x, const FfInput *in, f64 now) {
   }
   case FF_REQ_KILL: return ff_town_kill(x, in->a, now);
   case FF_REQ_PICKUP: return ff_town_pickup(x, in->a);
+  case FF_REQ_STATS: {
+    FfCharacter *c = x->character;
+    i32 *const stat[FF_STAT_COUNT] = {&c->str, &c->sta, &c->dex, &c->intl};
+    const i32 add[FF_STAT_COUNT] = {(i32)in->a, (i32)in->b, (i32)in->c, (i32)in->d};
+    return ff_stats_spend(&c->stat_points, stat, add) ? 0 : FF_TID_INVALID;
+  }
+  case FF_REQ_SKILLS: {
+    const i32 level[FF_TOWN_SKILLS] = {(i32)in->a, (i32)in->b, (i32)in->c, (i32)in->d};
+    return ff_skills_spend(x->character->skill, &x->character->skill_points, level) ? 0 : FF_TID_INVALID;
+  }
   default: return FF_TID_INVALID;
   }
 }
@@ -449,6 +470,10 @@ ecs_system(ff_town_tick, EcsIn(FfInput), EcsIn(NetGhost), EcsInOut(FfAvatar), Ec
                      .avatar = a, .now = (f32)now};
     ff_town_items_load(&x->items, purse, bank, gear);
     ff_town_quests_load(&x->quests, log, ff_town_host(x));
+    FfCharacter *character_before = ALLOC(&ta.allocator, FfCharacter);
+    FfFeed *feed_before = ALLOC(&ta.allocator, FfFeed);
+    FfDrops *drops_before = ALLOC(&ta.allocator, FfDrops);
+    *character_before = *x->character, *feed_before = *x->feed, *drops_before = *x->drops;
     if (in->request.count) {
       u32 refused = ff_town_request(x, in, now);
       if (refused) ff_town_feed(x->feed, FF_FEED_REFUSED, refused, (i32)in->op);
@@ -456,8 +481,12 @@ ecs_system(ff_town_tick, EcsIn(FfInput), EcsIn(NetGhost), EcsInOut(FfAvatar), Ec
     ff_quests_on_move(&x->quests, 1, body->pos.x, -body->pos.z);
     for (u32 d = 0; d < FF_TOWN_DROPS; ++d)
       if (x->drops->serial[d] && x->drops->expires[d] < x->now) x->drops->serial[d] = 0, x->drops->amount[d] = 0;
-    ff_town_items_store(&x->items, purse, bank, gear);
-    ff_town_quests_store(&x->quests, log);
+    if (ff_town_quests_store(&x->quests, log)) ff_town_items_store(&x->items, purse, bank, gear);
+    else {
+      // a quest log the component cannot hold undoes the whole request
+      *x->character = *character_before, *x->drops = *drops_before, *x->feed = *feed_before;
+      ff_town_feed(x->feed, FF_FEED_REFUSED, FF_TID_QUEST_CONDITION, (i32)in->op);
+    }
     tctx_temp_allocator_end(ta);
     if (a->slot < roster->count) {
       FfTownSave *s = &roster->saves[a->slot];

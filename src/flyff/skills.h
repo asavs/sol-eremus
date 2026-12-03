@@ -3,7 +3,7 @@
 
 // Skill points: CWndSkillTreeEx staging (client) and CDPSrvr::OnDoUseSkillPoint (server).
 
-#include "private/build.inc"
+#include "build_rules.h"
 
 typedef struct {
   i32 level[FF_JOB_SKILL_COUNT];
@@ -14,30 +14,11 @@ typedef struct {
 
 // ---------- server half ----------
 
-// CDPSrvr::OnDoUseSkillPoint (DPSrvr.cpp:3263): levels never drop, never pass ExpertMax, and the whole
-// request is refused when it costs more than the remaining points
+// CDPSrvr::OnDoUseSkillPoint on the sim's own character; Clean Hit follows its level
 static b32 ff_skills_use_points(FfSkills *sk, FfPlay *p, const i32 *request) {
-  i32 change = 0;
-  for (i32 i = 0; i < FF_JOB_SKILL_COUNT; ++i) {
-    if (request[i] < sk->level[i] || request[i] > ff_job_skills[i].expert_max) {
-      log_warn("Flaris: skill points refused (TID_RESKILLPOINT_ERROR) at %", fmt_cstr(ff_job_skills[i].symbol));
-      return false;
-    }
-    change += (request[i] - sk->level[i]) * ff_job_skills[i].points;
-  }
-  if (!change) return false;
-  if (p->skill_points < change) {
-    log_warn("Flaris: skill points refused (TID_RESKILLPOINT_ERROR), % needed, % left", fmt_i32(change),
-             fmt_i32(p->skill_points));
-    return false;
-  }
-  p->skill_points -= change;
-  for (i32 i = 0; i < FF_JOB_SKILL_COUNT; ++i) {
-    if (request[i] > sk->level[i])
-      log_info("Flaris: skill % level % -> %", fmt_cstr(ff_job_skills[i].symbol), fmt_i32(sk->level[i]), fmt_i32(request[i]));
-    sk->level[i] = request[i];
+  if (!ff_skills_spend(sk->level, &p->skill_points, request)) return false;
+  for (i32 i = 0; i < FF_JOB_SKILL_COUNT; ++i)
     if (ff_job_skills[i].id == ff_skill_specs[0].id) p->clean_hit = sk->level[i] > 0;
-  }
   return true;
 }
 
@@ -120,11 +101,16 @@ static b32 ff_skills_finish(FfSkills *sk, const FfPlay *p, b32 close) {
   return true;
 }
 
-// CWndReSkillWarning::OnChildNotify (WndField.cpp:13685); the reply re-runs InitItem (DPClient OnDoUseSkillPoint)
-static b32 ff_skills_confirm(FfSkills *sk, FfPlay *p, b32 yes) {
+// CWndReSkillWarning::OnChildNotify (WndField.cpp:13685): either answer closes the warning, yes sends the levels
+static b32 ff_skills_take(FfSkills *sk, b32 yes) {
   if (!sk->warning) return false;
   sk->warning = sk->close_tree = false;
-  if (!yes) return false;
+  return yes;
+}
+
+// the reply re-runs InitItem (DPClient OnDoUseSkillPoint)
+static b32 ff_skills_confirm(FfSkills *sk, FfPlay *p, b32 yes) {
+  if (!ff_skills_take(sk, yes)) return false;
   b32 ok = ff_skills_use_points(sk, p, sk->staged);
   if (ok) ff_skills_open(sk, p);
   return ok;

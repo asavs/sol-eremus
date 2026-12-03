@@ -347,6 +347,25 @@ void test_ff_town_refusals(void) {
     test_check_true(memcmp(FT_SERVER(s, 0, FfPurse), &before, sizeof before) == 0);
   }
   lane_sync();
+  // a quest asked for from across town, and one ended that never began: no quest state anywhere
+  local_shared u32 first;
+  local_shared i32 giver;
+  if (is_main_thread()) first = ff_quest_id("QUEST_TUTORIAL01"), giver = ft_giver(first);
+  lane_sync();
+  ft_ask(s, 0, FF_REQ_QUEST_BEGIN, (u32)giver, first, 0, 0);
+  if (is_main_thread()) {
+    test_check_true(giver >= 0 && ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_RANGE);
+    test_check_true(FT_SERVER(s, 0, FfQuestLog)->count == 0 && FT_CLIENT(s, 0, FfQuestLog)->count == 0);
+  }
+  lane_sync();
+  ft_walk(s, 0, ft_at_npc(giver));
+  ft_ask(s, 0, FF_REQ_QUEST_END, (u32)giver, first, 0, 0);
+  if (is_main_thread()) {
+    test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_QUEST_CONDITION);
+    test_check_true(FT_SERVER(s, 0, FfQuestLog)->count == 0 && FT_SERVER(s, 0, FfQuestLog)->done_count == 0);
+    test_check_true(memcmp(FT_SERVER(s, 0, FfPurse), &before, sizeof before) == 0);
+  }
+  lane_sync();
   ft_walk(s, 0, ft_at_npc(luda));
   ft_ask(s, 0, FF_REQ_BUY, (u32)luda, (u32)sword, 0, 1);
   if (is_main_thread()) {
@@ -403,6 +422,21 @@ void test_ff_town_vagrant(void) {
     }
     lane_sync();
   }
+  // level 2's points spent through the server: one STR, the first job skill, and a refused overspend
+  local_shared FfCharacter c0;
+  if (is_main_thread()) c0 = *FT_SERVER(s, 0, FfCharacter);
+  lane_sync();
+  ft_ask(s, 0, FF_REQ_STATS, 1, 0, 0, 0);
+  ft_ask(s, 0, FF_REQ_STATS, 0, 0, 0, 1000);
+  ft_ask(s, 0, FF_REQ_SKILLS, 1, 0, 0, 0);
+  if (is_main_thread()) {
+    const FfCharacter *c = FT_SERVER(s, 0, FfCharacter);
+    test_check_true(c0.level == 2 && c0.str == 15 && c0.stat_points > 0 && c0.skill_points >= ff_job_skills[0].points);
+    test_check_true(c->str == 16 && c->intl == 15 && c->stat_points == c0.stat_points - 1);
+    test_check_true(c->skill[0] == 1 && c->skill_points == c0.skill_points - ff_job_skills[0].points);
+    test_check_true(memcmp(FT_CLIENT(s, 0, FfCharacter), c, sizeof *c) == 0);
+  }
+  lane_sync();
   ft_walk(s, 0, ft_at_npc(luda));
   ft_ask(s, 0, FF_REQ_BUY, (u32)luda, (u32)stock_sword, 0, 1);
   local_shared i32 slot;
@@ -417,6 +451,13 @@ void test_ff_town_vagrant(void) {
     test_check_true(FT_SERVER(s, 0, FfGear)->item[FF_PARTS_RWEAPON] == sword);
     test_check_true(FT_CLIENT(s, 0, FfGear)->item[FF_PARTS_RWEAPON] == sword);
     test_check_true(ft_bag_count(FT_SERVER(s, 0, FfPurse), ff_item_id("II_WEA_SWO_WOODEN")) == 1);
+    slot = ft_bag_slot(FT_SERVER(s, 0, FfPurse), ff_item_id("II_GEN_FOO_INS_LOLLIPOP"));
+  }
+  lane_sync();
+  ft_ask(s, 0, FF_REQ_USE, (u32)slot, 0, 0, 0);
+  if (is_main_thread()) {
+    test_check_true(ft_bag_count(FT_SERVER(s, 0, FfPurse), ff_item_id("II_GEN_FOO_INS_LOLLIPOP")) == 2);
+    test_check_true(ft_bag_count(FT_CLIENT(s, 0, FfPurse), ff_item_id("II_GEN_FOO_INS_LOLLIPOP")) == 2);
     xp = FT_SERVER(s, 0, FfCharacter)->xp + FT_SERVER(s, 0, FfCharacter)->level * 1000000ll;
   }
   lane_sync();
@@ -433,6 +474,16 @@ void test_ff_town_vagrant(void) {
     drop = 0;
     for (u32 i = 0; i < FF_TOWN_DROPS; ++i)
       if (d->serial[i]) drop = d->serial[i], drop_at = (v3){d->x[i], d->y[i], d->z[i]}, drop_amount = d->amount[i];
+  }
+  lane_sync();
+  // a second kill half a second later still counts: DoDie has no rate limit
+  local_shared i64 xp1;
+  if (is_main_thread()) xp1 = FT_SERVER(s, 0, FfCharacter)->xp + FT_SERVER(s, 0, FfCharacter)->level * 1000000ll;
+  lane_sync();
+  ft_ask(s, 0, FF_REQ_KILL, ff_mob_specs[0].id, 0, 0, 0);
+  if (is_main_thread()) {
+    test_check_true(FT_SERVER(s, 0, FfCharacter)->xp + FT_SERVER(s, 0, FfCharacter)->level * 1000000ll > xp1);
+    test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) != FF_TID_TOOFAST);
   }
   lane_sync();
   if (drop) {

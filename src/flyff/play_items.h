@@ -269,14 +269,24 @@ static i32 ff_item_ui_buy_max(const FfItemProp *p) {
 }
 
 static void ff_item_ui_use(FfItemUi *u, FfPlay *p, i32 slot) {
-  if (!ff_items_use(&u->items, (u32)slot, ff_item_ui_wearer(u, p))) return;
-  ff_item_ui_stats(u, p);
+  if (p->hp <= 0 || slot < 0 || (u32)slot >= u->items.bag.size || !u->items.bag.slots[slot].item) return;
   ff_town_ask(u->asks, FF_REQ_USE, (u32)slot, 0, 0, 0);
 }
 
-static void ff_item_ui_take_off(FfItemUi *u, FfPlay *p, i32 part) {
-  if (!ff_items_take_off(&u->items, part)) return;
-  ff_item_ui_stats(u, p);
+// the server spent a consumable: its heal lands on the pools the client's combat keeps (ff_items_use)
+static void ff_item_ui_used(FfItemUi *u, FfPlay *p, u32 item) {
+  const FfItemProp *ip = ff_item_prop(item);
+  if (!ip) return;
+  FfItemsWearer w = ff_item_ui_wearer(u, p);
+  if (ip->circle_time != -1 && ip->kind2 != FF_IK2_FOOD) {
+    i32 at = ip->kind2 == FF_IK2_REFRESHER ? 1 : 2;
+    *w.points[at] = w.max_points[at];
+  } else ff_items_food(ip, w);
+  if (!ip->permanence) ff_item_ui_logged(u, "item_remove", item, 1);
+}
+
+static void ff_item_ui_take_off(FfItemUi *u, i32 part) {
+  if (part < 0 || part >= FF_PARTS_MAX || !u->items.equip[part].item) return;
   ff_town_ask(u->asks, FF_REQ_TAKE_OFF, (u32)part, 0, 0, 0);
 }
 
@@ -303,18 +313,18 @@ static void ff_item_ui_drop(FfItemUi *u, FfApplets *a, FfPlay *p, f32 x, f32 y, 
   }
   if (src == FF_ITEM_SRC_BAG && target == FF_APP_BANK && ff_item_bank_at(u, a, x, y) >= 0) {
     i32 npc = ff_item_ui_close_npc(FF_MMI_BANKING, p->position), count = u->items.bag.slots[index].count;
-    if (npc >= 0 && ff_items_bank_put(&u->items, 0, (u32)index, count))
+    if (npc >= 0 && count > 0)
       ff_town_ask(u->asks, FF_REQ_BANK_PUT, (u32)npc, 0, (u32)index, (u32)count);
     return;
   }
   if (src == FF_ITEM_SRC_BANK && target == FF_APP_INVENTORY) {
     i32 npc = ff_item_ui_close_npc(FF_MMI_BANKING, p->position), count = u->items.bank[0].slots[index].count;
-    if (npc >= 0 && ff_items_bank_get(&u->items, 0, (u32)index, count))
+    if (npc >= 0 && count > 0)
       ff_town_ask(u->asks, FF_REQ_BANK_GET, (u32)npc, 0, (u32)index, (u32)count);
     return;
   }
   if (src == FF_ITEM_SRC_EQUIP && target == FF_APP_INVENTORY && ff_item_bag_at(u, a, x, y) >= 0) {
-    ff_item_ui_take_off(u, p, index);
+    ff_item_ui_take_off(u, index);
     return;
   }
   if (src == FF_ITEM_SRC_BAG && target == FF_APP_INVENTORY && ff_item_equip_at(u, a, x, y) >= 0) {
@@ -344,12 +354,8 @@ static b32 ff_item_ui_click_confirm(FfItemUi *u, FfApplets *a, FfPlay *p, FfPlay
       // CWndConfirmBuy::OnOK (WndShop.cpp:540): a total past the purse is refused before SendBuyItem
       if (ip && (i64)u->buy_count * MAX(1, (i32)ip->cost) > u->items.penya)
         ff_hud_message(hud, p, "You do not have enough Penya.");
-      else if (it && u->shop_npc >= 0 && ff_item_ui_close_npc(FF_MMI_TRADE, p->position) >= 0) {
-        if (ff_items_buy(&u->items, it, u->buy_count))
-          ff_town_ask(u->asks, FF_REQ_BUY, (u32)u->shop_npc, (u32)u->buy_entry, 0, (u32)u->buy_count);
-        else
-          ff_hud_message(hud, p, "There is no room in your inventory.");
-      }
+      else if (it && u->shop_npc >= 0 && ff_item_ui_close_npc(FF_MMI_TRADE, p->position) >= 0)
+        ff_town_ask(u->asks, FF_REQ_BUY, (u32)u->shop_npc, (u32)u->buy_entry, 0, (u32)u->buy_count);
       ff_applets_close(a, top);
     }
     return true;
@@ -357,7 +363,7 @@ static b32 ff_item_ui_click_confirm(FfItemUi *u, FfApplets *a, FfPlay *p, FfPlay
   if (top == FF_APP_CONFIRM_SELL) {
     if (ff_item_hit(a, top, "WIDC_OK", x, y)) {
       if (u->shop_npc >= 0 && ff_item_ui_close_npc(FF_MMI_TRADE, p->position) >= 0 &&
-          ff_items_sell(&u->items, (u32)u->sell_slot, u->sell_count))
+          u->sell_count > 0)
         ff_town_ask(u->asks, FF_REQ_SELL, (u32)u->shop_npc, (u32)u->sell_slot, (u32)u->sell_count, 0);
       ff_applets_close(a, top);
     } else if (ff_item_hit(a, top, "WIDC_CANCEL", x, y)) ff_applets_close(a, top);
@@ -458,7 +464,7 @@ static b32 ff_item_ui_input(FfItemUi *u, FfApplets *a, FfPlay *p, FfPlayHud *hud
     u->click_time = u->time;
     if (twice && src == FF_ITEM_SRC_EQUIP) {
       // CWndInventory::OnLButtonDblClk (WndField.cpp:2742) -> SendDoEquip(item, part)
-      ff_item_ui_take_off(u, p, index);
+      ff_item_ui_take_off(u, index);
       return true;
     }
     if (twice && src == FF_ITEM_SRC_BAG) {

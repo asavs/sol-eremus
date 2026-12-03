@@ -13,10 +13,12 @@
 #define FF_TOWN_BANK 126    // FF_BANK_SLOTS * FF_BANK_MAX
 #define FF_TOWN_BANKS 3
 #define FF_TOWN_PARTS 31    // FF_PARTS_MAX
-#define FF_TOWN_QUESTS 32   // quests in progress the log carries (CMover holds 100)
+#define FF_TOWN_QUESTS 100  // FF_MAX_QUEST: CMover::m_aQuest
 #define FF_TOWN_DONE 300    // FF_MAX_COMPLETE_QUEST
 #define FF_TOWN_FEED 16
 #define FF_TOWN_DROPS 16
+#define FF_TOWN_SKILLS 4    // job skills a FF_REQ_SKILLS carries
+#define FF_TOWN_SPAWNS 16   // spawn regions the kill check tracks
 
 // requests: FfInput.op, with a..d its arguments
 enum {
@@ -32,6 +34,8 @@ enum {
   FF_REQ_QUEST_END,   // a npc, b quest (__QuestEndComplete)
   FF_REQ_KILL,        // a mover id the client's combat killed
   FF_REQ_PICKUP,      // a drop serial
+  FF_REQ_STATS,       // a..d STR, STA, DEX, INT to add (OnModifyStatus)
+  FF_REQ_SKILLS,      // a..d the job skills' new levels (OnDoUseSkillPoint)
   FF_REQ_COUNT,
 };
 
@@ -44,6 +48,7 @@ enum {
   FF_FEED_LEVEL,       // b the new level
   FF_FEED_QUEST,       // a quest, b FF_QS_* it reached
   FF_FEED_EQUIP,       // a item, b part
+  FF_FEED_USED,        // a the consumable spent: its heal lands on the client's pools
 };
 
 // the refusals the server reports (the TID a v15 client shows)
@@ -55,7 +60,7 @@ enum {
   FF_TID_QUEST_CONDITION,
   FF_TID_QUEST_NOSPACE,     // TID_QUEST_NOINVENTORYSPACE
   FF_TID_CANNOT_EQUIP,
-  FF_TID_TOOFAST,
+  FF_TID_TOOFAST,           // more kills than the spawn region holds
 };
 
 // Penya, the bag and the consumable timers: CMover::m_dwGold and m_Inventory, its owner only
@@ -99,6 +104,8 @@ typedef struct FfCharacter {
   i32 level, job, sex;
   i64 xp;
   i32 stat_points, skill_points;
+  i32 str, sta, dex, intl;
+  i32 skill[FF_TOWN_SKILLS];
 } FfCharacter;
 
 // CMover::m_aQuest and m_aCompleteQuest, its owner only
@@ -166,7 +173,8 @@ HZ_REFLECT()
 typedef struct FfAvatar {
   u32 connection, slot, rng;
   f32 budget; // metres the next inputs may move
-  f64 last_kill;
+  f64 kills_at;                // when kills[] last drained
+  f32 kills[FF_TOWN_SPAWNS];   // kills credited per spawn region, draining at its respawn rate
 } FfAvatar;
 
 NET_GHOST(.mode = NET_GHOST_OWNER_PREDICTED, .input = FfInput, .position = body.pos)

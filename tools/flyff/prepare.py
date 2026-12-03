@@ -97,7 +97,7 @@ def write_project(pack, selection, project):
         headers.extend(["town.h", "npc_data.h", "play_data.h", "items.h", "play_items.h", "navigation.h", "collision.h", "play_interact.h", "play_sim.h", "play_hud.h", "play_equipment.h",
                         "play_controls.h", "tutorial.h", "guide.h", "guide_applets.h",
                         "guide_npcs.h", "quests.h", "npcs.h", "effects.h", "parity.h",
-                        "stats.h", "skills.h", "buffs.h", "build_ui.h"])
+                        "build_rules.h", "stats.h", "skills.h", "buffs.h", "build_ui.h"])
         selection, tables["play.inc"] = prepare_play(pack, selection)
         tables["items.inc"] = prepare_items(pack)
         tables["shops.inc"] = prepare_shops(pack)

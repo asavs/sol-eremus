@@ -57,6 +57,36 @@ static void ff_game_cue(void *context, u32 actor, i32 cue, CString motion, u32 a
   }
 }
 
+// the server's answer to a request it turned down, as the v15 client shows it
+static void ff_town_refused(FlyffRuntime *s, u32 tid, i32 op) {
+  log_info("Flaris: server refused request % (reason %)", fmt_i32(op), fmt_u32(tid));
+  CString text = tid == FF_TID_LACKMONEY       ? "You do not have enough Penya."
+                 : tid == FF_TID_LACKSPACE     ? "There is no room in your inventory."
+                 : tid == FF_TID_QUEST_NOSPACE ? ff_quest_text.no_space
+                                               : NULL;
+  if (text) ff_hud_message(&s->hud, &s->play, text);
+}
+
+// the server's character over the client's combat state: level, experience, stats, points and job skills
+static void ff_town_character(FlyffRuntime *s, const FfCharacter *c) {
+  FfPlay *p = &s->play;
+  p->level = c->level;
+  p->xp = c->xp;
+  p->next_xp = p->level < ff_play_cap(p) ? ff_level_specs[p->level + 1].xp : 0;
+  i32 *const stat[FF_STAT_COUNT] = {&p->strength, &p->stamina, &p->dexterity, &p->intelligence};
+  const i32 base[FF_STAT_COUNT] = {c->str, c->sta, c->dex, c->intl};
+  for (i32 k = 0; k < FF_STAT_COUNT; ++k) *stat[k] = base[k] + s->items.bonus[k];
+  p->stat_points = c->stat_points;
+  p->skill_points = c->skill_points;
+  FfSkills *sk = &s->build.skills;
+  for (i32 i = 0; i < FF_JOB_SKILL_COUNT; ++i) {
+    sk->level[i] = c->skill[i];
+    if (ff_job_skills[i].id == ff_skill_specs[0].id) p->clean_hit = sk->level[i] > 0;
+  }
+  if (!sk->warning) ff_skills_open(sk, p);
+  ff_play_pools(p, false);
+}
+
 // main lane, before the netcode samples input: the owned avatar's input, then what the server says it holds
 static void ff_town_client(FlyffRuntime *s) {
   if (!s->net) return;
@@ -92,16 +122,6 @@ static void ff_town_client(FlyffRuntime *s) {
     in->yaw = s->heading;
     ff_town_ask_send(&s->asks, in);
   }
-  if (memcmp(&s->seen.purse, purse, sizeof *purse) || memcmp(&s->seen.bank, bank, sizeof *bank) ||
-      memcmp(&s->seen.gear, gear, sizeof *gear)) {
-    s->seen.purse = *purse, s->seen.bank = *bank, s->seen.gear = *gear;
-    ff_town_items_load(&s->items.items, purse, bank, gear);
-    ff_item_ui_stats(&s->items, &s->play);
-  }
-  if (memcmp(&s->seen.quests, log, sizeof *log)) {
-    s->seen.quests = *log;
-    ff_town_quests_load(&s->quests, log, s->quests.host);
-  }
   for (u32 i = 0; i < FF_TOWN_DROPS; ++i) {
     b32 known = false;
     for (u32 k = 0; k < FF_TOWN_DROPS && !known; ++k) known = s->seen.drops[k] == drops->serial[i];
@@ -109,23 +129,32 @@ static void ff_town_client(FlyffRuntime *s) {
     ff_play_place_coin(&s->play, drops->serial[i], drops->amount[i], (v3){drops->x[i], drops->y[i], drops->z[i]});
   }
   for (u32 i = 0; i < FF_TOWN_DROPS; ++i) s->seen.drops[i] = drops->serial[i];
+  b32 refused = false;
   for (u32 n = MAX(s->seen.feed_seq, feed->seq > FF_TOWN_FEED ? feed->seq - FF_TOWN_FEED : 0); n < feed->seq; ++n) {
     u32 at = n % FF_TOWN_FEED;
     if (feed->kind[at] == FF_FEED_ITEM) ff_item_ui_logged(&s->items, feed->b[at] > 0 ? "item_add" : "item_remove", feed->a[at], feed->b[at] > 0 ? feed->b[at] : -feed->b[at]);
     if (feed->kind[at] == FF_FEED_PENYA) ff_item_ui_logged(&s->items, "penya", 0, feed->b[at]);
     if (feed->kind[at] == FF_FEED_EXP) ff_play_gain(&s->play, feed->b[at]);
-    if (feed->kind[at] == FF_FEED_REFUSED)
-      log_info("Flaris: server refused request % (reason %)", fmt_i32(feed->b[at]), fmt_u32(feed->a[at]));
+    if (feed->kind[at] == FF_FEED_USED) ff_item_ui_used(&s->items, &s->play, feed->a[at]);
+    if (feed->kind[at] == FF_FEED_REFUSED) refused = true, ff_town_refused(s, feed->a[at], feed->b[at]);
     if (feed->kind[at] == FF_FEED_QUEST)
       log_info("Flaris: server quest % state %", fmt_u32(feed->a[at]), fmt_i32(feed->b[at]));
   }
   s->seen.feed_seq = feed->seq;
-  // the server's level and experience win over what the feed replayed
-  if (s->play.level != character->level || s->play.xp != character->xp) {
-    s->play.level = character->level;
-    s->play.xp = character->xp;
-    s->play.next_xp = s->play.level < ff_play_cap(&s->play) ? ff_level_specs[s->play.level + 1].xp : 0;
-    ff_play_pools(&s->play, false);
+  // the client shows only what the server holds; a refusal reloads all of it
+  if (refused || memcmp(&s->seen.purse, purse, sizeof *purse) || memcmp(&s->seen.bank, bank, sizeof *bank) ||
+      memcmp(&s->seen.gear, gear, sizeof *gear)) {
+    s->seen.purse = *purse, s->seen.bank = *bank, s->seen.gear = *gear;
+    ff_town_items_load(&s->items.items, purse, bank, gear);
+    ff_item_ui_stats(&s->items, &s->play);
+  }
+  if (refused || memcmp(&s->seen.quests, log, sizeof *log)) {
+    s->seen.quests = *log;
+    ff_town_quests_load(&s->quests, log, s->quests.host);
+  }
+  if (refused || memcmp(&s->seen.character, character, sizeof *character) || s->play.xp != character->xp) {
+    s->seen.character = *character;
+    ff_town_character(s, character);
   }
 }
 
@@ -149,7 +178,7 @@ static void ff_play_start_session(FlyffRuntime *s, b32 assist) {
   s->seen = (FfTownSeen){0};
   ff_item_ui_start(&s->items, &s->asks);
   s->town.asks = &s->asks;
-  s->build = (FfBuild){0};
+  s->build = (FfBuild){.asks = &s->asks};
   ff_quests_init(&s->quests, (FfQuestHost){s, ff_qh_level, ff_qh_job, ff_qh_sex, ff_qh_gold, ff_qh_exp_percent, ff_qh_item_count,
                                            ff_qh_skill_level, ff_qh_empty_slots, ff_qh_create_item, ff_qh_remove_item,
                                            ff_qh_add_gold, ff_qh_add_exp, ff_qh_add_skill_points, ff_qh_random, ff_qh_event});

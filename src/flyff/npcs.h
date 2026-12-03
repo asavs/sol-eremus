@@ -250,7 +250,6 @@ static void ff_npc_quest_begin_yes(FfNpcs *n, FfApplets *a, u32 quest, i32 depth
   FfQuests *q = n->quests;
   if (!q || !ff_quest_begin_condition(q, quest)) return;
   ff_npc_say_quest(n, quest, FF_QSAY_BEGIN_YES);
-  ff_quest_run(q, quest);
   ff_town_ask(n->asks, FF_REQ_QUEST_BEGIN, (u32)n->dialog_npc, quest, 0, 0);
   ff_npc_remove_all_keys(n);
   ff_npc_run(n, a, "#addKey", 0, depth + 1);
@@ -258,21 +257,11 @@ static void ff_npc_quest_begin_yes(FfNpcs *n, FfApplets *a, u32 quest, i32 depth
   ff_npc_run(n, a, "#questBeginYes", quest, depth + 1);
 }
 
-// __QuestEndComplete (ScriptHelper.cpp L848-880); pack_max comes from the item table
-static u32 ff_npc_pack_max(u32 item) {
-  const FfItemProp *p = ff_item_prop(item);
-  return p ? (u32)p->pack_max : 1;
-}
-
+// __QuestEndComplete (ScriptHelper.cpp L848-880): the server runs __EndQuest; TID_QUEST_NOINVENTORYSPACE comes back
+// as a refusal
 static void ff_npc_quest_end_complete(FfNpcs *n, FfApplets *a, u32 quest, i32 depth) {
   FfQuests *q = n->quests;
   if (!q || !ff_quest_get(q, quest) || ff_quest_complete(q, quest) || !ff_quest_end_condition(q, quest)) return;
-  if (!ff_quest_end(q, quest, true, ff_npc_pack_max)) {
-    // __EndQuest (ScriptHelper.cpp L294-300): TID_QUEST_NOINVENTORYSPACE, then FUNCTYPE_EXIT destroys the dialog
-    ff_applets_line(a, ff_quest_text.no_space, 0xffffffff);
-    n->dialog_npc = -1;
-    return;
-  }
   ff_town_ask(n->asks, FF_REQ_QUEST_END, (u32)n->dialog_npc, quest, 0, 0);
   ff_npc_run(n, a, "#questEndComplete", quest, depth + 1);
   ff_npc_quest_end(n, a, quest, true, depth);
