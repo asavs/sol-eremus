@@ -65,7 +65,20 @@ enum {
   FF_TID_TOOFAST,           // a swing before the last one finished
   FF_TID_TARGET,            // the mob is gone, dead or respawned
   FF_TID_SKILL,             // the skill is not learned, not reached or its FP/MP is short
+  FF_TID_BUSY,              // the character is already playing on another connection
+  FF_TID_FULL,              // the roster has no room for a new character
+  FF_TID_KEY,               // the session named no usable key
 };
+
+// a connection before it plays: it names its key, the server binds it to a character or says why not
+enum { FF_SESSION_PENDING, FF_SESSION_REFUSED };
+ECS_COMPONENT_TYPEDEF(FfSession);
+HZ_REFLECT()
+NET_COMPONENT(.owner = NET_OWNER_ONLY)
+typedef struct FfSession {
+  u32 state;   // FF_SESSION_*
+  u32 refused; // FF_TID_* when refused
+} FfSession;
 
 // Penya, the bag and the consumable timers: CMover::m_dwGold and m_Inventory, its owner only
 ECS_COMPONENT_TYPEDEF(FfPurse);
@@ -148,6 +161,7 @@ HZ_REFLECT()
 NET_COMPONENT(.owner = NET_OWNER_ONLY)
 typedef struct FfFeed {
   u32 seq;
+  u32 ack; // the last request sequence the server took, accepted or refused
   u32 kind[FF_TOWN_FEED];
   u32 a[FF_TOWN_FEED];
   i32 b[FF_TOWN_FEED];
@@ -162,15 +176,16 @@ typedef struct FfBody {
   f32 yaw;
 } FfBody;
 
-// the client's tick: where it stands and at most one request
+// the client's tick: where it stands and its oldest unanswered request. The request rides every tick under its
+// sequence number until FfFeed.ack reaches it, so a lost or late input never loses or repeats it
 ECS_COMPONENT_TYPEDEF(FfInput);
 HZ_REFLECT()
 NET_INPUT()
 typedef struct FfInput {
   v3 pos;
   NET_F(.quant = 10000) f32 yaw;
-  NET_F(.max = 1) NetInputEvent request;
-  u32 op; // FF_REQ_*
+  u32 seq; // the request's sequence number; the server takes each one once
+  u32 op;  // FF_REQ_*
   u32 a, b, c, d;
 } FfInput;
 
@@ -179,8 +194,7 @@ ECS_COMPONENT_TYPEDEF(FfAvatar);
 HZ_REFLECT()
 typedef struct FfAvatar {
   u32 connection, slot;
-  b32 verified; // the roster key is the connection's verified Kaigen player
-  b32 claimed;  // its one guest key has been weighed
+  u32 applied; // the last request sequence taken
   f32 budget; // metres the next inputs may move
   u64 rng;
   f64 attack_ready; // when the next swing may land
@@ -212,6 +226,12 @@ typedef struct FfAvatarGhost {
   FfFeed feed;
   NET_LOCAL FfAvatar avatar;
 } FfAvatarGhost;
+
+NET_GHOST(.mode = NET_GHOST_OWNER_PREDICTED, .input = FfInput)
+typedef struct FfSessionGhost {
+  FfSession session;
+  NET_LOCAL FfAvatar avatar;
+} FfSessionGhost;
 
 NET_GHOST(.mode = NET_GHOST_INTERPOLATED, .position = mob.pos)
 typedef struct FfMobGhost {

@@ -67,7 +67,7 @@ typedef struct {
   i32 (*empty_slots)(void *ctx);
   b32 (*create_item)(void *ctx, u32 item, i32 count);
   void (*remove_item)(void *ctx, u32 item, i32 count);
-  void (*add_gold)(void *ctx, i32 amount);
+  b32 (*add_gold)(void *ctx, i32 amount);
   void (*add_exp)(void *ctx, i64 amount);
   void (*add_skill_points)(void *ctx, i32 amount);
   u32 (*random)(void *ctx, u32 bound);
@@ -145,6 +145,14 @@ static void ff_quest_remove(FfQuests *q, u32 id) {
       --q->completed_count;
       break;
     }
+}
+
+// whether ff_quest_set can take this state: the running list and the completed list have room
+static b32 ff_quest_can_set(const FfQuests *q, u32 id, i32 state) {
+  if (ff_quest_complete(q, id) && !ff_quest_get((FfQuests *)q, id)) return false;
+  const FfQuestProp *p = ff_quest_prop(id);
+  if (!ff_quest_get((FfQuests *)q, id)) return q->quest_count < FF_MAX_QUEST && q->completed_count < FF_MAX_COMPLETE_QUEST;
+  return state != FF_QS_END || !p || p->repeat || q->completed_count < FF_MAX_COMPLETE_QUEST;
 }
 
 // CMover::SetQuest + __SetQuest (MoverParam.cpp L3475-3578)
@@ -290,25 +298,29 @@ static b32 ff_quest_end_condition(FfQuests *q, u32 id) {
 }
 
 // __SetQuest (ScriptHelper.cpp L910): state 0
-static void ff_quest_begin(FfQuests *q, u32 id) {
-  if (ff_quest_set(q, id, FF_QS_BEGIN) && q->host.event) q->host.event(q->host.ctx, "quest_begin", id, 0, 0);
+static b32 ff_quest_begin(FfQuests *q, u32 id) {
+  if (!ff_quest_set(q, id, FF_QS_BEGIN)) return false;
+  if (q->host.event) q->host.event(q->host.ctx, "quest_begin", id, 0, 0);
+  return true;
 }
 
 // __SetQuestState (ScriptHelper.cpp L886)
-static void ff_quest_set_state(FfQuests *q, u32 id, i32 state) {
-  if (ff_quest_set(q, id, state) && q->host.event)
-    q->host.event(q->host.ctx, state == FF_QS_END ? "quest_complete" : "quest_state", id, state, 0);
+static b32 ff_quest_set_state(FfQuests *q, u32 id, i32 state) {
+  if (!ff_quest_set(q, id, state)) return false;
+  if (q->host.event) q->host.event(q->host.ctx, state == FF_QS_END ? "quest_complete" : "quest_state", id, state, 0);
+  return true;
 }
 
-// __RunQuest (ScriptHelper.cpp L211): begin items and Penya, then the quest itself
-static void ff_quest_run(FfQuests *q, u32 id) {
+// __RunQuest (ScriptHelper.cpp L211): begin items and Penya, then the quest itself. False when any part cannot
+// happen; the caller then keeps none of it
+static b32 ff_quest_run(FfQuests *q, u32 id) {
   const FfQuestProp *p = ff_quest_prop(id);
   const FfQuestHost *h = &q->host;
-  if (!p) return;
+  if (!p || !ff_quest_can_set(q, id, FF_QS_BEGIN)) return false;
   for (u32 i = 0; i < 4; ++i)
-    if (p->add_item[i]) h->create_item(h->ctx, p->add_item[i], p->add_item_num[i]);
-  if (p->add_gold) h->add_gold(h->ctx, p->add_gold);
-  ff_quest_begin(q, id);
+    if (p->add_item[i] && !h->create_item(h->ctx, p->add_item[i], p->add_item_num[i])) return false;
+  if (p->add_gold && !h->add_gold(h->ctx, p->add_gold)) return false;
+  return ff_quest_begin(q, id);
 }
 
 // __RemoveQuest (ScriptHelper.cpp L160)
@@ -330,7 +342,7 @@ static b32 ff_quest_reward_applies(const FfQuestHost *h, const FfQuestItem *it) 
 static b32 ff_quest_end(FfQuests *q, u32 id, b32 check, u32 (*pack_max)(u32 item)) {
   const FfQuestProp *p = ff_quest_prop(id);
   const FfQuestHost *h = &q->host;
-  if (!p) return false;
+  if (!p || !ff_quest_can_set(q, id, FF_QS_END)) return false;
   if (check && !ff_quest_end_condition(q, id)) return false;
   i32 slots = 0;
   for (u32 i = 0; i < p->rewards_count; ++i) {
@@ -345,9 +357,10 @@ static b32 ff_quest_end(FfQuests *q, u32 id, b32 check, u32 (*pack_max)(u32 item
   }
   for (u32 i = 0; i < p->rewards_count; ++i) {
     const FfQuestItem *it = &ff_quest_items[p->rewards_first + i];
-    if (it->item && ff_quest_reward_applies(h, it)) h->create_item(h->ctx, it->item, it->count);
+    if (it->item && ff_quest_reward_applies(h, it) && !h->create_item(h->ctx, it->item, it->count)) return false;
   }
-  if (p->gold_min) h->add_gold(h->ctx, p->gold_min + (i32)h->random(h->ctx, (u32)(p->gold_max - p->gold_min + 1)));
+  if (p->gold_min && !h->add_gold(h->ctx, p->gold_min + (i32)h->random(h->ctx, (u32)(p->gold_max - p->gold_min + 1))))
+    return false;
   if (p->exp_min) h->add_exp(h->ctx, p->exp_min + (i64)h->random(h->ctx, (u32)(p->exp_max - p->exp_min + 1)));
   if (p->skill_point) h->add_skill_points(h->ctx, p->skill_point);
   for (u32 i = 0; i < 8; ++i) {
@@ -356,11 +369,10 @@ static b32 ff_quest_end(FfQuests *q, u32 id, b32 check, u32 (*pack_max)(u32 item
     for (; n > 0x7fff; n -= 0x7fff) h->remove_item(h->ctx, p->remove_item[i], 0x7fff);
     h->remove_item(h->ctx, p->remove_item[i], n);
   }
-  if (p->remove_gold) h->add_gold(h->ctx, -(i32)MIN((i64)p->remove_gold, h->gold(h->ctx)));
+  if (p->remove_gold && !h->add_gold(h->ctx, -(i32)MIN((i64)p->remove_gold, h->gold(h->ctx)))) return false;
   for (u32 i = 0; i < 12; ++i)
     if (p->remove_quest[i]) ff_quest_cancel(q, p->remove_quest[i]);
-  ff_quest_set_state(q, id, FF_QS_END);
-  return true;
+  return ff_quest_set_state(q, id, FF_QS_END);
 }
 
 // __QuestSort (ScriptHelper.cpp L971-1004): higher begin level first, then higher id

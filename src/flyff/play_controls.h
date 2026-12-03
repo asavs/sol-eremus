@@ -26,7 +26,7 @@ static i32 ff_qh_empty_slots(void *c) {
 }
 static b32 ff_qh_create_item(void *c, u32 item, i32 count) { return ff_items_create(&((FlyffRuntime *)c)->items.items, item, count); }
 static void ff_qh_remove_item(void *c, u32 item, i32 count) { ff_items_quest_remove(&((FlyffRuntime *)c)->items.items, item, count); }
-static void ff_qh_add_gold(void *c, i32 amount) { ff_items_add_penya(&((FlyffRuntime *)c)->items.items, amount); }
+static b32 ff_qh_add_gold(void *c, i32 amount) { return ff_items_add_penya(&((FlyffRuntime *)c)->items.items, amount); }
 static void ff_qh_add_exp(void *c, i64 amount) { ((FlyffRuntime *)c)->quest_exp += amount; }
 static void ff_qh_add_skill_points(void *c, i32 amount) { ((FlyffRuntime *)c)->play.skill_points += amount; }
 static u32 ff_qh_random(void *c, u32 bound) {
@@ -135,28 +135,56 @@ static void ff_town_character(FlyffRuntime *s, const FfCharacter *c) {
   ff_play_pools(p, false);
 }
 
-// main lane: this machine's guest key from its store (IndexedDB in a browser), made once when there is none; 0 until
-// it is known
+// main lane: this machine's guest key from its store (IndexedDB in a browser). A missing one is made from the OS's
+// random source and used only once the store says it is kept; 0 until then, and for good when either fails
 static u64 ff_town_guest(FlyffRuntime *s) {
-  if (s->guest) {
-    if (s->guest_op && os_store_check(s->guest_op) != OS_STORE_PENDING) os_store_release(s->guest_op), s->guest_op = NULL;
-    return s->guest;
-  }
+  if (s->guest_ready || s->guest_failed) return s->guest_ready ? s->guest : 0;
   if (!s->guest_op) s->guest_op = os_store_read("flaris-guest");
-  if (!s->guest_op) return 0;
+  if (!s->guest_op) {
+    s->guest_failed = true;
+    return 0;
+  }
   OsStoreState state = os_store_check(s->guest_op);
   if (state == OS_STORE_PENDING) return 0;
+  b32 writing = s->guest != 0;
   const u8 *value = NULL;
-  if (state == OS_STORE_DONE && os_store_value(s->guest_op, &value) == sizeof s->guest) mem_cpy(&s->guest, value, sizeof s->guest);
+  if (!writing && state == OS_STORE_DONE && os_store_value(s->guest_op, &value) == sizeof s->guest) {
+    mem_cpy(&s->guest, value, sizeof s->guest);
+    s->guest_ready = s->guest != 0;
+  }
+  if (writing) s->guest_ready = state == OS_STORE_DONE;
   os_store_release(s->guest_op);
   s->guest_op = NULL;
-  if (s->guest) return s->guest;
-  u64 key = 0;
-  if (!os_random_bytes(&key, sizeof key)) key = os_time_now() * 0x9e3779b97f4a7c15ull;
-  key |= 1;
-  s->guest_op = os_store_write("flaris-guest", (const u8 *)&key, sizeof key);
-  s->guest = key;
-  return key;
+  if (!writing && state == OS_STORE_MISSING && os_random_bytes(&s->guest, sizeof s->guest) && s->guest) {
+    s->guest_op = os_store_write("flaris-guest", (const u8 *)&s->guest, sizeof s->guest);
+    if (s->guest_op) return 0;
+  }
+  s->guest_failed = !s->guest_ready;
+  if (s->guest_failed) log_error("Flaris: this machine's guest key could not be read or kept; the town cannot keep a character");
+  return s->guest_ready ? s->guest : 0;
+}
+
+// a connection the server has not given a character yet: it names the guest key, or shows why it cannot play
+static void ff_town_waiting(FlyffRuntime *s, EcsEntity own, const FfSession *session) {
+  FfInput *in = ecs_component_get_mut(s->ecs, own, FfInput);
+  if (!in) return;
+  if (session->state == FF_SESSION_REFUSED || s->guest_failed) {
+    if (s->seen.session_shown) return;
+    s->seen.session_shown = true;
+    u32 why = session->state == FF_SESSION_REFUSED ? session->refused : FF_TID_KEY;
+    ff_hud_message(&s->hud, &s->play, why == FF_TID_BUSY   ? "This character is already playing."
+                                      : why == FF_TID_FULL ? "The town has no room for a new character."
+                                                           : "This machine's guest key could not be read or kept.");
+    return;
+  }
+  u64 guest = ff_town_guest(s);
+  if (guest && !s->seen.guest_sent) {
+    // the guest key goes before anything the player asks for
+    s->asks.count = s->asks.first = 0, s->asks.sent = false;
+    ff_town_ask(&s->asks, FF_REQ_GUEST, (u32)guest, (u32)(guest >> 32), 0, 0);
+    s->seen.guest_sent = true;
+  }
+  ff_town_ask_send(&s->asks, in, 0);
 }
 
 // main lane, before the netcode samples input: the owned avatar's input, then what the server says it holds
@@ -164,12 +192,16 @@ static void ff_town_client(FlyffRuntime *s) {
   if (!s->net) return;
   for (u32 i = 0; i < s->play.picked_count; ++i) ff_town_ask(&s->asks, FF_REQ_PICKUP, s->play.picked[i], 0, 0, 0);
   s->play.picked_count = 0;
-  EcsEntity own = 0;
+  EcsEntity own = 0, waiting = 0;
   ecs_query_foreach(ecs_query(s->ecs, EcsIn(NetGhost), EcsWith(FfInput)), it) {
     const NetGhost *g = ecs_iter_get_component(&it, NetGhost, 0);
     for (i32 k = 0; k < it.count; k++)
-      if (g[k].owner == 1 && g[k].id) own = it.entities[k];
+      if (g[k].owner == 1 && g[k].id) {
+        if (ecs_component_get(s->ecs, it.entities[k], FfSession)) waiting = it.entities[k];
+        else own = it.entities[k];
+      }
   }
+  if (!own && waiting) ff_town_waiting(s, waiting, ecs_component_get(s->ecs, waiting, FfSession));
   if (!own) return;
   FfInput *in = ecs_component_get_mut(s->ecs, own, FfInput);
   const FfBody *body = ecs_component_get(s->ecs, own, FfBody);
@@ -191,19 +223,11 @@ static void ff_town_client(FlyffRuntime *s) {
   // the server's place wins when the two have drifted further than its movement bound lets them
   if (v3_distancesq(body->pos, s->play.position) > 4 * FF_TOWN_MOVE_BUDGET * FF_TOWN_MOVE_BUDGET)
     s->focus = s->play.position = body->pos;
-  // a press is set on one frame only: netcode counts every frame's presses into the tick it sends
-  in->request = (NetInputEvent){0};
   if (tick && tick != s->seen.input_tick) {
     s->seen.input_tick = tick;
     in->pos = s->play.position;
     in->yaw = s->heading;
-    u64 guest = s->seen.guest_sent ? 0 : ff_town_guest(s);
-    if (guest) {
-      // the first request names the guest key; everything else waits for it
-      in->op = FF_REQ_GUEST, in->a = (u32)guest, in->b = (u32)(guest >> 32), in->c = in->d = 0;
-      net_input_event_set(&in->request);
-      s->seen.guest_sent = true;
-    } else if (s->seen.guest_sent) ff_town_ask_send(&s->asks, in);
+    ff_town_ask_send(&s->asks, in, feed->ack);
   }
   // the coins on the ground are the server's drop set: new ones appear, taken or expired ones go
   for (u32 i = 0; i < FF_TOWN_DROPS; ++i) {

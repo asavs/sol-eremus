@@ -20,4 +20,6 @@ void test_app_register(void) {
   REGISTER_TEST_MULTICORE(test_ff_town_vagrant);
   REGISTER_TEST_MULTICORE(test_ff_town_privacy);
   REGISTER_TEST_MULTICORE(test_ff_town_restart);
+  REGISTER_TEST_MULTICORE(test_ff_town_roster_damage);
+  REGISTER_TEST_MULTICORE(test_ff_town_capacity);
 }

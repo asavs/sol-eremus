@@ -97,6 +97,8 @@ typedef struct {
   Netcode *net;
   OsStoreOp *guest_op; // reading or writing this machine's guest key
   u64 guest;           // the key, once read or made
+  b32 guest_ready;     // the key is read, or made and kept
+  b32 guest_failed;    // the store or the random source failed: no key this run
   FfTownAsks asks;
   FfTownSeen seen;
 #endif
@@ -202,8 +204,10 @@ HZ_APP_API void app_init(AppMemory *memory) {
   if (netcode_args_parse((u32)hz_arg_count(), hz_argv(), &args, &s->allocator)) {
     s->dedicated = args.role == NETCODE_SERVER;
     s->server = s->dedicated ? s->ecs : args.role == NETCODE_HOST ? ecs_world_create() : NULL;
-    if (s->server) ff_town_server_init(s->server, &s->allocator, ff_town_roster_path((u32)hz_arg_count(), hz_argv(), &s->allocator));
-    s->net = ecs_netcode_init(s->ecs, &(NetcodeDesc){.role = args.role, .world = s->ecs,
+    b32 ready = !s->server || ff_town_server_init(s->server, &s->allocator, ff_town_roster_path((u32)hz_arg_count(), hz_argv(), &s->allocator));
+    if (!ready && s->server != s->ecs) ecs_world_destroy(s->server);
+    if (!ready) s->server = NULL;
+    if (ready) s->net = ecs_netcode_init(s->ecs, &(NetcodeDesc){.role = args.role, .world = s->ecs,
                                                     .server_world = args.role == NETCODE_HOST ? s->server : NULL,
                                                     .registry = &app_netcode_registry, .simulate = ff_net_simulate,
                                                     .user = s, .protocol_id = FF_TOWN_PROTOCOL,
@@ -491,6 +495,7 @@ HZ_APP_API void app_update_and_render(AppMemory *memory) {
   lane_sync();
   if (s->net) {
     ecs_netcode_simulate(s->ecs);
+    if (is_main_thread() && s->server) ff_town_server_frame(s->server);
     if (is_main_thread()) ecs_netcode_schedule_send(s->ecs);
   }
 #else
@@ -537,11 +542,7 @@ void app_shutdown(AppMemory *memory) {
   FlyffRuntime *s = memory->state;
   if (!is_main_thread() || !s->ecs) return;
 #if FF_PLAYABLE
-  if (s->server) {
-    FfRoster *roster = ecs_resource_get_mut(s->server, FfRoster);
-    for (u32 i = 0; i < roster->count; ++i) roster->saves[i].live = false;
-    ff_town_roster_write(roster, roster->saved_at);
-  }
+  if (s->server) ff_town_server_shutdown(s->server);
   if (s->net) ecs_netcode_destroy(s->ecs);
   if (s->server && s->server != s->ecs) ecs_world_destroy(s->server);
   ff_equipment_release(s->ecs, s->assets, &s->equipped);

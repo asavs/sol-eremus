@@ -19,7 +19,7 @@ _Static_assert(FF_TOWN_BANK == FF_BANK_SLOTS * FF_BANK_MAX && FF_TOWN_BANKS == F
 _Static_assert(FF_TOWN_DONE == FF_MAX_COMPLETE_QUEST && FF_TOWN_QUESTS == FF_MAX_QUEST, "town quests");
 _Static_assert(FF_JOB_SKILL_COUNT <= FF_TOWN_SKILLS, "town skills");
 
-#define FF_TOWN_ROSTER 64
+#define FF_TOWN_ROSTER 1024 // characters a server keeps; a new player past it is refused with FF_TID_FULL
 #define FF_TOWN_SPACE ((aabb){{0.0f, -1000.0f, -16384.0f}, {16384.0f, 4000.0f, 0.0f}}) // Madrigal: x east, z south of 0
 #define FF_TOWN_MENU_RANGE_SQ 1024.0f // MAX_LEN_MOVER_MENU (npchecker.h:4), squared metres
 #define FF_TOWN_PICKUP_RANGE 4.0f
@@ -27,74 +27,177 @@ _Static_assert(FF_JOB_SKILL_COUNT <= FF_TOWN_SKILLS, "town skills");
 #define FF_TOWN_MOVE_BUDGET 6.0f      // metres of movement an avatar may bank after a stall
 #define FF_TOWN_DROP_SECONDS 180.0f
 
+// whose a saved character is: a Kaigen verified player, or the guest key one browser or machine keeps
+enum { FF_TOWN_KEY_NONE, FF_TOWN_KEY_PLAYER, FF_TOWN_KEY_GUEST };
+
 // one character as the roster keeps it between connections
 typedef struct FfTownSave {
-  u64 key;
+  u32 kind;                         // FF_TOWN_KEY_*; NONE is a free slot
+  u32 player_len;
+  u8 player[NETCODE_PLAYER_ID_MAX]; // the verified player's id
+  u64 guest;                        // the guest key
   FfBody body;
   FfGear gear;
   FfCharacter character;
   FfPurse purse;
   FfBank bank;
   FfQuestLog quests;
-  u64 rng;         // the character's dice, so a reconnect does not replay its rolls
-  u32 connection;  // while live: the connection playing it
+  u64 rng;        // the character's dice, so a reconnect does not replay its rolls
+  b32 relative;   // its purse timers are seconds left, as the file keeps them, not this server's clock
+  u32 connection; // while live: the connection playing it
   b32 live;
 } FfTownSave;
 
-// server: every character that ever joined, keyed by its player; a key of 0 is a free slot
+// server: every character that ever joined
 ECS_COMPONENT_TYPEDEF(FfRoster);
 typedef struct FfRoster {
   FfTownSave *saves;
   u32 count;
-  CString path;  // where it is kept on disk (NULL: memory only)
-  f64 saved_at;  // server seconds of the last write
+  CString path;    // where it is kept on disk (NULL: memory only)
+  OsFileLock lock; // <path>.lock, held while this server writes the roster
+  b32 broken;      // the file could not be read: nothing is written over it
+  b32 due;         // a character left: write at the next frame
+  f64 saved_at;    // server seconds of the last write
+  f64 retry_at;    // after a failed write
 } FfRoster;
 
 #define FF_TOWN_ROSTER_MAGIC 0x53524646u // "FFRS"
-#define FF_TOWN_ROSTER_VERSION 2u
-#define FF_TOWN_ROSTER_SECONDS 30.0     // between two writes while anyone plays
-#define FF_TOWN_GUEST_BIT (1ull << 62)  // a guest key's roster key; a verified player's has bit 63
+#define FF_TOWN_ROSTER_VERSION 3u
+#define FF_TOWN_ROSTER_SECONDS 30.0 // between two writes while anyone plays
+#define FF_TOWN_ROSTER_RETRY 5.0    // after a failed write
 
 typedef struct {
   u32 magic, version, save_size, count;
+  u64 checksum; // FNV-1a of the records
 } FfTownRosterHeader;
 
-// the roster on disk: a header, then every character as the server keeps it, written whole and atomically
+static u64 ff_town_fnv(const u8 *p, u64 n) {
+  u64 h = 1469598103934665603ull;
+  for (u64 i = 0; i < n; ++i) h = (h ^ p[i]) * 1099511628211ull;
+  return h;
+}
+
+static b32 ff_town_stack_valid(u32 item, i32 count, i32 hitpoint) {
+  if (!item) return count == 0;
+  const FfItemProp *p = ff_item_prop(item);
+  return p && count > 0 && count <= (i32)MAX(1u, p->pack_max) && hitpoint >= 0;
+}
+
+static b32 ff_town_finite(v3 v) { return v.x == v.x && v.y == v.y && v.z == v.z && m_absf(v.x) < 1e7f && m_absf(v.y) < 1e7f && m_absf(v.z) < 1e7f; }
+
+// a record a server could play: an owner, a level the tables hold, and stacks of items that exist
+static b32 ff_town_save_valid(const FfTownSave *s) {
+  if (s->kind == FF_TOWN_KEY_NONE) return true;
+  if (s->kind == FF_TOWN_KEY_PLAYER ? !s->player_len || s->player_len > NETCODE_PLAYER_ID_MAX
+                                    : s->kind != FF_TOWN_KEY_GUEST || !s->guest)
+    return false;
+  const FfCharacter *c = &s->character;
+  if (c->level < 1 || c->level >= FF_LEVEL_SPEC_COUNT || c->xp < 0 || (c->sex != FF_SEX_MALE && c->sex != FF_SEX_FEMALE) ||
+      c->job < 0 || c->job >= 32 || c->stat_points < 0 || c->skill_points < 0 || c->hp < 0 || c->mp < 0 || c->fp < 0 ||
+      c->str < 1 || c->sta < 1 || c->dex < 1 || c->intl < 1 || c->tutorial < 0)
+    return false;
+  for (u32 i = 0; i < FF_TOWN_SKILLS; ++i)
+    if (c->skill[i] < 0 || c->skill[i] > 20) return false;
+  if (s->purse.penya < 0 || !ff_town_finite(s->body.pos)) return false;
+  for (u32 i = 0; i < FF_TOWN_BAG; ++i)
+    if (!ff_town_stack_valid(s->purse.item[i], s->purse.count[i], s->purse.hitpoint[i])) return false;
+  for (u32 i = 0; i < FF_TOWN_BANK; ++i)
+    if (!ff_town_stack_valid(s->bank.item[i], s->bank.count[i], s->bank.hitpoint[i])) return false;
+  for (u32 i = 0; i < FF_TOWN_BANKS; ++i)
+    if (s->bank.penya[i] < 0) return false;
+  for (u32 i = 0; i < FF_TOWN_PARTS; ++i)
+    if (s->gear.item[i] && !ff_town_stack_valid(s->gear.item[i], MAX(1, s->gear.count[i]), s->gear.hitpoint[i])) return false;
+  return s->quests.count <= FF_TOWN_QUESTS && s->quests.done_count <= FF_TOWN_DONE;
+}
+
+static CString ff_town_beside(CString path, CString suffix, Allocator *a) {
+  return str_to_cstr(str_format(a, "%%", fmt_cstr(path), fmt_cstr(suffix)), a);
+}
+
+// the roster on disk: the file it replaces kept as <path>.bak, then a header and every character, written whole,
+// atomically and durably. Purse timers go out as seconds left: they do not run while the server is down
 static b32 ff_town_roster_write(FfRoster *r, f64 now) {
-  r->saved_at = now;
-  if (!r->path) return false;
+  if (!r->path || r->broken) return false;
   TempAllocator ta = tctx_temp_allocator_begin(NULL);
   u64 len = sizeof(FfTownRosterHeader) + (u64)r->count * sizeof(FfTownSave);
   u8 *buf = ALLOC_ARRAY(&ta.allocator, u8, len);
-  *(FfTownRosterHeader *)buf = (FfTownRosterHeader){FF_TOWN_ROSTER_MAGIC, FF_TOWN_ROSTER_VERSION, sizeof(FfTownSave), r->count};
   FfTownSave *out = (FfTownSave *)(buf + sizeof(FfTownRosterHeader));
-  for (u32 i = 0; i < r->count; ++i) out[i] = r->saves[i], out[i].live = false, out[i].connection = 0;
+  for (u32 i = 0; i < r->count; ++i) {
+    FfTownSave *s = &out[i];
+    *s = r->saves[i], s->live = false, s->connection = 0;
+    if (!s->relative) {
+      for (u32 k = 0; k < 4; ++k) s->purse.cool_until[k] = (f32)MAX(0.0, (f64)s->purse.cool_until[k] - now);
+      for (u32 k = 0; k < 2; ++k) s->purse.maintain_until[k] = (f32)MAX(0.0, (f64)s->purse.maintain_until[k] - now);
+      s->relative = true;
+    }
+  }
+  *(FfTownRosterHeader *)buf = (FfTownRosterHeader){FF_TOWN_ROSTER_MAGIC, FF_TOWN_ROSTER_VERSION, sizeof(FfTownSave), r->count,
+                                                    ff_town_fnv((const u8 *)out, len - sizeof(FfTownRosterHeader))};
+  if (os_file_exists(r->path) && !os_copy_file(r->path, ff_town_beside(r->path, ".bak", &ta.allocator)))
+    log_warn("Flaris: % could not be kept as its .bak before the write", fmt_cstr(r->path));
   b32 ok = os_write_file_atomic(r->path, buf, len, OS_WRITE_ATOMIC_DURABLE) == OS_WRITE_OK;
   tctx_temp_allocator_end(ta);
-  if (!ok) log_error("Flaris: the roster could not be written to %", fmt_cstr(r->path));
+  if (ok) {
+    r->saved_at = now, r->due = false;
+  } else {
+    r->retry_at = now + FF_TOWN_ROSTER_RETRY;
+    log_error("Flaris: the roster could not be written to %; trying again in % s", fmt_cstr(r->path), fmt_f64(FF_TOWN_ROSTER_RETRY));
+  }
   return ok;
 }
 
-// the roster a server starts with: the file's, when it is one this build wrote
-static void ff_town_roster_read(FfRoster *r, Allocator *a) {
-  if (!r->path) return;
-  PlatformFileData f = os_read_file(r->path, a);
-  if (!f.success || !f.buffer_len) {
-    if (f.success) ALLOC_FREE(a, f.buffer);
-    log_info("Flaris: no roster at %; the town starts empty", fmt_cstr(r->path));
-    return;
-  }
+// a roster file into r when every byte of it is one this build wrote and every record is playable
+static b32 ff_town_roster_parse(FfRoster *r, CString path, Allocator *a) {
+  PlatformFileData f = os_read_file(path, a);
+  if (!f.success) return false;
   const FfTownRosterHeader *h = (const FfTownRosterHeader *)f.buffer;
-  if (f.buffer_len < sizeof *h || h->magic != FF_TOWN_ROSTER_MAGIC || h->version != FF_TOWN_ROSTER_VERSION ||
-      h->save_size != sizeof(FfTownSave) || h->count > FF_TOWN_ROSTER ||
-      f.buffer_len != sizeof *h + (u64)h->count * sizeof(FfTownSave)) {
-    log_error("Flaris: % is not a roster this build reads; the town starts empty", fmt_cstr(r->path));
-  } else {
-    mem_cpy(r->saves, f.buffer + sizeof *h, h->count * sizeof(FfTownSave));
+  const FfTownSave *in = (const FfTownSave *)(f.buffer + sizeof *h);
+  b32 ok = f.buffer_len >= sizeof *h && h->magic == FF_TOWN_ROSTER_MAGIC && h->version == FF_TOWN_ROSTER_VERSION &&
+           h->save_size == sizeof(FfTownSave) && h->count <= FF_TOWN_ROSTER &&
+           f.buffer_len == sizeof *h + (u64)h->count * sizeof(FfTownSave) &&
+           h->checksum == ff_town_fnv((const u8 *)in, f.buffer_len - sizeof *h);
+  for (u32 i = 0; ok && i < h->count; ++i) ok = ff_town_save_valid(&in[i]);
+  if (ok) {
+    mem_cpy(r->saves, in, h->count * sizeof(FfTownSave));
     r->count = h->count;
-    log_info("Flaris: % characters from %", fmt_u32(r->count), fmt_cstr(r->path));
+    for (u32 i = 0; i < r->count; ++i) r->saves[i].live = false, r->saves[i].connection = 0;
   }
-  ALLOC_FREE(a, f.buffer);
+  if (f.buffer) ALLOC_FREE(a, f.buffer);
+  return ok;
+}
+
+// the roster a server starts with. Only one server writes a roster file; one that cannot be read is never written
+// over: the server starts from its .bak and keeps the damaged file as <path>.bad, or does not start at all
+static b32 ff_town_roster_read(FfRoster *r, Allocator *a) {
+  if (!r->path) return true;
+  OsFileLockResult held = os_file_lock_try(ff_town_beside(r->path, ".lock", a), OS_FILE_LOCK_EXCLUSIVE, &r->lock);
+  if (held != OS_FILE_LOCK_ACQUIRED) {
+    r->broken = true;
+    log_error("Flaris: % is % ; this server will not start", fmt_cstr(r->path),
+              fmt_cstr(held == OS_FILE_LOCK_HELD ? "kept by another server" : "not lockable"));
+    return false;
+  }
+  CString bak = ff_town_beside(r->path, ".bak", a);
+  if (!os_file_exists(r->path) && !os_file_exists(bak)) {
+    log_info("Flaris: no roster at %; the town starts empty", fmt_cstr(r->path));
+    return true;
+  }
+  if (ff_town_roster_parse(r, r->path, a)) {
+    log_info("Flaris: % characters from %", fmt_u32(r->count), fmt_cstr(r->path));
+    return true;
+  }
+  if (ff_town_roster_parse(r, bak, a)) {
+    CString bad = ff_town_beside(r->path, ".bad", a);
+    b32 kept = !os_file_exists(r->path) || os_rename(r->path, bad);
+    log_error("Flaris: % is damaged; % characters from its .bak, the damaged file kept as %", fmt_cstr(r->path),
+              fmt_u32(r->count), fmt_cstr(kept ? bad : r->path));
+    r->broken = !kept;
+    return kept;
+  }
+  r->broken = true;
+  log_error("Flaris: neither % nor its .bak is a roster this build reads; this server will not start. Move both away "
+            "to start an empty town", fmt_cstr(r->path));
+  return false;
 }
 
 // server: the netcode the tick reports views to
@@ -103,10 +206,12 @@ typedef struct FfTownSide {
   NetcodeServer *srv;
 } FfTownSide;
 
-// client: requests waiting for a tick of their own, oldest first
+// client: requests waiting for the server, oldest first; the first goes out until the server's ack reaches it
 typedef struct FfTownAsks {
   u32 op[16], a[16], b[16], c[16], d[16];
   u32 first, count;
+  u32 seq;  // the sequence number of the last request sent
+  b32 sent; // the first is out under seq
 } FfTownAsks;
 
 static void ff_town_ask(FfTownAsks *q, u32 op, u32 a, u32 b, u32 c, u32 d) {
@@ -119,15 +224,18 @@ static void ff_town_ask(FfTownAsks *q, u32 op, u32 a, u32 b, u32 c, u32 d) {
   q->op[at] = op, q->a[at] = a, q->b[at] = b, q->c[at] = c, q->d[at] = d;
 }
 
-// once per input tick: the oldest request into that tick's input, or no press
-static void ff_town_ask_send(FfTownAsks *q, FfInput *in) {
-  in->request = (NetInputEvent){0};
-  if (!q->count) return;
+// every input tick: the request the server has not answered yet, or the next one once ack reached the last
+static void ff_town_ask_send(FfTownAsks *q, FfInput *in, u32 ack) {
+  if (q->sent && ack == q->seq) {
+    q->first = (q->first + 1) % ARRAY_SIZE(q->op);
+    --q->count;
+    q->sent = false;
+  }
+  if (q->count && !q->sent) q->seq = q->seq + 1 ? q->seq + 1 : 1, q->sent = true;
+  in->seq = q->seq;
+  if (!q->sent) return;
   u32 at = q->first;
   in->op = q->op[at], in->a = q->a[at], in->b = q->b[at], in->c = q->c[at], in->d = q->d[at];
-  net_input_event_set(&in->request);
-  q->first = (q->first + 1) % ARRAY_SIZE(q->op);
-  --q->count;
 }
 
 // client: the server's last character, to notice what changed
@@ -142,7 +250,8 @@ typedef struct FfTownSeen {
   FfCharacter character;
   u32 drops[FF_TOWN_DROPS];
   i32 tutorial; // the guide chapter last sent
-  b32 guest_sent;
+  b32 guest_sent;   // the waiting session has named the guest key
+  b32 session_shown; // why the server refused the session is on the HUD
 } FfTownSeen;
 
 // ---------- the components as the rules' state ----------
@@ -260,8 +369,8 @@ static u32 ff_town_roll(u64 *rng, u32 bound) {
 
 // BASE_VALUE_TBL for a new male Vagrant (Database/1. Database.sql:2741, read by CHARACTER_STR :10358): the worn
 // starter set and the job's weapon, Lollipops, a Biscuit and Blinkwings in the bag, no Penya
-static void ff_town_new(FfTownSave *s, u64 key) {
-  *s = (FfTownSave){.key = key, .body = {.pos = ff_play_start}, .character = {.level = 1, .job = FF_JOB_VAGRANT, .sex = FF_SEX_MALE, .str = 15, .sta = 15, .dex = 15, .intl = 15}};
+static void ff_town_new(FfTownSave *s) {
+  *s = (FfTownSave){.body = {.pos = ff_play_start}, .character = {.level = 1, .job = FF_JOB_VAGRANT, .sex = FF_SEX_MALE, .str = 15, .sta = 15, .dex = 15, .intl = 15}};
   FfItems items;
   ff_items_init(&items);
   static const char *const worn[] = {"II_ARM_M_VAG_SUIT01", "II_ARM_M_VAG_GAUNTLET01", "II_ARM_M_VAG_BOOTS01"};
@@ -279,7 +388,6 @@ static void ff_town_new(FfTownSave *s, u64 key) {
   }
   ff_town_items_store(&items, &s->purse, &s->bank, &s->gear);
   ff_town_pools(&s->character, &items, true);
-  s->rng = key * 0x9e3779b97f4a7c15ull | 1u;
 }
 
 // ---------- the mobs ----------
@@ -387,9 +495,11 @@ static void ff_town_qh_remove_item(void *c, u32 item, i32 count) {
   i32 n = ff_items_quest_remove(&x->items, item, count);
   if (n) ff_town_feed(x->p.feed, FF_FEED_ITEM, item, -n);
 }
-static void ff_town_qh_add_gold(void *c, i32 amount) {
+static b32 ff_town_qh_add_gold(void *c, i32 amount) {
   FfTownCtx *x = c;
-  if (ff_items_add_penya(&x->items, amount)) ff_town_feed(x->p.feed, FF_FEED_PENYA, 0, amount);
+  if (!ff_items_add_penya(&x->items, amount)) return false;
+  ff_town_feed(x->p.feed, FF_FEED_PENYA, 0, amount);
+  return true;
 }
 static void ff_town_qh_add_exp(void *c, i64 amount) { FfTownCtx *x = c; ff_town_gain(x->p.character, x->p.feed, amount); }
 static void ff_town_qh_add_skill_points(void *c, i32 amount) { ((FfTownCtx *)c)->p.character->skill_points += amount; }
@@ -426,6 +536,7 @@ static void ff_town_commit(FfTownCtx *x, u32 refused, u32 op) {
   }
   *x->p.character = x->character_before, *x->p.drops = x->drops_before, *x->p.feed = x->feed_before;
   *x->p.avatar = x->avatar_before;
+  ff_town_items_load(&x->items, x->p.purse, x->p.bank, x->p.gear);
   ff_town_feed(x->p.feed, FF_FEED_REFUSED, refused, (i32)op);
 }
 
@@ -582,8 +693,7 @@ static u32 ff_town_request(FfTownCtx *x, const FfInput *in, f64 now) {
     // __QuestBeginYes (ScriptHelper.cpp L756-840): the NPC offers the quest and its begin condition holds
     if (!ff_town_npc_close(in->a, FF_MMI_DIALOG, at)) return FF_TID_RANGE;
     if (!ff_town_quest_offered(in->a, in->b) || !ff_quest_begin_condition(&x->quests, in->b)) return FF_TID_QUEST_CONDITION;
-    ff_quest_run(&x->quests, in->b);
-    return 0;
+    return ff_quest_run(&x->quests, in->b) ? 0 : FF_TID_QUEST_NOSPACE;
   case FF_REQ_QUEST_END: {
     // __QuestEndComplete (ScriptHelper.cpp L848-880) at the quest's end character
     if (!ff_town_npc_close(in->a, FF_MMI_DIALOG, at)) return FF_TID_RANGE;
@@ -677,37 +787,6 @@ ecs_system(ff_town_mobs, EcsInOut(FfMob), EcsResInOut(FfTownMobs), EcsResInOut(F
   tctx_temp_allocator_end(ta);
 }
 
-// a guest's first request names the key its browser or machine keeps: the character saved under it replaces the
-// new one the connection was given, or the new one is kept under that key. A verified player's key stands
-static void ff_town_claim(FfRoster *r, FfTownParts p, u64 guest) {
-  FfAvatar *a = p.avatar;
-  if (a->verified || a->claimed || !guest || a->slot >= r->count) {
-    a->claimed = true;
-    return;
-  }
-  a->claimed = true;
-  u64 key = (guest & ~(3ull << 62)) | FF_TOWN_GUEST_BIT;
-  FfTownSave *mine = &r->saves[a->slot];
-  u32 slot = 0;
-  while (slot < r->count && r->saves[slot].key != key) ++slot;
-  if (slot == r->count) {
-    mine->key = key;
-    return;
-  }
-  FfTownSave *s = &r->saves[slot];
-  if (s->live) {
-    log_warn("Flaris: guest character % is already playing; connection % keeps a new one", fmt_u32(slot), fmt_u32(a->connection));
-    return;
-  }
-  *mine = (FfTownSave){0};
-  s->live = true, s->connection = a->connection;
-  a->slot = slot, a->rng = s->rng;
-  *p.body = s->body, *p.gear = s->gear, *p.character = s->character, *p.purse = s->purse, *p.bank = s->bank;
-  *p.log = s->quests;
-  log_info("Flaris: connection % plays guest character % (level %, % Penya)", fmt_u32(a->connection), fmt_u32(slot),
-           fmt_i32(s->character.level), fmt_i32(s->purse.penya));
-}
-
 // server, simulate: each avatar's movement and request, its recovery, then its character into the roster
 ecs_system(ff_town_tick, EcsIn(FfInput), EcsIn(NetGhost), EcsInOut(FfAvatar), EcsInOut(FfBody), EcsInOut(FfGear),
            EcsInOut(FfCharacter), EcsInOut(FfPurse), EcsInOut(FfBank), EcsInOut(FfQuestLog), EcsInOut(FfDrops),
@@ -719,10 +798,6 @@ ecs_system(ff_town_tick, EcsIn(FfInput), EcsIn(NetGhost), EcsInOut(FfAvatar), Ec
   NetcodeServer *srv = ecs_sys_get_resource(FfTownSide)->srv;
   for (i32 i = 0; i < it->count; i++) {
     const FfInput *in = ecs_sys_get_component(FfInput, i);
-    if (in->request.count && in->op == FF_REQ_GUEST) {
-      ff_town_claim(roster, FF_TOWN_PARTS_OF(i), (u64)in->b << 32 | in->a);
-      continue;
-    }
     TempAllocator ta = tctx_temp_allocator_begin(NULL);
     FfTownCtx *x = ALLOC(&ta.allocator, FfTownCtx);
     *x = (FfTownCtx){.p = FF_TOWN_PARTS_OF(i), .world = it->world, .self = it->entities[i],
@@ -735,7 +810,8 @@ ecs_system(ff_town_tick, EcsIn(FfInput), EcsIn(NetGhost), EcsInOut(FfAvatar), Ec
       if (p.drops->serial[d] && p.drops->expires[d] < x->now) p.drops->serial[d] = 0, p.drops->amount[d] = 0;
     x->drops_before = *p.drops;
     u32 refused = 0;
-    if (in->request.count) {
+    b32 asked = in->seq && in->seq != p.avatar->applied;
+    if (asked) {
       // a swing the fight list kept stays in it only if the transaction stands
       u32 hits = x->fight->count;
       refused = ff_town_request(x, in, now);
@@ -743,6 +819,7 @@ ecs_system(ff_town_tick, EcsIn(FfInput), EcsIn(NetGhost), EcsInOut(FfAvatar), Ec
     }
     ff_quests_on_move(&x->quests, 1, p.body->pos.x, -p.body->pos.z);
     ff_town_commit(x, refused, in->op);
+    if (asked) p.avatar->applied = p.feed->ack = in->seq;
     if (now >= p.avatar->recovery_at) {
       FfFighter f = ff_town_fighter(p.character, &x->items);
       i32 hp, mp, fp;
@@ -760,7 +837,6 @@ ecs_system(ff_town_tick, EcsIn(FfInput), EcsIn(NetGhost), EcsInOut(FfAvatar), Ec
     u32 owner = ecs_sys_get_component(NetGhost, i)->owner;
     if (srv && owner) netcode_server_set_view(srv, owner - 1, p.body->pos, 400.0f);
   }
-  if (it->count && now >= roster->saved_at + FF_TOWN_ROSTER_SECONDS) ff_town_roster_write(roster, now);
 }
 
 // ff_play_strike on the server: this tick's swings against each mob in request order; the killing swing's avatar is
@@ -817,78 +893,133 @@ ecs_system(ff_town_credit, EcsInOut(FfAvatar), EcsInOut(FfBody), EcsInOut(FfGear
   }
 }
 
-// the roster key of a connection: its verified player, else its client id
-static u64 ff_town_key(NetcodeServer *srv, const NetConnection *c) {
-  NetcodeIdentity who = {0};
-  if (srv && netcode_server_identity(srv, c->id, &who) && who.player.len) {
-    u64 h = 1469598103934665603ull;
-    for (u64 i = 0; i < who.player.len; ++i) h = (h ^ (u8)who.player.value[i]) * 1099511628211ull;
-    return h | 1ull << 63;
+// the slot of a saved character by its owner, or the roster's count when there is none
+static u32 ff_town_find(const FfRoster *r, u32 kind, const NetcodeIdentity *who, u64 guest) {
+  for (u32 k = 0; k < r->count; ++k) {
+    const FfTownSave *s = &r->saves[k];
+    if (s->kind != kind) continue;
+    if (kind == FF_TOWN_KEY_GUEST ? s->guest == guest
+                                  : cstr_equal_len((const char *)s->player, s->player_len, (const char *)who->player.value, (u32)who->player.len))
+      return k;
   }
-  return c->client_id;
+  return r->count;
 }
 
-// server: an avatar per joining connection, its character from the roster or a new Vagrant
-ecs_system(ff_town_join, EcsIn(NetConnection), EcsWith(NetConnectionJoined), EcsResInOut(FfRoster), EcsResIn(FfTownSide)) {
+// a session's character: the saved one of that owner, else a new Vagrant in a free slot; 0 or why not
+static u32 ff_town_bind(FfRoster *r, u32 kind, const NetcodeIdentity *who, u64 guest, u32 connection, f64 now, u32 *out) {
+  u32 slot = ff_town_find(r, kind, who, guest);
+  if (slot < r->count && r->saves[slot].live) return FF_TID_BUSY;
+  if (slot == r->count) {
+    slot = 0;
+    while (slot < r->count && r->saves[slot].kind != FF_TOWN_KEY_NONE) ++slot;
+    if (slot == FF_TOWN_ROSTER) return FF_TID_FULL;
+    FfTownSave *s = &r->saves[slot];
+    ff_town_new(s);
+    s->kind = kind, s->guest = guest;
+    if (kind == FF_TOWN_KEY_PLAYER) s->player_len = (u32)who->player.len, mem_cpy(s->player, who->player.value, s->player_len);
+    u64 seed = 0;
+    if (!os_random_bytes(&seed, sizeof seed)) seed = guest ^ ff_town_fnv(s->player, s->player_len);
+    s->rng = seed | 1u;
+    r->count = MAX(r->count, slot + 1);
+  }
+  FfTownSave *s = &r->saves[slot];
+  if (s->relative) {
+    for (u32 k = 0; k < 4; ++k) s->purse.cool_until[k] = (f32)(now + s->purse.cool_until[k]);
+    for (u32 k = 0; k < 2; ++k) s->purse.maintain_until[k] = (f32)(now + s->purse.maintain_until[k]);
+    s->relative = false;
+  }
+  s->live = true, s->connection = connection;
+  *out = slot;
+  return 0;
+}
+
+// the avatar a bound session plays: every component of its saved character
+static void ff_town_spawn(EcsWorld *w, NetcodeServer *srv, const FfRoster *roster, u32 slot, u32 applied) {
+  const FfTownSave *s = &roster->saves[slot];
+  EcsEntity e = ecs_entity_create(w);
+  ecs_component_set(w, e, FfBody, s->body);
+  ecs_component_set(w, e, FfGear, s->gear);
+  ecs_component_set(w, e, FfCharacter, s->character);
+  ecs_component_set(w, e, FfPurse, s->purse);
+  ecs_component_set(w, e, FfBank, s->bank);
+  ecs_component_set(w, e, FfQuestLog, s->quests);
+  ecs_component_set(w, e, FfDrops, {0});
+  ecs_component_set(w, e, FfFeed, {.ack = applied});
+  ecs_component_set(w, e, FfInput, {.pos = s->body.pos, .yaw = s->body.yaw, .seq = applied});
+  ecs_component_set(w, e, FfAvatar, {.connection = s->connection, .slot = slot, .applied = applied, .rng = s->rng,
+                                     .budget = FF_TOWN_MOVE_BUDGET});
+  ecs_component_set(w, e, NetGhost, {.type = NET_GHOST_ID(FfAvatarGhost), .owner = NET_OWNER(s->connection)});
+  if (srv) netcode_server_set_view(srv, s->connection, s->body.pos, 400.0f);
+  log_info("Flaris: connection % plays character % (level %, % Penya)", fmt_u32(s->connection), fmt_u32(slot),
+           fmt_i32(s->character.level), fmt_i32(s->purse.penya));
+}
+
+// a connection that has no character yet: it names its guest key, or hears why it cannot play
+static void ff_town_session(EcsWorld *w, u32 connection, u32 refused) {
+  EcsEntity e = ecs_entity_create(w);
+  ecs_component_set(w, e, FfSession, {.state = refused ? FF_SESSION_REFUSED : FF_SESSION_PENDING, .refused = refused});
+  ecs_component_set(w, e, FfInput, {0});
+  ecs_component_set(w, e, FfAvatar, {.connection = connection});
+  ecs_component_set(w, e, NetGhost, {.type = NET_GHOST_ID(FfSessionGhost), .owner = NET_OWNER(connection)});
+  if (refused) log_warn("Flaris: connection % cannot play (reason %)", fmt_u32(connection), fmt_u32(refused));
+}
+
+// server: a verified player plays its character at once; anyone else first names a guest key
+ecs_system(ff_town_join, EcsIn(NetConnection), EcsWith(NetConnectionJoined), EcsResInOut(FfRoster), EcsResIn(FfTownSide),
+           EcsResIn(NetSimTime)) {
   FfRoster *roster = ecs_sys_get_resource_mut(FfRoster);
   NetcodeServer *srv = ecs_sys_get_resource(FfTownSide)->srv;
+  f64 now = (f64)net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step) / 60.0;
   for (i32 i = 0; i < it->count; i++) {
     const NetConnection *c = ecs_sys_get_component(NetConnection, i);
-    u64 key = ff_town_key(srv, c);
-    u32 slot = 0;
-    while (slot < roster->count && roster->saves[slot].key != key) ++slot;
-    if (slot == roster->count)
-      for (u32 k = 0; k < roster->count && slot == roster->count; ++k) slot = roster->saves[k].key ? slot : k;
-    b32 fresh = slot == roster->count || !roster->saves[slot].key;
-    if (slot < roster->count && roster->saves[slot].live) {
-      log_warn("Flaris: character % is already playing; connection % gets no avatar", fmt_u32(slot), fmt_u32(c->id));
+    NetcodeIdentity who = {0};
+    if (!srv || !netcode_server_identity(srv, c->id, &who) || !who.player.len) {
+      ff_town_session(it->world, c->id, 0);
       continue;
     }
-    if (fresh) {
-      if (slot == FF_TOWN_ROSTER) {
-        log_error("Flaris: the roster holds % characters; connection % gets no avatar", fmt_u32(FF_TOWN_ROSTER), fmt_u32(c->id));
-        continue;
-      }
-      ff_town_new(&roster->saves[slot], key);
-      roster->count = MAX(roster->count, slot + 1);
-    }
-    FfTownSave *s = &roster->saves[slot];
-    s->live = true, s->connection = c->id;
-    EcsEntity e = ecs_entity_create(it->world);
-    ecs_component_set(it->world, e, FfBody, s->body);
-    ecs_component_set(it->world, e, FfGear, s->gear);
-    ecs_component_set(it->world, e, FfCharacter, s->character);
-    ecs_component_set(it->world, e, FfPurse, s->purse);
-    ecs_component_set(it->world, e, FfBank, s->bank);
-    ecs_component_set(it->world, e, FfQuestLog, s->quests);
-    ecs_component_set(it->world, e, FfDrops, {0});
-    ecs_component_set(it->world, e, FfFeed, {0});
-    ecs_component_set(it->world, e, FfInput, {.pos = s->body.pos, .yaw = s->body.yaw});
-    ecs_component_set(it->world, e, FfAvatar, {.connection = c->id, .slot = slot, .rng = s->rng, .budget = FF_TOWN_MOVE_BUDGET,
-                                               .verified = (key >> 63) != 0});
-    ecs_component_set(it->world, e, NetGhost, {.type = NET_GHOST_ID(FfAvatarGhost), .owner = NET_OWNER(c->id)});
-    if (srv) netcode_server_set_view(srv, c->id, s->body.pos, 400.0f);
-    log_info("Flaris: connection % plays character % (level %, % Penya)", fmt_u32(c->id), fmt_u32(slot),
-             fmt_i32(s->character.level), fmt_i32(s->purse.penya));
+    u32 slot = 0, refused = ff_town_bind(roster, FF_TOWN_KEY_PLAYER, &who, 0, c->id, now, &slot);
+    if (refused) ff_town_session(it->world, c->id, refused);
+    else ff_town_spawn(it->world, srv, roster, slot, 0);
   }
 }
 
-// server: a leaving connection's character is already saved by the tick; its slot may join again. The netcode
-// destroys the avatar the connection owned
-ecs_system(ff_town_leave, EcsIn(NetConnection), EcsWith(NetConnectionLeft), EcsResInOut(FfRoster), EcsResIn(NetSimTime)) {
+// server: a waiting session's FF_REQ_GUEST binds the character saved under that key, or a new one
+ecs_system(ff_town_claim, EcsIn(FfInput), EcsIn(FfAvatar), EcsInOut(FfSession), EcsResInOut(FfRoster), EcsResIn(FfTownSide),
+           EcsResIn(NetSimTime)) {
   FfRoster *roster = ecs_sys_get_resource_mut(FfRoster);
+  NetcodeServer *srv = ecs_sys_get_resource(FfTownSide)->srv;
   f64 now = (f64)net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step) / 60.0;
+  for (i32 i = 0; i < it->count; i++) {
+    const FfInput *in = ecs_sys_get_component(FfInput, i);
+    FfSession *session = ecs_sys_get_component_mut(FfSession, i);
+    if (session->state != FF_SESSION_PENDING || !in->seq || in->op != FF_REQ_GUEST) continue;
+    u32 connection = ecs_sys_get_component(FfAvatar, i)->connection;
+    u64 guest = (u64)in->b << 32 | in->a;
+    u32 slot = 0, refused = guest ? ff_town_bind(roster, FF_TOWN_KEY_GUEST, NULL, guest, connection, now, &slot) : FF_TID_KEY;
+    if (refused) {
+      session->state = FF_SESSION_REFUSED, session->refused = refused;
+      log_warn("Flaris: connection % cannot play (reason %)", fmt_u32(connection), fmt_u32(refused));
+      continue;
+    }
+    ff_town_spawn(it->world, srv, roster, slot, in->seq);
+    ecs_entity_destroy(it->world, it->entities[i]);
+  }
+}
+
+// server: a leaving connection's character is already saved by the tick; it is written at the next frame. The
+// netcode destroys the ghosts the connection owned
+ecs_system(ff_town_leave, EcsIn(NetConnection), EcsWith(NetConnectionLeft), EcsResInOut(FfRoster)) {
+  FfRoster *roster = ecs_sys_get_resource_mut(FfRoster);
   for (i32 i = 0; i < it->count; i++) {
     const NetConnection *c = ecs_sys_get_component(NetConnection, i);
     for (u32 k = 0; k < roster->count; ++k) {
       FfTownSave *s = &roster->saves[k];
       if (!s->live || s->connection != c->id) continue;
-      s->live = false;
+      s->live = false, roster->due = true;
       log_info("Flaris: connection % left; character % kept (level %, % Penya)", fmt_u32(c->id), fmt_u32(k),
                fmt_i32(s->character.level), fmt_i32(s->purse.penya));
     }
   }
-  if (it->count) ff_town_roster_write(roster, now);
 }
 
 // both worlds' simulate: the server joins, spawns, ticks avatars, resolves their swings and credits the deaths; a
@@ -897,6 +1028,7 @@ static void ff_town_schedule(EcsWorld *w, b32 server) {
   if (!server) return;
   ecs_schedule_single(w, ff_town_leave);
   ecs_schedule_single(w, ff_town_join);
+  ecs_schedule_single(w, ff_town_claim);
   ecs_schedule_single(w, ff_town_mobs);
   ecs_schedule_single(w, ff_town_tick);
   ecs_schedule_single(w, ff_town_resolve);
@@ -913,9 +1045,9 @@ static CString ff_town_roster_path(u32 argc, const char *const *argv, Allocator 
 }
 
 // the server world's resources and its mobs: one ghost per spawn slot, empty until its region's first wave
-static void ff_town_server_init(EcsWorld *w, Allocator *al, CString roster_path) {
+static b32 ff_town_server_init(EcsWorld *w, Allocator *al, CString roster_path) {
   ecs_resource_set(w, FfRoster, {.saves = ALLOC_ARRAY(al, FfTownSave, FF_TOWN_ROSTER), .path = roster_path});
-  ff_town_roster_read(ecs_resource_get_mut(w, FfRoster), al);
+  if (!ff_town_roster_read(ecs_resource_get_mut(w, FfRoster), al)) return false;
   ecs_resource_set(w, FfTownSide, {0});
   ecs_resource_set(w, FfTownFight, {.rng = 0x5eed5eedull});
   EcsEntity *entity = ALLOC_ARRAY(al, EcsEntity, FF_SPAWN_POPULATION);
@@ -930,6 +1062,29 @@ static void ff_town_server_init(EcsWorld *w, Allocator *al, CString roster_path)
     }
   }
   ecs_resource_set(w, FfTownMobs, {.entity = entity, .rng = 0x6d6f6273ull});
+  return true;
+}
+
+// server, main lane after the simulate stage: the roster to disk when a character left, every half minute while
+// anyone plays, and again after a failed write
+static void ff_town_server_frame(EcsWorld *w) {
+  FfRoster *r = ecs_resource_get_mut(w, FfRoster);
+  const NetSimTime *time = ecs_resource_get(w, NetSimTime);
+  if (!r || !time || !r->path || r->broken) return;
+  f64 now = (f64)net_sim_tick(time, 0) / 60.0;
+  b32 live = false;
+  for (u32 i = 0; i < r->count && !live; ++i) live = r->saves[i].live;
+  if ((r->due || (live && now >= r->saved_at + FF_TOWN_ROSTER_SECONDS)) && now >= r->retry_at) ff_town_roster_write(r, now);
+}
+
+// server, main lane at exit: every character to disk, then the roster's lock is let go
+static void ff_town_server_shutdown(EcsWorld *w) {
+  FfRoster *r = ecs_resource_get_mut(w, FfRoster);
+  const NetSimTime *time = ecs_resource_get(w, NetSimTime);
+  if (!r) return;
+  for (u32 i = 0; i < r->count; ++i) r->saves[i].live = false;
+  if (r->path && !r->broken) ff_town_roster_write(r, time ? (f64)net_sim_tick(time, 0) / 60.0 : r->saved_at);
+  if (r->lock.handle) os_file_lock_release(&r->lock);
 }
 
 #endif

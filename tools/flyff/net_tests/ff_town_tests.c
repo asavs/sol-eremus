@@ -33,6 +33,8 @@ typedef struct FtClient {
   v3 pos, goal;
   FfTownAsks asks;
   NetTick input_tick;
+  u64 guest;      // the guest key this client's profile keeps
+  b32 guest_sent;
 } FtClient;
 
 typedef struct FtSim {
@@ -56,7 +58,8 @@ hz_internal void ft_client_schedule(void *user, EcsWorld *w) {
   ff_town_schedule(w, false);
 }
 
-hz_internal void ft_client_open(FtSim *s, u32 k, u32 client_id) {
+// a client of a profile (its guest key) on a ticket (its client id)
+hz_internal void ft_client_open(FtSim *s, u32 k, u32 client_id, u64 guest) {
   FtClient *c = &s->c[k];
   c->w = ecs_world_create();
   c->cl = netcode_client_create(&(NetcodeClientDesc){.world = c->w, .registry = &app_netcode_registry, .max_ghosts = 256, .alloc = &s->a});
@@ -73,6 +76,7 @@ hz_internal void ft_client_open(FtSim *s, u32 k, u32 client_id) {
   c->pos = c->goal = (v3){0};
   c->asks = (FfTownAsks){0};
   c->input_tick = 0;
+  c->guest = guest, c->guest_sent = false;
 }
 
 hz_internal FtSim *ft_create(CString roster) {
@@ -85,7 +89,7 @@ hz_internal FtSim *ft_create(CString roster) {
   Allocator al = make_arena_allocator(s->arena);
   s->rng = pcg32_new(42, 11);
   s->sw = ecs_world_create();
-  ff_town_server_init(s->sw, &al, roster);
+  test_check_true(ff_town_server_init(s->sw, &al, roster));
   s->srv = netcode_server_create(&(NetcodeServerDesc){.world = s->sw, .registry = &app_netcode_registry, .max_ghosts = 256,
                                                      .max_connections = FT_MAX * 2, .alloc = &s->a, .max_relevant = 64,
                                                      .play_space = FF_TOWN_SPACE});
@@ -110,6 +114,7 @@ hz_internal void ft_client_close(FtSim *s, u32 k) {
 
 hz_internal void ft_destroy(FtSim *s) {
   for (u32 k = 0; k < FT_MAX; k++) ft_client_close(s, k);
+  ff_town_server_shutdown(s->sw);
   netcode_server_destroy(s->srv);
   ecs_world_destroy(s->sw);
   arena_destroy(s->arena);
@@ -140,25 +145,21 @@ hz_internal void ft_deliver(FtSim *s, u64 t) {
   }
 }
 
-// a client's own avatar on its world: the ghost with owner 1
-hz_internal EcsEntity ft_own(FtSim *s, u32 k) {
-  ecs_query_foreach(ecs_query(s->c[k].w, EcsIn(NetGhost), EcsWith(FfInput)), it) {
+// a client's own ghost on its world, owner 1: its avatar, or with session its waiting session
+hz_internal EcsEntity ft_owned(EcsWorld *w, u32 owner, b32 session) {
+  ecs_query_foreach(ecs_query(w, EcsIn(NetGhost), EcsWith(FfInput)), it) {
     const NetGhost *g = ecs_iter_get_component(&it, NetGhost, 0);
     for (i32 i = 0; i < it.count; i++)
-      if (g[i].owner == 1u && g[i].id) return it.entities[i];
+      if (g[i].owner == owner && (owner > 1 || g[i].id) && !ecs_component_get(w, it.entities[i], FfSession) == !session)
+        return it.entities[i];
   }
   return 0;
 }
 
+hz_internal EcsEntity ft_own(FtSim *s, u32 k) { return ft_owned(s->c[k].w, 1u, false); }
+
 // the server's avatar of client k
-hz_internal EcsEntity ft_avatar(FtSim *s, u32 k) {
-  ecs_query_foreach(ecs_query(s->sw, EcsIn(NetGhost), EcsWith(FfInput)), it) {
-    const NetGhost *g = ecs_iter_get_component(&it, NetGhost, 0);
-    for (i32 i = 0; i < it.count; i++)
-      if (g[i].owner == s->c[k].conn + 1u) return it.entities[i];
-  }
-  return 0;
-}
+hz_internal EcsEntity ft_avatar(FtSim *s, u32 k) { return ft_owned(s->sw, s->c[k].conn + 1u, false); }
 
 hz_internal void ft_server_frame(FtSim *s) {
   NetTick first = net_tick_add(s->tick, 1);
@@ -171,6 +172,7 @@ hz_internal void ft_server_frame(FtSim *s) {
   lane_sync();
   netcode_server_gather(s->srv, first);
   if (is_main_thread()) {
+    ff_town_server_frame(s->sw);
     s->tick = first;
     for (u32 k = 0; k < FT_MAX; k++) {
       FtClient *c = &s->c[k];
@@ -199,8 +201,17 @@ hz_internal void ft_client_frame(FtSim *s, u32 k) {
   lane_sync();
   if (is_main_thread()) {
     netcode_client_set_rtt(c->cl, (f32)(2 * s->latency_us + s->jitter_us) / 1000.0f, (f32)s->jitter_us / 2000.0f);
-    EcsEntity own = ft_own(s, k);
+    EcsEntity own = ft_own(s, k), waiting = ft_owned(c->w, 1u, true);
     NetTick tick = netcode_client_input_tick(c->cl);
+    if (!own && waiting && c->guest && !c->guest_sent) {
+      // as ff_town_waiting: the guest key goes first
+      c->guest_sent = true;
+      ff_town_ask(&c->asks, FF_REQ_GUEST, (u32)c->guest, (u32)(c->guest >> 32), 0, 0);
+    }
+    if (!own && waiting && tick && tick != c->input_tick) {
+      c->input_tick = tick;
+      ff_town_ask_send(&c->asks, ecs_component_get_mut(c->w, waiting, FfInput), 0);
+    }
     if (own && tick && tick != c->input_tick) {
       c->input_tick = tick;
       FfInput *in = ecs_component_get_mut(c->w, own, FfInput);
@@ -209,7 +220,7 @@ hz_internal void ft_client_frame(FtSim *s, u32 k) {
       f32 d = v3_length(to);
       c->pos = d <= FT_STEP ? c->goal : v3_add(c->pos, v3_scale(to, FT_STEP / d));
       in->pos = c->pos;
-      ff_town_ask_send(&c->asks, in);
+      ff_town_ask_send(&c->asks, in, ecs_component_get(c->w, own, FfFeed)->ack);
     }
     ft_send(s, k, true, s->buf, netcode_client_write_commands(c->cl, s->buf, 1200), false);
     for (u32 r = 0; r < 8u; r++) {
@@ -326,8 +337,9 @@ hz_internal b32 ft_quest_done(const FfQuestLog *l, u32 quest) {
 // entity for a server tick (ff_town_leave runs on it), then the entity goes
 hz_internal void ft_client_leave(FtSim *s, u32 k) {
   FtClient *c = &s->c[k];
-  EcsEntity avatar = ft_avatar(s, k);
+  EcsEntity avatar = ft_avatar(s, k), session = ft_owned(s->sw, c->conn + 1u, true);
   if (avatar) ecs_entity_destroy(s->sw, avatar);
+  if (session) ecs_entity_destroy(s->sw, session);
   netcode_server_connection_remove(s->srv, c->conn);
   ecs_component_set(s->sw, c->conn_entity, NetConnectionLeft, {0});
   ft_client_close(s, k);
@@ -422,7 +434,7 @@ void test_ff_town_refusals(void) {
   local_shared i32 luda, sword;
   if (is_main_thread()) {
     s = ft_create(NULL);
-    ft_client_open(s, 0, 2001u);
+    ft_client_open(s, 0, 2001u, 0x9e3779b97f4a7c15ull * 2001u);
     luda = ft_npc("MaFl_Luda");
     sword = ft_stock("MaFl_Luda", "II_WEA_SWO_LONG");
   }
@@ -504,7 +516,7 @@ void test_ff_town_vagrant(void) {
   local_shared FfCharacter grown;
   if (is_main_thread()) {
     s = ft_create(NULL);
-    ft_client_open(s, 0, 3001u);
+    ft_client_open(s, 0, 3001u, 0x9e3779b97f4a7c15ull * 3001u);
     luda = ft_npc("MaFl_Luda");
     sword = ff_item_id("II_WEA_SWO_LONG");
     boots = ff_item_id("II_ARM_M_VAG_BOOTS01");
@@ -637,7 +649,7 @@ void test_ff_town_vagrant(void) {
   ft_leave(s, 0);
   if (is_main_thread()) {
     test_check_true(!ft_avatar(s, 0));
-    ft_client_open(s, 0, 3001u);
+    ft_client_open(s, 0, 3002u, 0x9e3779b97f4a7c15ull * 3001u);
   }
   lane_sync();
   ft_run(s, 90);
@@ -659,8 +671,8 @@ void test_ff_town_privacy(void) {
   local_shared FtSim *s;
   if (is_main_thread()) {
     s = ft_create(NULL);
-    ft_client_open(s, 0, 5001u);
-    ft_client_open(s, 1, 5002u);
+    ft_client_open(s, 0, 5001u, 0x9e3779b97f4a7c15ull * 5001u);
+    ft_client_open(s, 1, 5002u, 0x9e3779b97f4a7c15ull * 5002u);
   }
   lane_sync();
   ft_run(s, 120);
@@ -682,48 +694,226 @@ void test_ff_town_privacy(void) {
   lane_sync();
 }
 
-// the server stops and starts again: the roster on disk brings the sword and the Penya back to the guest key, under a
-// new client id; a second connection with the same key while the first plays gets a new character
+// the files a roster test starts without
+hz_internal void ft_roster_clear(CString path) {
+  TempAllocator ta = tctx_temp_allocator_begin(NULL);
+  static const char *const suffix[] = {"", ".bak", ".bad"};
+  for (u32 i = 0; i < ARRAY_SIZE(suffix); ++i) {
+    CString p = str_to_cstr(str_format(&ta.allocator, "%%", fmt_cstr(path), fmt_cstr(suffix[i])), &ta.allocator);
+    if (os_file_exists(p)) os_file_remove(p);
+  }
+  tctx_temp_allocator_end(ta);
+}
+
+hz_internal f64 ft_server_now(FtSim *s) { return (f64)net_sim_tick(ecs_resource_get(s->sw, NetSimTime), 0) / 60.0; }
+
+// the dedicated server stops and starts again: one profile's character comes back under a different ticket, a
+// second session of a live character is refused, a fresh profile on a reused ticket gets a new Vagrant, and a
+// Lollipop's cooldown keeps the seconds it had left
 void test_ff_town_restart(void) {
   local_shared FtSim *s;
   local_shared CString path;
   local_shared FfPurse kept;
-  const u64 guest = 0x1234567890abcdefull;
+  local_shared f64 cool_left;
+  const u64 guest = 0x1234567890abcdefull, other = 0x0fedcba987654321ull;
   if (is_main_thread()) {
     path = "out/ff_town_roster_test.bin";
-    os_write_file_atomic(path, (const u8 *)"", 0, 0);
+    ft_roster_clear(path);
     s = ft_create(path);
-    ft_client_open(s, 0, 6001u);
+    ft_client_open(s, 0, 6001u, guest);
   }
   lane_sync();
   ft_run(s, 60);
-  ft_ask(s, 0, FF_REQ_GUEST, (u32)guest, (u32)(guest >> 32), 0, 0);
   ft_tutorial_quests(s, 0);
   ft_buy_sword(s, 0);
   if (is_main_thread()) {
-    kept = *FT_SERVER(s, 0, FfPurse);
-    ft_client_open(s, 1, 6002u);
+    // a second server on the same roster file does not start
+    EcsWorld *w = ecs_world_create();
+    ArenaAllocator *arena = arena_create(MB(16), MB(1));
+    Allocator al = make_arena_allocator(arena);
+    test_check_true(!ff_town_server_init(w, &al, path));
+    ecs_world_destroy(w);
+    arena_destroy(arena);
+    ft_client_open(s, 1, 6002u, guest);
   }
   lane_sync();
   ft_run(s, 60);
-  ft_ask(s, 1, FF_REQ_GUEST, (u32)guest, (u32)(guest >> 32), 0, 0);
-  if (is_main_thread()) test_check_true(FT_SERVER(s, 1, FfPurse)->penya == 0);
+  if (is_main_thread()) {
+    const FfSession *busy = ecs_component_get(s->c[1].w, ft_owned(s->c[1].w, 1u, true), FfSession);
+    test_check_true(busy && busy->state == FF_SESSION_REFUSED && busy->refused == FF_TID_BUSY && !ft_avatar(s, 1));
+  }
   lane_sync();
   ft_leave(s, 1);
+  local_shared i32 lollipop;
+  if (is_main_thread()) lollipop = ft_bag_slot(FT_SERVER(s, 0, FfPurse), ff_item_id("II_GEN_FOO_INS_LOLLIPOP"));
+  lane_sync();
+  ft_ask(s, 0, FF_REQ_USE, (u32)lollipop, 0, 0, 0);
+  if (is_main_thread()) kept = *FT_SERVER(s, 0, FfPurse);
+  lane_sync();
+  ft_leave(s, 0);
+  if (is_main_thread()) {
+    // a Lollipop's 2.5 s cooldown (propItem: dwSkillReady 2500) still running as the server stops
+    f64 longest = 0;
+    for (u32 i = 0; i < 4; ++i) longest = MAX(longest, (f64)kept.cool_until[i]);
+    cool_left = longest - ft_server_now(s);
+    test_check_true(cool_left > 1.0);
+    ft_destroy(s);
+    s = ft_create(path);
+    ft_client_open(s, 0, 7001u, guest);
+    ft_client_open(s, 1, 6001u, other);
+  }
+  lane_sync();
+  ft_run(s, 90);
+  if (is_main_thread()) {
+    const FfPurse *back = FT_SERVER(s, 0, FfPurse);
+    test_check_true(back->penya == 1410 && ft_bag_count(back, ff_item_id("II_WEA_SWO_LONG")) == 1);
+    test_check_true(memcmp(back->item, kept.item, sizeof kept.item) == 0 && memcmp(FT_CLIENT(s, 0, FfPurse), back, sizeof *back) == 0);
+    f64 longest = 0;
+    for (u32 i = 0; i < 4; ++i) longest = MAX(longest, (f64)back->cool_until[i]);
+    // the seconds left come back as they were, less the second and a half since the join; not the old uptime's clock
+    f64 left = longest - ft_server_now(s);
+    test_check_true(left <= cool_left && left > cool_left - 2.0);
+    test_check_true(ft_quest_done(FT_CLIENT(s, 0, FfQuestLog), ff_quest_id("QUEST_TUTORIAL03")));
+    const FfPurse *fresh = FT_SERVER(s, 1, FfPurse);
+    test_check_true(fresh && fresh->penya == 0 && ft_bag_count(fresh, ff_item_id("II_WEA_SWO_LONG")) == 0);
+    ft_destroy(s);
+  }
+  lane_sync();
+}
+
+// a roster file damaged on disk is never written over: the server starts from its .bak and keeps the damaged file
+// as .bad; with both damaged it does not start and both files stay as they were
+void test_ff_town_roster_damage(void) {
+  local_shared FtSim *s;
+  local_shared CString path;
+  const u64 guest = 0x2222333344445555ull;
+  if (is_main_thread()) {
+    path = "out/ff_town_roster_damage.bin";
+    ft_roster_clear(path);
+    s = ft_create(path);
+    ft_client_open(s, 0, 8001u, guest);
+  }
+  lane_sync();
+  ft_run(s, 60);
+  ft_ask(s, 0, FF_REQ_TUTORIAL, 16, 0, 0, 0);
   ft_leave(s, 0);
   if (is_main_thread()) {
     ft_destroy(s);
+    TempAllocator ta = tctx_temp_allocator_begin(NULL);
+    PlatformFileData f = os_read_file(path, &ta.allocator);
+    test_check_true(f.success && f.buffer_len > 64);
+    f.buffer[f.buffer_len / 2] ^= 0x5a;
+    test_check_true(os_write_file_atomic(path, f.buffer, f.buffer_len, 0) == OS_WRITE_OK);
     s = ft_create(path);
-    ft_client_open(s, 0, 6003u);
+    CString bad = str_to_cstr(str_format(&ta.allocator, "%.bad", fmt_cstr(path)), &ta.allocator);
+    test_check_true(s != NULL && os_file_exists(bad));
+    ft_client_open(s, 0, 8002u, guest);
+    tctx_temp_allocator_end(ta);
+  }
+  lane_sync();
+  ft_run(s, 90);
+  if (is_main_thread()) {
+    test_check_true(FT_SERVER(s, 0, FfCharacter) != NULL);
+    ft_destroy(s);
+    TempAllocator ta = tctx_temp_allocator_begin(NULL);
+    CString bak = str_to_cstr(str_format(&ta.allocator, "%.bak", fmt_cstr(path)), &ta.allocator);
+    PlatformFileData main = os_read_file(path, &ta.allocator), copy = os_read_file(bak, &ta.allocator);
+    main.buffer[main.buffer_len / 2] ^= 0x5a, copy.buffer[8] ^= 0x01;
+    os_write_file_atomic(path, main.buffer, main.buffer_len, 0);
+    os_write_file_atomic(bak, copy.buffer, copy.buffer_len, 0);
+    u64 before = ff_town_fnv(main.buffer, main.buffer_len);
+    EcsWorld *w = ecs_world_create();
+    ArenaAllocator *arena = arena_create(MB(16), MB(1));
+    Allocator al = make_arena_allocator(arena);
+    test_check_true(!ff_town_server_init(w, &al, path));
+    ff_town_server_shutdown(w);
+    ecs_world_destroy(w);
+    arena_destroy(arena);
+    PlatformFileData after = os_read_file(path, &ta.allocator);
+    test_check_true(after.success && ff_town_fnv(after.buffer, after.buffer_len) == before);
+    tctx_temp_allocator_end(ta);
+  }
+  lane_sync();
+}
+
+// a quest the log cannot take pays nothing: begin with 100 running, end with 300 completed; and a roster with no free
+// slot refuses a new profile but still plays a saved one
+void test_ff_town_capacity(void) {
+  local_shared FtSim *s;
+  local_shared FfPurse before;
+  local_shared FfQuestLog log_before;
+  local_shared u32 first;
+  local_shared i32 giver, ender;
+  if (is_main_thread()) {
+    s = ft_create(NULL);
+    ft_client_open(s, 0, 9001u, 0x77ull);
+    first = ff_quest_id("QUEST_TUTORIAL01"), giver = ft_giver(first);
+    ender = ft_npc(ff_quest_prop(first)->end_character);
   }
   lane_sync();
   ft_run(s, 60);
-  ft_ask(s, 0, FF_REQ_GUEST, (u32)guest, (u32)(guest >> 32), 0, 0);
-  ft_run(s, 30);
+  ft_ask(s, 0, FF_REQ_TUTORIAL, 16, 0, 0, 0);
   if (is_main_thread()) {
-    test_check_true(memcmp(FT_SERVER(s, 0, FfPurse), &kept, sizeof kept) == 0);
-    test_check_true(memcmp(FT_CLIENT(s, 0, FfPurse), &kept, sizeof kept) == 0);
-    test_check_true(ft_bag_count(FT_CLIENT(s, 0, FfPurse), ff_item_id("II_WEA_SWO_LONG")) == 1 && kept.penya == 1410);
+    // setup: a log already running FF_TOWN_QUESTS quests none of which is this one
+    FfQuestLog *log = ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfQuestLog);
+    log->count = FF_TOWN_QUESTS;
+    for (u32 i = 0; i < FF_TOWN_QUESTS; ++i) log->id[i] = (u16)(first + 1000 + i), log->state[i] = 0;
+  }
+  lane_sync();
+  ft_walk(s, 0, ft_at_npc(giver));
+  if (is_main_thread()) before = *FT_SERVER(s, 0, FfPurse), log_before = *FT_SERVER(s, 0, FfQuestLog);
+  lane_sync();
+  ft_ask(s, 0, FF_REQ_QUEST_BEGIN, (u32)giver, first, 0, 0);
+  if (is_main_thread()) {
+    test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) != 0);
+    test_check_true(memcmp(FT_SERVER(s, 0, FfPurse), &before, sizeof before) == 0);
+    test_check_true(memcmp(FT_SERVER(s, 0, FfQuestLog), &log_before, sizeof log_before) == 0);
+    test_check_true(memcmp(FT_CLIENT(s, 0, FfQuestLog), &log_before, sizeof log_before) == 0);
+    // setup: room for the quest, then the completed list full
+    FfQuestLog *log = ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfQuestLog);
+    log->count = 0;
+  }
+  lane_sync();
+  ft_ask(s, 0, FF_REQ_QUEST_BEGIN, (u32)giver, first, 0, 0);
+  if (is_main_thread()) {
+    test_check_true(FT_SERVER(s, 0, FfQuestLog)->count == 1);
+    FfQuestLog *log = ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfQuestLog);
+    log->done_count = FF_TOWN_DONE;
+    for (u32 i = 0; i < FF_TOWN_DONE; ++i) log->done[i] = (u16)(first + 2000 + i);
+  }
+  lane_sync();
+  ft_walk(s, 0, ft_at_npc(ender));
+  if (is_main_thread()) before = *FT_SERVER(s, 0, FfPurse), log_before = *FT_SERVER(s, 0, FfQuestLog);
+  lane_sync();
+  ft_ask(s, 0, FF_REQ_QUEST_END, (u32)ender, first, 0, 0);
+  ft_ask(s, 0, FF_REQ_QUEST_END, (u32)ender, first, 0, 0);
+  if (is_main_thread()) {
+    test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) != 0);
+    test_check_true(memcmp(FT_SERVER(s, 0, FfPurse), &before, sizeof before) == 0 && before.penya == 0);
+    test_check_true(memcmp(FT_SERVER(s, 0, FfQuestLog), &log_before, sizeof log_before) == 0);
+    test_check_true(FT_SERVER(s, 0, FfCharacter)->xp == 0);
+    // setup: every other roster slot taken by a saved guest
+    FfRoster *r = ecs_resource_get_mut(s->sw, FfRoster);
+    for (u32 i = r->count; i < FF_TOWN_ROSTER; ++i) {
+      ff_town_new(&r->saves[i]);
+      r->saves[i].kind = FF_TOWN_KEY_GUEST, r->saves[i].guest = 0x1000ull + i;
+    }
+    r->count = FF_TOWN_ROSTER;
+    ft_client_open(s, 1, 9002u, 0x55ull);
+  }
+  lane_sync();
+  ft_run(s, 60);
+  if (is_main_thread()) {
+    const FfSession *full = ecs_component_get(s->c[1].w, ft_owned(s->c[1].w, 1u, true), FfSession);
+    test_check_true(full && full->refused == FF_TID_FULL && !ft_avatar(s, 1));
+    ft_client_close(s, 1);
+    ft_client_open(s, 1, 9003u, 0x1000ull + FF_TOWN_ROSTER - 1);
+  }
+  lane_sync();
+  ft_run(s, 60);
+  if (is_main_thread()) {
+    log_info("DBG conn % server session % client session % client own %", fmt_u32(s->c[1].conn), fmt_u64(ft_owned(s->sw, s->c[1].conn + 1u, true)), fmt_u64(ft_owned(s->c[1].w, 1u, true)), fmt_u64(ft_own(s, 1)));
+    test_check_true(ft_avatar(s, 1) != 0);
     ft_destroy(s);
   }
   lane_sync();
