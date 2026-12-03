@@ -34,7 +34,7 @@ class PlayInteractTests(unittest.TestCase):
         self.run_probe("schedules")
 
     def test_combo_gates_fresh_attacks_and_reserved_skills_take_their_phases(self):
-        # levels 1/2/8/12: an eligible ATK2-4 starts on the release step, a fresh ATK1 a step later through command and
+        # levels 1/2/7/8/11/12: an eligible ATK2-4 starts on the release step, a fresh ATK1 a step later through command and
         # arrival; a skill pressed mid-swing is reserved, vetoes the combo, is requested on arrival and starts once
         # accepted, on the same step at 5, 16 and 160 ms draws (ActionMoverState.cpp:802-839,
         # WndManager.cpp:6831-6846, MoverMsg.cpp:427-445, MoverMove.cpp:80-99, 168-182)

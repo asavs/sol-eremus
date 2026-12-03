@@ -248,11 +248,12 @@ static u32 combat(i32 level, f32 frame_dt, f32 press_at, b32 zero_draw, Swing *o
 
 static void attacks(void) {
   static const char *chain[4] = {"fixture-swing", "fixture-swing2", "fixture-swing3", "fixture-swing4"};
-  static const i32 levels[4] = {1, 2, 8, 12};
+  // each gate and the level just under it
+  static const i32 levels[6] = {1, 2, 7, 8, 11, 12};
   Swing s[32];
   u32 unused;
   i32 length = 0;
-  for (u32 k = 0; k < 4; ++k) {
+  for (u32 k = 0; k < 6; ++k) {
     u32 n = combat(levels[k], .016f, -1, false, s, 32, &unused);
     // combo gates at levels 2, 8 and 12 (ActionMoverState.cpp:802-839): an eligible ATKn+1 starts on the step ATKn
     // ends; after the last eligible one a fresh ATK1 waits a step for the command and its arrival
@@ -316,6 +317,9 @@ static void target(void) {
   v3 to = v3_sub(struck->pos, m.pos);
   assert(fabsf(m_atan2f(to.x, to.z) * (180.0f / (float)M_PI) - accepted) > 1);
   assert(p.swing.fired >= 0 && p.swing.pause == 5);
+  // the contact lands on the accepted mob, which the strike turns to chase before any damage roll, and not on the
+  // selected one (ff_play_strike; ActionMoverDmg.cpp:54-60)
+  assert(struck->state == FF_MOB_CHASE && other->state != FF_MOB_CHASE && other->hp == other->spec->hp);
   ff_play_destroy(&p, NULL, &assets);
   // the target steps aside during ATK1: the chained ATK2 aims at it again on its own step, then holds that heading
   // (ActionMoverMsg.cpp:645-648, 682-687; ActionMoverState.cpp:827-831)
