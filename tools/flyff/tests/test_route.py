@@ -128,6 +128,13 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(self.route(world, NO_OBJECTS, 100, 100, 105, 100, 0.3, shift=0), [(105.0, 100.0)])
         self.assertEqual(self.route(world, NO_OBJECTS, 8292, 8292, 8297, 8292, 0.3, shift=0), [(8297.0, 8292.0)])
 
+    def test_a_long_walk_does_not_depend_on_where_it_is(self):
+        # (100, 100) to (260, 100) is one click near the origin and 8192 m out, where each step is 0.099609375 m and
+        # the walk takes more steps than its length over 0.1 m; the mover arrives on crossing (MoverMove.cpp:360-389)
+        world = _world(0.0, tiles=((0, 0), (1, 0), (16, 16), (17, 16)))
+        self.assertEqual(self.route(world, NO_OBJECTS, 100, 100, 260, 100, 0.3, shift=0), [(260.0, 100.0)])
+        self.assertEqual(self.route(world, NO_OBJECTS, 8292, 8292, 8452, 8292, 0.3, shift=0), [(8452.0, 8292.0)])
+
     def test_the_mover_stays_ten_metres_inside_the_world(self):
         # ClipX keeps x at least WLD_EXTRA_WIDTH 10 m in (World.h:34, 761-782): a click at x = 5 never arrives
         world = _world(0.0, tiles=((0, 0),))

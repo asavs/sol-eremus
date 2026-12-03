@@ -36,17 +36,22 @@ static v3 ground(f32 x, f32 z) {
 }
 
 // a click from a to b is clear when no step of the mover meets a wall or takes an axis back, lands on a slope that
-// slides it, or steps on a DIE cell, and it arrives; the mover reports these itself, so the test does not depend on
-// how far from the origin the walk is
+// slides it, or steps on a DIE cell, and it arrives; the mover reports these itself and arrives once it has crossed
+// the destination (MoverMove.cpp:360-389), so the only guard here is that every step goes further along the leg: a
+// step's length is whatever float allows at that distance from the origin, so no step budget is assumed
 static b32 clear_line(v3 a, v3 b) {
   FfMotion m = ff_motion_start(ground(a.x, a.z), 0);
   ff_motion_set_dest(&m, b);
-  f32 d = v3_length((v3){b.x - a.x, 0, b.z - a.z});
-  for (i32 i = 0; m.has_dest && i < (i32)(d / SPEED) + 4; ++i) {
+  v3 leg = {b.x - a.x, 0, b.z - a.z};
+  f32 along = 0;
+  while (m.has_dest) {
     ff_motion_process(&m, SPEED, &ff_motion_world);
     if (m.died || m.blocked || m.ground == 2) return false;
+    f32 now = (m.pos.x - a.x) * leg.x + (m.pos.z - a.z) * leg.z;
+    if (m.has_dest && !(now > along)) return false;
+    along = now;
   }
-  return !m.has_dest;
+  return true;
 }
 
 // a leg is clear when the centre line and two lines clearance to either side all pass, so the route keeps off
