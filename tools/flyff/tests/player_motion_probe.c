@@ -487,6 +487,24 @@ int main(void) {
   printf("drag_roty_max %.6f\ndrag_pitch_max %.6f\n", c.roty, ff_camera_pitch(&c));
   ff_camera_drag(&c, 0, -5000);
   printf("drag_roty_min %.6f\n", c.roty);
+  // one held arrow each way, a 10 px vertical drag well inside the pitch clamp, and PageDown after the wheel's -1.5
+  c = ff_camera_start();
+  c.rotx = 100;
+  ff_camera_keys(&c, (FfCameraKeys){.right = true});
+  f32 arrow_right = c.rotx - 100;
+  c.rotx = 100;
+  ff_camera_keys(&c, (FfCameraKeys){.left = true});
+  printf("cam_arrow_yaw %.6f %.6f\n", arrow_right, c.rotx - 100);
+  c = ff_camera_start();
+  c.roty = 0;
+  ff_camera_drag(&c, 0, 10);
+  printf("cam_drag_pitch_10px %.6f\n", c.roty);
+  c = ff_camera_start();
+  ff_camera_wheel(&c, -40);
+  f32 wheeled = c.zoom;
+  ff_camera_keys(&c, (FfCameraKeys){.page_down = true});
+  printf("cam_page_down_from_wheel %.6f %.6f\n", wheeled, c.zoom);
+  printf("cam_planes %.6f %.6f %.6f\n", FF_CAMERA_NEAR, FF_CAMERA_FAR, FF_CAMERA_FOV);
   c = ff_camera_start();
   ff_camera_frame(&c, 0, 4);
   printf("cam_first_eye_z %.6f\n", ff_camera_eye(&c, (v3){0}).z);

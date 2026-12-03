@@ -437,8 +437,9 @@ typedef struct {
   b32 left, right, up, down, page_up, page_down;
 } FfCameraKeys;
 
-// held keys each frame, one after another, each clamped on its own: arrows turn 4 and tilt 2 degrees, PageUp/PageDown
-// zoom 0.6 within 0..7 (WndWorld.cpp:8690-8796), so opposing tilts at a pitch limit do not cancel
+// held keys each frame, one after another, each clamped on its own: arrows turn 4 and tilt 2 degrees, PageUp zooms in
+// 0.6 down to no less than 0 and PageDown out 0.6 up to no more than 7, each bound only in its own direction, so
+// PageDown after the wheel's -1.5 gives -0.9 (WndWorld.cpp:8690-8796); opposing tilts at a pitch limit do not cancel
 static void ff_camera_keys(FfCamera *c, FfCameraKeys k) {
   if (k.left) c->rotx = ff_camera_wrap(c->rotx - 4.0f);
   if (k.right) c->rotx = ff_camera_wrap(c->rotx + 4.0f);

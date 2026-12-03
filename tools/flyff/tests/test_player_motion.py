@@ -344,6 +344,19 @@ class PlayerMotionTests(unittest.TestCase):
         stopping, after, move = self.v["die_after_stop"][0]
         self.assertEqual((stopping, after, move), (1, 0, 0))
 
+    def test_camera_arrows_drag_page_and_planes(self):
+        # arrows turn 4 degrees a frame, a drag tilts 0.2 degrees a pixel below the clamp (WndWorld.cpp:7549-7584,
+        # 8690-8796), PageDown bounds only its own direction (l.8777-8796), and the projection is 45 degrees,
+        # near 0.49 and far 512 (World3D.cpp:50-64, 106)
+        self.assertEqual(self.v["cam_arrow_yaw"][0], [4, -4])
+        self.assertAlmostEqual(self.v["cam_drag_pitch_10px"], 2, places=5)
+        wheeled, zoom = self.v["cam_page_down_from_wheel"][0]
+        self.assertEqual(wheeled, -1.5)
+        self.assertAlmostEqual(zoom, -0.9, places=5)
+        near, far, fov = self.v["cam_planes"][0]
+        self.assertAlmostEqual(near, 0.49, places=6)
+        self.assertEqual((far, fov), (512, 45))
+
     def test_camera_wheel_and_key_clamps(self):
         self.assertEqual(self.v["wheel_one"], 6.5)
         self.assertEqual(self.v["wheel_max"], 7)
