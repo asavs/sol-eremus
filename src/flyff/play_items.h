@@ -55,7 +55,7 @@ static void ff_item_ui_logged(FfItemUi *u, CString event, u32 item, i32 count) {
 }
 
 static FfItemsWearer ff_item_ui_wearer(FfItemUi *u, FfPlay *p) {
-  return (FfItemsWearer){.level = p->level, .job = p->assist ? FF_JOB_ASSIST : FF_JOB_VAGRANT, .sex = FF_SEX_MALE,
+  return (FfItemsWearer){.level = p->level, .job = p->job, .sex = p->sex,
                          .points = {&p->hp, &p->mp, &p->fp}, .max_points = {p->max_hp, p->max_mp, p->max_fp},
                          .now = u->time};
 }

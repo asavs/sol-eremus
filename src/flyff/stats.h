@@ -15,7 +15,7 @@ typedef struct {
 // CDPSrvr::OnModifyStatus on the sim's own character
 static b32 ff_stats_modify(FfPlay *p, i32 str, i32 sta, i32 dex, i32 intl) {
   i32 *const stat[FF_STAT_COUNT] = {&p->strength, &p->stamina, &p->dexterity, &p->intelligence};
-  const i32 add[FF_STAT_COUNT] = {str, sta, dex, intl};
+  const i64 add[FF_STAT_COUNT] = {str, sta, dex, intl};
   if (!ff_stats_spend(&p->stat_points, stat, add)) return false;
   ff_play_pools(p, false);
   log_info("Flaris: modify_status str % sta % dex % int %, % points left", fmt_i32(str), fmt_i32(sta), fmt_i32(dex),

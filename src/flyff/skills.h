@@ -16,7 +16,7 @@ typedef struct {
 
 // CDPSrvr::OnDoUseSkillPoint on the sim's own character; Clean Hit follows its level
 static b32 ff_skills_use_points(FfSkills *sk, FfPlay *p, const i32 *request) {
-  if (!ff_skills_spend(sk->level, &p->skill_points, request)) return false;
+  if (!ff_skills_spend(sk->level, &p->skill_points, request, p->level)) return false;
   for (i32 i = 0; i < FF_JOB_SKILL_COUNT; ++i)
     if (ff_job_skills[i].id == ff_skill_specs[0].id) p->clean_hit = sk->level[i] > 0;
   return true;
@@ -33,14 +33,7 @@ static void ff_skills_open(FfSkills *sk, const FfPlay *p) {
 }
 
 // CWndSkillTreeEx::CheckSkill (WndField.cpp:6608)
-static b32 ff_skills_check(const FfSkills *sk, const FfPlay *p, i32 i) {
-  if (i < 0 || i >= FF_JOB_SKILL_COUNT) return false;
-  const FfJobSkill *k = &ff_job_skills[i];
-  if (p->level < k->req_level) return false;
-  if (k->re_skill1 >= 0 && sk->staged[k->re_skill1] < k->re_level1) return false;
-  if (k->re_skill2 >= 0 && sk->staged[k->re_skill2] < k->re_level2) return false;
-  return true;
-}
+static b32 ff_skills_check(const FfSkills *sk, const FfPlay *p, i32 i) { return ff_skill_allowed(sk->staged, p->level, i); }
 
 // CWndSkillTreeEx::OnLButtonDown focuses an icon only when CheckSkill passes (WndField.cpp:8252)
 static b32 ff_skills_select(FfSkills *sk, const FfPlay *p, i32 i) {

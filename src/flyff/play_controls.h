@@ -3,8 +3,8 @@
 
 // the character the quest rules read and change (CUser on the world server)
 static i32 ff_qh_level(void *c) { return ((FlyffRuntime *)c)->play.level; }
-static i32 ff_qh_job(void *c) { return ((FlyffRuntime *)c)->play.assist ? 3 : 0; }
-static i32 ff_qh_sex(void *c) { (void)c; return 0; }
+static i32 ff_qh_job(void *c) { return ((FlyffRuntime *)c)->play.job; }
+static i32 ff_qh_sex(void *c) { return ((FlyffRuntime *)c)->play.sex; }
 static i64 ff_qh_gold(void *c) { return ff_items_penya(&((FlyffRuntime *)c)->items.items); }
 static i32 ff_qh_exp_percent(void *c) {
   FfPlay *p = &((FlyffRuntime *)c)->play;
@@ -110,25 +110,27 @@ static void ff_town_refused(FlyffRuntime *s, u32 tid, i32 op) {
   CString text = tid == FF_TID_LACKMONEY       ? "You do not have enough Penya."
                  : tid == FF_TID_LACKSPACE     ? "There is no room in your inventory."
                  : tid == FF_TID_QUEST_NOSPACE ? ff_quest_text.no_space
+                 : tid == FF_TID_BANK_PIN      ? "The bank password does not match."
                                                : NULL;
   if (text) ff_hud_message(&s->hud, &s->play, text);
 }
 
-// the server's character over the client's combat state: level, experience, stats, points and job skills
-static void ff_town_character(FlyffRuntime *s, const FfCharacter *c) {
+// the server's character over the client's combat state: level, job, sex, experience, stats, points and job skills
+static void ff_town_character(FlyffRuntime *s, const FfCharacter *c, const FfProgress *g) {
   FfPlay *p = &s->play;
   p->level = c->level;
-  p->xp = c->xp;
+  p->job = c->job, p->sex = c->sex, p->assist = c->job == FF_JOB_ASSIST;
+  p->xp = g->xp;
   p->next_xp = p->level < ff_play_cap(p) ? ff_level_specs[p->level + 1].xp : 0;
   i32 *const stat[FF_STAT_COUNT] = {&p->strength, &p->stamina, &p->dexterity, &p->intelligence};
-  const i32 base[FF_STAT_COUNT] = {c->str, c->sta, c->dex, c->intl};
+  const i32 base[FF_STAT_COUNT] = {g->str, g->sta, g->dex, g->intl};
   for (i32 k = 0; k < FF_STAT_COUNT; ++k) *stat[k] = base[k] + s->items.bonus[k];
-  p->stat_points = c->stat_points;
-  p->skill_points = c->skill_points;
-  p->hp = c->hp, p->mp = c->mp, p->fp = c->fp;
+  p->stat_points = g->stat_points;
+  p->skill_points = g->skill_points;
+  p->hp = c->hp, p->mp = g->mp, p->fp = g->fp;
   FfSkills *sk = &s->build.skills;
   for (i32 i = 0; i < FF_JOB_SKILL_COUNT; ++i) {
-    sk->level[i] = c->skill[i];
+    sk->level[i] = g->skill[i];
     if (ff_job_skills[i].id == ff_skill_specs[0].id) p->clean_hit = sk->level[i] > 0;
   }
   if (!sk->warning) ff_skills_open(sk, p);
@@ -209,10 +211,11 @@ static void ff_town_client(FlyffRuntime *s) {
   const FfBank *bank = ecs_component_get(s->ecs, own, FfBank);
   const FfGear *gear = ecs_component_get(s->ecs, own, FfGear);
   const FfCharacter *character = ecs_component_get(s->ecs, own, FfCharacter);
+  const FfProgress *progress = ecs_component_get(s->ecs, own, FfProgress);
   const FfQuestLog *log = ecs_component_get(s->ecs, own, FfQuestLog);
   const FfDrops *drops = ecs_component_get(s->ecs, own, FfDrops);
   const FfFeed *feed = ecs_component_get(s->ecs, own, FfFeed);
-  if (!in || !body || !purse || !bank || !gear || !character || !log || !drops || !feed) return;
+  if (!in || !body || !purse || !bank || !gear || !character || !progress || !log || !drops || !feed) return;
   if (!s->seen.joined) {
     // a returning character stands where it left
     s->seen.joined = true;
@@ -243,19 +246,28 @@ static void ff_town_client(FlyffRuntime *s) {
   }
   for (u32 i = 0; i < FF_TOWN_DROPS; ++i) s->seen.drops[i] = drops->serial[i];
   ff_town_mobs_client(s);
-  if (s->tutorial.completed > MAX(s->seen.tutorial, character->tutorial)) {
+  // a returning character's guide resumes after the chapter the server kept, which the quest precheck reads
+  if (progress->tutorial > s->tutorial.completed)
+    ff_tutorial_start(&s->tutorial, character->level, progress->tutorial, s->tutorial.mode, s->tutorial.family);
+  if (s->tutorial.completed > MAX(s->seen.tutorial, progress->tutorial)) {
     s->seen.tutorial = s->tutorial.completed;
     ff_town_ask(&s->asks, FF_REQ_TUTORIAL, (u32)s->tutorial.completed, 0, 0, 0);
   }
   b32 refused = false;
+  u32 refused_op = 0;
   for (u32 n = MAX(s->seen.feed_seq, feed->seq > FF_TOWN_FEED ? feed->seq - FF_TOWN_FEED : 0); n < feed->seq; ++n) {
     u32 at = n % FF_TOWN_FEED;
     if (feed->kind[at] == FF_FEED_ITEM) ff_item_ui_logged(&s->items, feed->b[at] > 0 ? "item_add" : "item_remove", feed->a[at], feed->b[at] > 0 ? feed->b[at] : -feed->b[at]);
     if (feed->kind[at] == FF_FEED_PENYA) ff_item_ui_logged(&s->items, "penya", 0, feed->b[at]);
     if (feed->kind[at] == FF_FEED_LEVEL) ff_play_emit(&s->play, ff_player_spec.id, FF_CUE_LEVEL, NULL, 0);
     if (feed->kind[at] == FF_FEED_USED) ff_item_ui_used(&s->items, feed->a[at]);
+    if (feed->kind[at] == FF_FEED_REVIVED) {
+      s->focus = s->play.position = body->pos;
+      s->navigating = false;
+      ff_play_revived(&s->play);
+    }
     if (feed->kind[at] == FF_FEED_REFUSED) {
-      refused = true, ff_town_refused(s, feed->a[at], feed->b[at]);
+      refused = true, refused_op = (u32)feed->b[at], ff_town_refused(s, feed->a[at], feed->b[at]);
       for (FfPlayCoin *c = s->play.coins; c; c = c->next) c->asked = false;
     }
     if (feed->kind[at] == FF_FEED_QUEST)
@@ -273,9 +285,10 @@ static void ff_town_client(FlyffRuntime *s) {
     s->seen.quests = *log;
     ff_town_quests_load(&s->quests, log, s->quests.host);
   }
-  if (refused || memcmp(&s->seen.character, character, sizeof *character) || s->play.xp != character->xp) {
-    s->seen.character = *character;
-    ff_town_character(s, character);
+  ff_npc_quest_answer(&s->town, &s->applets, refused_op);
+  if (refused || memcmp(&s->seen.character, character, sizeof *character) || memcmp(&s->seen.progress, progress, sizeof *progress)) {
+    s->seen.character = *character, s->seen.progress = *progress;
+    ff_town_character(s, character, progress);
   }
 }
 
@@ -287,6 +300,7 @@ static void ff_play_start_session(FlyffRuntime *s, b32 assist) {
   s->player_seq = 0;
   ff_play_init(&s->play, s->assets);
   ff_play_preset(&s->play, assist);
+  s->play.job = assist ? FF_JOB_ASSIST : FF_JOB_VAGRANT, s->play.sex = FF_SEX_MALE;
   s->play.on_cue = ff_game_cue;
   s->play.cue_context = s;
   s->play.remote = s->net != NULL;
@@ -369,7 +383,8 @@ static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_ov
   for (u32 i=0; i<KEY_MAX; i++) {
     if (in->buttons[i].pressed_this_frame) { ff_media_audio_gesture(&s->media); break; }
   }
-  if (in->buttons[KEY_F10].pressed_this_frame) s->hud.confirm_reset = !s->hud.confirm_reset;
+  // the training class switch is local play only: the server owns a network character's job
+  if (in->buttons[KEY_F10].pressed_this_frame && !s->net) s->hud.confirm_reset = !s->hud.confirm_reset;
   if (in->buttons[KEY_ESCAPE].pressed_this_frame) {
     ff_interact_cancel(&s->interact);
     s->hud.confirm_reset = s->navigating = false;
@@ -381,6 +396,8 @@ static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_ov
       ff_equipment_release(s->ecs,s->assets,&s->equipped);
       ff_play_destroy(p,s->ecs,s->assets);
       ff_play_start_session(s,assist);
+    } else if (p->hp <= 0 && s->net) {
+      ff_town_ask(&s->asks, FF_REQ_REVIVE, 0, 0, 0, 0);
     } else if (p->hp <= 0) {
       ff_play_revive(p);
       s->focus = ff_play_revival;
@@ -533,7 +550,10 @@ clicked:
       ff_interact_click(&s->interact,p,(FfPick){.mob=p->target});
     }
     for (i32 i=0; i<4; i++) {
-      if (walk && in->buttons[KEY_1+i].pressed_this_frame) ff_play_allocate(p,i);
+      if (!walk || !in->buttons[KEY_1+i].pressed_this_frame) continue;
+      if (s->net && p->hp > 0 && p->stat_points > 0)
+        ff_town_ask(&s->asks, FF_REQ_STATS, i == 0, i == 1, i == 2, i == 3);
+      else if (!s->net) ff_play_allocate(p,i);
     }
   }
   if (p->target >= 0 && p->hp > 0 && p->player_motion && ff_play_movement_locked(p) &&

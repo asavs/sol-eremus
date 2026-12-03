@@ -147,7 +147,7 @@ static b32 ff_build_click(FfBuild *b, FfApplets *a, FfPlay *p, f32 x, f32 y) {
 
 // per frame, before the applets take input: window open edges reset the staging, closed dialogs answer no
 static void ff_build_input(FfBuild *b, FfApplets *a, FfPlay *p, InputSystem *in, f32 dt, b32 clicks) {
-  ff_buffs_tick(&b->buffs, p, dt);
+  if (!p->remote) ff_buffs_tick(&b->buffs, p, dt);
   b32 character = ff_applet_find_open(a, ff_build_window("APP_CHARACTER3"), NULL) >= 0;
   b32 skill = ff_applet_find_open(a, ff_build_window("APP_SKILL3"), NULL) >= 0;
   if (character && !b->character_open) {

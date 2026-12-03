@@ -24,4 +24,5 @@ void test_app_register(void) {
   REGISTER_TEST_MULTICORE(test_ff_town_capacity);
   REGISTER_TEST_MULTICORE(test_ff_town_critical);
   REGISTER_TEST_MULTICORE(test_ff_town_shared_kill);
+  REGISTER_TEST_MULTICORE(test_ff_town_character);
 }

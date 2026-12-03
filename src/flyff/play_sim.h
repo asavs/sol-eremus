@@ -49,6 +49,7 @@ typedef struct {
   i32 attack_min, attack_max, defense;
   i64 xp, next_xp, earned_xp;
   b32 clean_hit;
+  i32 job, sex; // the character's, as the quest and item rules read them
   b32 remote; // the server owns the mobs, the pools and every hit: the sim only animates what it replicates
   void (*on_strike)(void *context, i32 mob, u32 serial, i32 slot);
   u32 weapon_id, motion_seq, kills, impacts;
@@ -353,13 +354,18 @@ static void ff_play_receive(FfPlay *s, FfPlayMob *m) {
   }
 }
 
-static void ff_play_revive(FfPlay *s) {
-  if (s->hp>0) return;
+// what a revival clears of the player's presentation; network play gets the pools and the place from the server
+static void ff_play_revived(FfPlay *s) {
   s->pending_slot = s->target = -1;
-  ff_play_weapon(s, s->weapon_min, s->weapon_max);
-  s->defense = ff_play_defense(s);
   s->player_motion = NULL;
   s->attack_ready = s->time;
+}
+
+static void ff_play_revive(FfPlay *s) {
+  if (s->hp>0) return;
+  ff_play_revived(s);
+  ff_play_weapon(s, s->weapon_min, s->weapon_max);
+  s->defense = ff_play_defense(s);
   s->position = ff_play_revival;
   s->hp = MAX(1,s->max_hp/5);
   s->mp = s->max_mp/5;

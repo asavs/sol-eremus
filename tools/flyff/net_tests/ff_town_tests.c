@@ -35,6 +35,7 @@ typedef struct FtClient {
   NetTick input_tick;
   u64 guest;      // the guest key this client's profile keeps
   b32 guest_sent;
+  u32 feed_seq;   // the feed entries this client has read
 } FtClient;
 
 typedef struct FtSim {
@@ -76,7 +77,7 @@ hz_internal void ft_client_open(FtSim *s, u32 k, u32 client_id, u64 guest) {
   c->pos = c->goal = (v3){0};
   c->asks = (FfTownAsks){0};
   c->input_tick = 0;
-  c->guest = guest, c->guest_sent = false;
+  c->guest = guest, c->guest_sent = false, c->feed_seq = 0;
 }
 
 hz_internal FtSim *ft_create(CString roster) {
@@ -215,7 +216,11 @@ hz_internal void ft_client_frame(FtSim *s, u32 k) {
     if (own && tick && tick != c->input_tick) {
       c->input_tick = tick;
       FfInput *in = ecs_component_get_mut(c->w, own, FfInput);
+      const FfFeed *feed = ecs_component_get(c->w, own, FfFeed);
       if (c->pos.x == 0 && c->pos.z == 0) c->pos = c->goal = ecs_component_get(c->w, own, FfBody)->pos;
+      // as ff_town_client: a revival stands the character where the server put it
+      for (; c->feed_seq < feed->seq; ++c->feed_seq)
+        if (feed->kind[c->feed_seq % FF_TOWN_FEED] == FF_FEED_REVIVED) c->pos = c->goal = ecs_component_get(c->w, own, FfBody)->pos;
       v3 to = v3_sub(c->goal, c->pos);
       f32 d = v3_length(to);
       c->pos = d <= FT_STEP ? c->goal : v3_add(c->pos, v3_scale(to, FT_STEP / d));
@@ -407,8 +412,7 @@ hz_internal void ft_tutorial_quests(FtSim *s, u32 k) {
   }
   if (is_main_thread()) {
     // +4, +5 and +5 experience: exactly level 2's 14 (expTable.inc:5-7)
-    const FfCharacter *c = FT_SERVER(s, k, FfCharacter);
-    test_check_true(c->level == 2 && c->xp == 0);
+    test_check_true(FT_SERVER(s, k, FfCharacter)->level == 2 && FT_SERVER(s, k, FfProgress)->xp == 0);
   }
   lane_sync();
 }
@@ -446,7 +450,8 @@ void test_ff_town_refusals(void) {
     test_check_true(before.penya == 0 && ft_bag_count(&before, ff_item_id("II_GEN_FOO_INS_LOLLIPOP")) == 3);
     // BASE_VALUE_TBL: four 15s and full pools
     const FfCharacter *c = FT_SERVER(s, 0, FfCharacter);
-    test_check_true(c->level == 1 && c->str == 15 && c->sta == 15 && c->dex == 15 && c->intl == 15 && c->hp > 0);
+    const FfProgress *g = FT_SERVER(s, 0, FfProgress);
+    test_check_true(c->level == 1 && g->str == 15 && g->sta == 15 && g->dex == 15 && g->intl == 15 && c->hp > 0);
   }
   lane_sync();
   ft_ask(s, 0, FF_REQ_BUY, (u32)luda, (u32)sword, 0, 1);
@@ -514,6 +519,7 @@ void test_ff_town_vagrant(void) {
   local_shared i32 luda, stock_boots;
   local_shared FfPurse kept;
   local_shared FfCharacter grown;
+  local_shared FfProgress grown_progress;
   if (is_main_thread()) {
     s = ft_create(NULL);
     ft_client_open(s, 0, 3001u, 0x9e3779b97f4a7c15ull * 3001u);
@@ -525,21 +531,26 @@ void test_ff_town_vagrant(void) {
   lane_sync();
   ft_run(s, 60);
   ft_tutorial_quests(s, 0);
-  local_shared FfCharacter c0;
-  if (is_main_thread()) c0 = *FT_SERVER(s, 0, FfCharacter);
+  local_shared FfProgress c0;
+  if (is_main_thread()) c0 = *FT_SERVER(s, 0, FfProgress);
   lane_sync();
   ft_ask(s, 0, FF_REQ_STATS, 1, 0, 0, 0);
   ft_ask(s, 0, FF_REQ_STATS, 0, 0, 0, 1000);
   ft_ask(s, 0, FF_REQ_SKILLS, 1, 0, 0, 0);
   if (is_main_thread()) {
-    const FfCharacter *c = FT_SERVER(s, 0, FfCharacter);
+    const FfProgress *c = FT_SERVER(s, 0, FfProgress);
     test_check_true(c0.str == 15 && c0.stat_points > 0 && c0.skill_points >= ff_job_skills[0].points);
     test_check_true(c->str == 16 && c->intl == 15 && c->stat_points == c0.stat_points - 1);
-    test_check_true(c->skill[0] == 1 && c->skill_points == c0.skill_points - ff_job_skills[0].points);
+    // Clean Hit's dwReqDisLV is 3 (CheckSkill, WndField.cpp:6622): refused at level 2, nothing spent
+    test_check_true(ff_job_skills[0].req_level == 3 && ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_INVALID);
+    test_check_true(c->skill[0] == 0 && c->skill_points == c0.skill_points);
   }
   lane_sync();
   ft_run(s, 10);
-  if (is_main_thread()) test_check_true(memcmp(FT_CLIENT(s, 0, FfCharacter), FT_SERVER(s, 0, FfCharacter), sizeof(FfCharacter)) == 0);
+  if (is_main_thread()) {
+    test_check_true(memcmp(FT_CLIENT(s, 0, FfCharacter), FT_SERVER(s, 0, FfCharacter), sizeof(FfCharacter)) == 0);
+    test_check_true(memcmp(FT_CLIENT(s, 0, FfProgress), FT_SERVER(s, 0, FfProgress), sizeof(FfProgress)) == 0);
+  }
   lane_sync();
   ft_buy_sword(s, 0);
   local_shared i32 slot;
@@ -604,8 +615,7 @@ void test_ff_town_vagrant(void) {
     test_check_true(seen && seen->state == FF_TOWN_MOB_CORPSE);
     // DoDie at level 2 on a level-1 mob: 2 experience times 0.7, truncated (Mover.cpp:5992-6025), and a sure drop of
     // 6, 7 or 8 Penya where it fell
-    const FfCharacter *c = FT_SERVER(s, 0, FfCharacter);
-    test_check_true(c->level == 2 && c->xp == 1);
+    test_check_true(FT_SERVER(s, 0, FfCharacter)->level == 2 && FT_SERVER(s, 0, FfProgress)->xp == 1);
     const FfDrops *d = FT_SERVER(s, 0, FfDrops);
     drop = 0;
     for (u32 i = 0; i < FF_TOWN_DROPS; ++i)
@@ -643,7 +653,7 @@ void test_ff_town_vagrant(void) {
   if (is_main_thread()) {
     test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_LACKSPACE);
     test_check_true(memcmp(FT_SERVER(s, 0, FfPurse), &kept, sizeof kept) == 0);
-    grown = *FT_SERVER(s, 0, FfCharacter);
+    grown = *FT_SERVER(s, 0, FfCharacter), grown_progress = *FT_SERVER(s, 0, FfProgress);
   }
   lane_sync();
   ft_leave(s, 0);
@@ -658,6 +668,8 @@ void test_ff_town_vagrant(void) {
     test_check_true(memcmp(FT_CLIENT(s, 0, FfPurse), &kept, sizeof kept) == 0);
     test_check_true(memcmp(FT_SERVER(s, 0, FfCharacter), &grown, sizeof grown) == 0);
     test_check_true(memcmp(FT_CLIENT(s, 0, FfCharacter), &grown, sizeof grown) == 0);
+    test_check_true(memcmp(FT_SERVER(s, 0, FfProgress), &grown_progress, sizeof grown_progress) == 0);
+    test_check_true(memcmp(FT_CLIENT(s, 0, FfProgress), &grown_progress, sizeof grown_progress) == 0);
     test_check_true(FT_CLIENT(s, 0, FfGear)->item[FF_PARTS_RWEAPON] == sword);
     test_check_true(ft_quest_done(FT_CLIENT(s, 0, FfQuestLog), ff_quest_id("QUEST_TUTORIAL03")));
     test_check_true(v3_distancesq(FT_SERVER(s, 0, FfBody)->pos, ff_npcs[luda].position) < FF_TOWN_MENU_RANGE_SQ);
@@ -666,7 +678,11 @@ void test_ff_town_vagrant(void) {
   lane_sync();
 }
 
-// two players: the other sees the avatar and its gear, never its purse, bank, quest log or feed
+// true when a ghost on another client has no such component, or only its zeroes
+#define FT_HIDDEN(w, e, T) (!ecs_component_get((w), (e), T) || !memcmp(ecs_component_get((w), (e), T), &(T){0}, sizeof(T)))
+
+// two players, the first through the tutorial quests and a stat point: the other sees its avatar, gear, level and hit
+// points, never its purse, bank, quest log, feed or progression
 void test_ff_town_privacy(void) {
   local_shared FtSim *s;
   if (is_main_thread()) {
@@ -676,7 +692,13 @@ void test_ff_town_privacy(void) {
   }
   lane_sync();
   ft_run(s, 120);
+  ft_tutorial_quests(s, 0);
+  ft_ask(s, 0, FF_REQ_STATS, 0, 1, 0, 0);
+  ft_run(s, 30);
   if (is_main_thread()) {
+    const FfProgress *own = FT_CLIENT(s, 0, FfProgress);
+    test_check_true(own && own->tutorial == 16 && own->sta == 16 && own->skill_points > 0 && own->mp > 0);
+    test_check_true(FT_CLIENT(s, 0, FfQuestLog)->done_count == 3 && FT_CLIENT(s, 0, FfPurse)->penya == 1600);
     u32 ghost = ecs_component_get(s->sw, ft_avatar(s, 0), NetGhost)->id;
     EcsEntity other = 0;
     ecs_query_foreach(ecs_query(s->c[1].w, EcsIn(NetGhost), EcsWith(FfBody)), it) {
@@ -685,9 +707,12 @@ void test_ff_town_privacy(void) {
         if (g[i].id == ghost) other = it.entities[i];
     }
     test_check_true(other != 0);
-    test_check_true(ecs_component_get(s->c[1].w, other, FfGear) != NULL);
-    test_check_true(!ecs_component_get(s->c[1].w, other, FfPurse) || !memcmp(ecs_component_get(s->c[1].w, other, FfPurse), &(FfPurse){0}, sizeof(FfPurse)));
-    test_check_true(!ecs_component_get(s->c[1].w, other, FfQuestLog) || ecs_component_get(s->c[1].w, other, FfQuestLog)->done_count == 0);
+    EcsWorld *w = s->c[1].w;
+    test_check_true(ecs_component_get(w, other, FfGear) != NULL);
+    const FfCharacter *seen = ecs_component_get(w, other, FfCharacter);
+    test_check_true(seen && seen->level == 2 && seen->hp == FT_SERVER(s, 0, FfCharacter)->hp && seen->max_hp > 0);
+    test_check_true(FT_HIDDEN(w, other, FfProgress) && FT_HIDDEN(w, other, FfPurse) && FT_HIDDEN(w, other, FfBank));
+    test_check_true(FT_HIDDEN(w, other, FfQuestLog) && FT_HIDDEN(w, other, FfFeed) && FT_HIDDEN(w, other, FfDrops));
     test_check_true(ecs_component_get(s->c[0].w, ft_own(s, 0), FfPurse)->item[0] != 0);
     ft_destroy(s);
   }
@@ -891,7 +916,7 @@ void test_ff_town_capacity(void) {
     test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) != 0);
     test_check_true(memcmp(FT_SERVER(s, 0, FfPurse), &before, sizeof before) == 0 && before.penya == 0);
     test_check_true(memcmp(FT_SERVER(s, 0, FfQuestLog), &log_before, sizeof log_before) == 0);
-    test_check_true(FT_SERVER(s, 0, FfCharacter)->xp == 0);
+    test_check_true(FT_SERVER(s, 0, FfProgress)->xp == 0);
     // setup: every other roster slot taken by a saved guest
     FfRoster *r = ecs_resource_get_mut(s->sw, FfRoster);
     for (u32 i = r->count; i < FF_TOWN_ROSTER; ++i) {
@@ -929,12 +954,12 @@ void test_ff_town_critical(void) {
     *f = (FfTownFight){.dice = 1u};
     u32 crits = 0, hits = 0;
     for (u32 i = 0; i < 10000; ++i) {
-      FfTownHit h = {.fighter = {.level = save.character.level, .strength = save.character.str, .stamina = save.character.sta,
-                                 .dexterity = save.character.dex, .intelligence = save.character.intl}};
+      FfTownHit h = {.fighter = {.level = save.character.level, .strength = save.progress.str, .stamina = save.progress.sta,
+                                 .dexterity = save.progress.dex, .intelligence = save.progress.intl}};
       hits += ff_town_swing(f, &h, &ff_mob_specs[0]) > 0;
       crits += h.fighter.critical;
     }
-    test_check_true(save.character.dex == 15);
+    test_check_true(save.progress.dex == 15);
     test_check_true(hits > 5000 && crits >= 40 && crits <= 200);
     tctx_temp_allocator_end(ta);
   }
@@ -982,14 +1007,101 @@ void test_ff_town_shared_kill(void) {
     test_check_true(hit[0] > 0 && hit[1] > 0 && hit[0] + hit[1] == e->total && e->total >= ff_mob_specs[0].hp);
     u32 top = hit[1] > hit[0];
     for (u32 k = 0; k < 2; ++k) {
-      const FfCharacter *c = FT_SERVER(s, k, FfCharacter);
       i64 share = (i64)((f32)ff_mob_specs[0].xp * ((f32)hit[k] / (f32)e->total));
-      test_check_true(c->level == 1 && c->xp == share);
+      test_check_true(FT_SERVER(s, k, FfCharacter)->level == 1 && FT_SERVER(s, k, FfProgress)->xp == share);
       const FfDrops *d = FT_SERVER(s, k, FfDrops);
       u32 drops = 0;
       for (u32 i = 0; i < FF_TOWN_DROPS; ++i) drops += d->serial[i] != 0;
       test_check_true(drops == (k == top ? 1u : 0u));
     }
+    ft_destroy(s);
+  }
+  lane_sync();
+}
+
+// the character's own requests: the guide chapter only rises and stops at the last, stat words that would overflow
+// or pass the points pay nothing, a skill short of its level or prerequisite is refused, a living character cannot
+// revive and a dead one revives at the lodestar with a fifth of its pools, and attack mode holds standing recovery
+void test_ff_town_character(void) {
+  local_shared FtSim *s;
+  local_shared FfProgress before;
+  if (is_main_thread()) {
+    s = ft_create(NULL);
+    ft_client_open(s, 0, 4001u, 0x9e3779b97f4a7c15ull * 4001u);
+  }
+  lane_sync();
+  ft_run(s, 60);
+  ft_tutorial_quests(s, 0);
+  ft_ask(s, 0, FF_REQ_TUTORIAL, 5, 0, 0, 0);
+  ft_ask(s, 0, FF_REQ_TUTORIAL, 17, 0, 0, 0);
+  if (is_main_thread()) {
+    test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_INVALID);
+    test_check_true(FT_SERVER(s, 0, FfProgress)->tutorial == 16 && FT_CLIENT(s, 0, FfProgress)->tutorial == 16);
+    before = *FT_SERVER(s, 0, FfProgress);
+    test_check_true(before.stat_points > 0);
+  }
+  lane_sync();
+  // two words whose i32 sum wraps negative, a negative word, and one point more than the character has
+  ft_ask(s, 0, FF_REQ_STATS, 0x7fffffffu, 0x7fffffffu, 0, 0);
+  ft_ask(s, 0, FF_REQ_STATS, 0xffffffffu, 2, 0, 0);
+  ft_ask(s, 0, FF_REQ_STATS, (u32)before.stat_points + 1u, 0, 0, 0);
+  if (is_main_thread()) {
+    test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_INVALID);
+    test_check_true(memcmp(FT_SERVER(s, 0, FfProgress), &before, sizeof before) == 0);
+    test_check_true(memcmp(FT_CLIENT(s, 0, FfProgress), &before, sizeof before) == 0);
+  }
+  lane_sync();
+  ft_ask(s, 0, FF_REQ_STATS, (u32)before.stat_points, 0, 0, 0);
+  if (is_main_thread()) {
+    const FfProgress *g = FT_CLIENT(s, 0, FfProgress);
+    test_check_true(g->str == before.str + before.stat_points && g->stat_points == 0);
+    // setup: level 5 and points for Brandish (dwReqDisLV 5, dwReSkill1 Clean Hit at 3)
+    ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfCharacter)->level = 5;
+    ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfProgress)->skill_points = 20;
+    test_check_true(ff_job_skills[1].req_level == 5 && ff_job_skills[1].re_skill1 == 0 && ff_job_skills[1].re_level1 == 3);
+  }
+  lane_sync();
+  ft_ask(s, 0, FF_REQ_SKILLS, 0, 1, 0, 0);
+  if (is_main_thread()) {
+    test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_INVALID);
+    test_check_true(FT_SERVER(s, 0, FfProgress)->skill[1] == 0 && FT_SERVER(s, 0, FfProgress)->skill_points == 20);
+  }
+  lane_sync();
+  ft_ask(s, 0, FF_REQ_SKILLS, 3, 1, 0, 0);
+  if (is_main_thread()) {
+    const FfProgress *g = FT_CLIENT(s, 0, FfProgress);
+    test_check_true(g->skill[0] == 3 && g->skill[1] == 1 && g->skill_points == 20 - 3 * ff_job_skills[0].points - ff_job_skills[1].points);
+  }
+  lane_sync();
+  local_shared FfCharacter alive;
+  if (is_main_thread()) alive = *FT_SERVER(s, 0, FfCharacter);
+  lane_sync();
+  ft_ask(s, 0, FF_REQ_REVIVE, 0, 0, 0, 0);
+  if (is_main_thread()) {
+    test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_INVALID);
+    test_check_true(memcmp(FT_SERVER(s, 0, FfCharacter), &alive, sizeof alive) == 0);
+    // setup: the character dead where it stands (mob retaliation is not in this test)
+    ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfCharacter)->hp = 0;
+  }
+  lane_sync();
+  ft_ask(s, 0, FF_REQ_REVIVE, 0, 0, 0, 0);
+  if (is_main_thread()) {
+    // fRate 0.2 of each maximum (OnRevivalLodestar, DPSrvr.cpp:1096,1124-1133), at the revival point
+    const FfCharacter *c = FT_SERVER(s, 0, FfCharacter);
+    test_check_true(c->max_hp > 5 && c->hp == (i32)(c->max_hp * 0.2f) && FT_CLIENT(s, 0, FfCharacter)->hp == c->hp);
+    test_check_true(v3_distancesq(FT_SERVER(s, 0, FfBody)->pos, ff_play_revival) < 1.0f);
+    test_check_true(v3_distancesq(FT_CLIENT(s, 0, FfBody)->pos, ff_play_revival) < 1.0f);
+    // setup: struck a moment ago (OnDamaged sets m_nAtkCnt, AttackArbiter.cpp:756) at 1 HP
+    ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfCharacter)->hp = 1;
+    ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfAvatar)->attack_mode = ft_server_now(s) + FF_TOWN_ATTACK_MODE;
+  }
+  lane_sync();
+  ft_run(s, 9 * 60);
+  if (is_main_thread()) test_check_true(FT_SERVER(s, 0, FfCharacter)->hp == 1);
+  lane_sync();
+  ft_run(s, 5 * 60);
+  if (is_main_thread()) {
+    test_check_true(FT_SERVER(s, 0, FfCharacter)->hp > 1);
     ft_destroy(s);
   }
   lane_sync();

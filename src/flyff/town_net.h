@@ -38,6 +38,9 @@ enum {
   FF_REQ_SKILLS,      // a..d the job skills' new levels (OnDoUseSkillPoint)
   FF_REQ_TUTORIAL,    // a the guide chapter reached (OnTutorialState)
   FF_REQ_GUEST,       // a, b the low and high half of the guest key this browser or machine keeps
+  FF_REQ_REVIVE,      // a dead character back at the lodestar (OnRevivalLodestar)
+  FF_REQ_BANK_OPEN,   // a npc, b the PIN's four digits as a number (OnOpenBankWnd, OnConfirmBank)
+  FF_REQ_BANK_CLOSE,  // (OnCloseBankWnd)
   FF_REQ_COUNT,
 };
 
@@ -51,6 +54,7 @@ enum {
   FF_FEED_QUEST,       // a quest, b FF_QS_* it reached
   FF_FEED_EQUIP,       // a item, b part
   FF_FEED_USED,        // a the consumable spent: its heal lands on the client's pools
+  FF_FEED_REVIVED,     // the character stands at the lodestar again
 };
 
 // the refusals the server reports (the TID a v15 client shows)
@@ -68,6 +72,8 @@ enum {
   FF_TID_BUSY,              // the character is already playing on another connection
   FF_TID_FULL,              // the roster has no room for a new character
   FF_TID_KEY,               // the session named no usable key
+  FF_TID_BANK_PIN,          // AddconfirmBankPass(0): the bank password does not match
+  FF_TID_BANK_CLOSED,       // a bank request with no bank open at that banker
 };
 
 // a connection before it plays: it names its key, the server binds it to a character or says why not
@@ -102,6 +108,8 @@ typedef struct FfBank {
   u32 item[FF_TOWN_BANK];
   i32 count[FF_TOWN_BANK];
   i32 hitpoint[FF_TOWN_BANK];
+  u32 open;   // CUser::m_bBank: the banker's npc + 1 while the server holds a bank session, else 0
+  b32 locked; // the bank PIN is not 0000, so opening asks for it (OnOpenBankWnd, DPSrvr.cpp:3216)
 } FfBank;
 
 // what the avatar wears: every viewer draws it
@@ -114,19 +122,27 @@ typedef struct FfGear {
   i32 hitpoint[FF_TOWN_PARTS];
 } FfGear;
 
-// level, experience and the points a level gives
+// what every viewer draws of a character: its level, job, sex and hit points
 ECS_COMPONENT_TYPEDEF(FfCharacter);
 HZ_REFLECT()
 NET_COMPONENT()
 typedef struct FfCharacter {
   i32 level, job, sex;
+  i32 hp, max_hp;
+} FfCharacter;
+
+// experience, the points a level gives, stats, skills, mana, fatigue and the guide: its owner only
+ECS_COMPONENT_TYPEDEF(FfProgress);
+HZ_REFLECT()
+NET_COMPONENT(.owner = NET_OWNER_ONLY)
+typedef struct FfProgress {
   i64 xp;
   i32 stat_points, skill_points;
   i32 str, sta, dex, intl;
   i32 skill[FF_TOWN_SKILLS];
-  i32 hp, mp, fp;
+  i32 mp, fp;
   i32 tutorial; // CMover::m_nTutorialState
-} FfCharacter;
+} FfProgress;
 
 // CMover::m_aQuest and m_aCompleteQuest, its owner only
 ECS_COMPONENT_TYPEDEF(FfQuestLog);
@@ -199,6 +215,10 @@ typedef struct FfAvatar {
   u64 rng;
   f64 attack_ready; // when the next swing may land
   f64 recovery_at;  // the next three-second recovery
+  f64 attack_mode;  // until when IsAttackMode holds: no standing recovery before it (Mover.cpp:8384-8405)
+  u32 bank_pin;     // CUser::m_szBankPass as a number, 0 for the default 0000
+  u32 bank_npc;     // the banker npc + 1 of the open bank session, 0 when none
+  b32 replaced;     // the server moved it (REPLACE): inputs from the old place count only once one is near the new
 } FfAvatar;
 
 // a spawn region's mob: the server owns its life; every viewer animates what changes
@@ -219,6 +239,7 @@ typedef struct FfAvatarGhost {
   FfBody body;
   FfGear gear;
   FfCharacter character;
+  FfProgress progress;
   FfPurse purse;
   FfBank bank;
   FfQuestLog quests;

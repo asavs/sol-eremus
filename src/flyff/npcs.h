@@ -38,6 +38,8 @@ typedef struct {
   FfQuests *quests;
   FfTownAsks *asks;
   u32 quest;
+  u32 waiting_op, waiting_quest; // the quest request the dialog waits on: its lines follow the server's answer
+  i32 waiting_depth;
   FfNpcKey answers[FF_NPC_ANSWERS];
   i32 answer_count, answer_hover;
   FfNpcQuestRow rows[2][FF_QUEST_LIST_MAX];
@@ -245,24 +247,44 @@ static void ff_npc_quest_end(FfNpcs *n, FfApplets *a, u32 quest, b32 butt_ok, i3
   else ff_npc_run(n, a, new_quest ? "#yesQuest" : "#noQuest", 0, depth + 1);
 }
 
-// __QuestBeginYes (ScriptHelper.cpp L756-840)
+// __QuestBeginYes (ScriptHelper.cpp L756-840): the server begins the quest; ff_npc_quest_answer says the rest
 static void ff_npc_quest_begin_yes(FfNpcs *n, FfApplets *a, u32 quest, i32 depth) {
   FfQuests *q = n->quests;
-  if (!q || !ff_quest_begin_condition(q, quest)) return;
-  ff_npc_say_quest(n, quest, FF_QSAY_BEGIN_YES);
+  UNUSED(a);
+  if (!q || n->waiting_op || !ff_quest_begin_condition(q, quest)) return;
   ff_town_ask(n->asks, FF_REQ_QUEST_BEGIN, (u32)n->dialog_npc, quest, 0, 0);
-  ff_npc_remove_all_keys(n);
-  ff_npc_run(n, a, "#addKey", 0, depth + 1);
-  ff_npc_send_quest_lists(n, false, &n->lists);
-  ff_npc_run(n, a, "#questBeginYes", quest, depth + 1);
+  n->waiting_op = FF_REQ_QUEST_BEGIN, n->waiting_quest = quest, n->waiting_depth = depth;
 }
 
 // __QuestEndComplete (ScriptHelper.cpp L848-880): the server runs __EndQuest; TID_QUEST_NOINVENTORYSPACE comes back
 // as a refusal
 static void ff_npc_quest_end_complete(FfNpcs *n, FfApplets *a, u32 quest, i32 depth) {
   FfQuests *q = n->quests;
-  if (!q || !ff_quest_get(q, quest) || ff_quest_complete(q, quest) || !ff_quest_end_condition(q, quest)) return;
+  UNUSED(a);
+  if (!q || n->waiting_op || !ff_quest_get(q, quest) || ff_quest_complete(q, quest) || !ff_quest_end_condition(q, quest)) return;
   ff_town_ask(n->asks, FF_REQ_QUEST_END, (u32)n->dialog_npc, quest, 0, 0);
+  n->waiting_op = FF_REQ_QUEST_END, n->waiting_quest = quest, n->waiting_depth = depth;
+}
+
+// the server's answer to the quest request the dialog sent: once the quest log shows the quest begun or completed the
+// dialog says what __QuestBeginYes or __QuestEndComplete says next; a refusal says nothing more (its text is the HUD's)
+static void ff_npc_quest_answer(FfNpcs *n, FfApplets *a, u32 refused_op) {
+  FfQuests *q = n->quests;
+  if (!n->waiting_op || !q) return;
+  u32 quest = n->waiting_quest, op = n->waiting_op;
+  i32 depth = n->waiting_depth;
+  b32 accepted = op == FF_REQ_QUEST_BEGIN ? ff_quest_get(q, quest) != NULL : ff_quest_complete(q, quest);
+  if (!accepted && refused_op != op) return;
+  n->waiting_op = 0;
+  if (!accepted || n->dialog_npc < 0) return;
+  if (op == FF_REQ_QUEST_BEGIN) {
+    ff_npc_say_quest(n, quest, FF_QSAY_BEGIN_YES);
+    ff_npc_remove_all_keys(n);
+    ff_npc_run(n, a, "#addKey", 0, depth + 1);
+    ff_npc_send_quest_lists(n, false, &n->lists);
+    ff_npc_run(n, a, "#questBeginYes", quest, depth + 1);
+    return;
+  }
   ff_npc_run(n, a, "#questEndComplete", quest, depth + 1);
   ff_npc_quest_end(n, a, quest, true, depth);
 }
