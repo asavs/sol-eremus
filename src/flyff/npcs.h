@@ -49,6 +49,8 @@ typedef struct {
   f32 x, y, drag_x, drag_y, timer;
   b32 placed, dragging;
   i32 open_window;
+  u32 item_command;
+  i32 item_npc;
   // what the last dialog said and the last popup menu listed, for the parity runner
   i32 parity_npc, parity_say[FF_NPC_KEYS], parity_says, parity_speak[FF_NPC_KEYS], parity_speaks;
   CString parity_keys[FF_NPC_KEYS];
@@ -280,9 +282,10 @@ static void ff_npc_command(FfNpcs *n, FfApplets *a, i32 npc, u32 id) {
     ff_npc_request(n, a, "");
     return;
   }
-  if (id == FF_MMI_BANKING) {
-    n->open_window = 396;
-    log_info("Flaris: npc command banking on %", fmt_cstr(def->key));
+  if (id == FF_MMI_BANKING || id == FF_MMI_TRADE) {
+    n->item_command = id;
+    n->item_npc = npc;
+    log_info("Flaris: npc command % on %", fmt_cstr(id == FF_MMI_TRADE ? "trade" : "banking"), fmt_cstr(def->key));
     return;
   }
   log_info("Flaris: npc command % on % not run", fmt_u32(id), fmt_cstr(def->key));

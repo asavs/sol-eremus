@@ -46,6 +46,8 @@ HZ_APP_API size_t app_state_size(void) { return 1; }
 #include "guide_npcs.h"
 #include "tutorial.h"
 #include "npcs.h"
+#include "items.h"
+#include "play_items.h"
 #endif
 
 const HzAppConfig hz_app_config = {.window_title = "FlyFF local preview", .window_width = 1024, .window_height = 768};
@@ -76,6 +78,7 @@ typedef struct {
   FfNpcs town;
   FfPlayHud hud;
   FfEquipment equipped;
+  FfItemUi items;
   v3 destination;
   b32 navigating, airborne, walk_mode;
   f32 jump_vel, jump_y;
@@ -200,7 +203,7 @@ static void scene_step(FlyffRuntime *s, AppMemory *memory) {
   b32 over_hud = tutorial_over || npc_over || ff_applets_over(&s->applets, in, cw, ch);
   ++s->tut_report;
   __typeof__(in->buttons) typed_keys;
-  b32 typing = s->applets.typing;
+  b32 typing = s->applets.typing || s->items.typing;
   if (typing) {
     memcpy(typed_keys, in->buttons, sizeof typed_keys);
     memset(in->buttons, 0, sizeof in->buttons);
@@ -212,6 +215,10 @@ static void scene_step(FlyffRuntime *s, AppMemory *memory) {
   if (s->town.open_window) {
     ff_applets_open(&s->applets, s->town.open_window);
     s->town.open_window = 0;
+  }
+  if (s->town.item_command) {
+    ff_item_ui_npc(&s->items, &s->applets, s->town.item_npc, s->town.item_command);
+    s->town.item_command = 0;
   }
   s->report_clock += memory->dt;
   if (s->report_clock >= 1.0f) {
@@ -290,6 +297,8 @@ static void scene_step(FlyffRuntime *s, AppMemory *memory) {
     ff_parity_report(s, cw, ch);
   }
   FfAppletView view = ff_applet_view(s);
+  if (!play_blocked) ff_item_ui_input(&s->items, &s->applets, &s->play, &s->hud, in, cw, ch, memory->dt,
+                                     ff_item_ui_presses(&memory->input_events));
   if (play_blocked || !tutorial_over)
     ff_applets_input(&s->applets, &view, in, cw, ch, play_blocked);
   else if (!ff_applet_chat_keys(&s->applets, in) && !ff_applet_keys(&s->applets, in) &&
@@ -445,6 +454,7 @@ HZ_APP_API void app_update_and_render(AppMemory *memory) {
     FfAppletView view = ff_applet_view(s);
     ff_applets_draw(&s->applets, &s->media, &view, (f32)memory->canvas_width,
                     (f32)memory->canvas_height);
+    ff_item_ui_draw(&s->items, &s->applets, (f32)memory->canvas_width, (f32)memory->canvas_height);
     ff_npcs_draw(&s->town, &s->media, s->ui, s->input.mouse_pos.x, s->input.mouse_pos.y);
     ff_tutorial_draw(&s->tutorial, &s->media, s->ui, (f32)memory->canvas_width,
                      (f32)memory->canvas_height);

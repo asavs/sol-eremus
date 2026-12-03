@@ -135,6 +135,18 @@ class Game:
             if time.monotonic() > deadline:
                 return False
 
+    def double_click(self, x, y, button="left"):
+        """Two presses inside the client's 500 ms double-click time (CWndBase::OnLButtonDblClk)."""
+        ox, oy = self.offset
+        self.page.mouse.move(ox + x, oy + y)
+        self.pump(300)
+        for _ in range(2):
+            self.page.mouse.down(button=button)
+            self.pump(60)
+            self.page.mouse.up(button=button)
+            self.pump(60)
+        self.pump(300)
+
     def click(self, x, y, button="left", hold=CLICK_HOLD_MS):
         ox, oy = self.offset
         self.page.mouse.move(ox + x, oy + y)
@@ -212,6 +224,10 @@ class Runner:
     def resolve(self, target, snap):
         """(x, y) on the canvas for a target, or (None, reason)."""
         ui, kind, _, name = snap["ui"], *target.partition(":")
+        if target in snap.get("targets", {}):
+            return centre(snap["targets"][target])
+        if kind in ("inventory_item", "shop_item", "bank_item"):
+            return None, "not_found"
         if kind == "control":
             app, _, control = name.partition(".")
             if app == "APP_GUIDE_TEXT" and control == "WIDC_NEXT":
@@ -471,7 +487,9 @@ class Runner:
                 return
             x, y = int(point[0]), int(point[1])
             self.trace.input(step, inp, x=x, y=y)
-            for _ in range(2 if action == "double_click" else 1):
+            if action == "double_click":
+                self.game.double_click(x, y, inp.get("button") or "left")
+            else:
                 self.game.click(x, y, inp.get("button") or "left")
         elif action == "wait":
             self.trace.input(step, inp)
@@ -500,9 +518,13 @@ class Runner:
         elif action == "hold_key":
             self.hold(step, inp)
         elif action == "type_text":
-            if inp.get("target") == "control:APP_COMMUNICATION_CHAT.edit" and \
+            field = inp.get("target") in snap.get("targets", {})
+            if field or inp.get("target") == "control:APP_COMMUNICATION_CHAT.edit" and \
                     "APP_COMMUNICATION_CHAT" in snap["windows"].get("rects", {}):
                 self.trace.input(step, inp)
+                if field:
+                    x, y = centre(snap["targets"][inp["target"]])
+                    self.game.click(int(x), int(y))
                 for ch in inp["text"]:
                     self.game.page.keyboard.down(ch)
                     self.game.pump(400)

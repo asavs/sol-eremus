@@ -91,10 +91,13 @@ def write_project(pack, selection, project):
         from .guide_npcs import prepare_guide_npcs
         from .npcs import prepare_npcs
         from .tutorial_data import prepare_tutorial
-        headers.extend(["navigation.h", "collision.h", "play_interact.h", "play_sim.h", "play_hud.h", "play_equipment.h",
+        from .items import prepare_items, prepare_shops
+        headers.extend(["items.h", "play_items.h", "navigation.h", "collision.h", "play_interact.h", "play_sim.h", "play_hud.h", "play_equipment.h",
                         "play_controls.h", "tutorial.h", "guide.h", "guide_applets.h",
                         "guide_npcs.h", "npcs.h", "effects.h", "parity.h"])
         selection, tables["play.inc"] = prepare_play(pack, selection)
+        tables["items.inc"] = prepare_items(pack)
+        tables["shops.inc"] = prepare_shops(pack)
         tables["equipment.inc"], equipment_keys = prepare_equipment(pack, selection)
         tables["play_hud.inc"], hud_refs, textures = prepare_play_hud(pack, selection)
         tables["applets.inc"], applet_refs, applet_textures = prepare_guide_applets(pack, selection, textures)

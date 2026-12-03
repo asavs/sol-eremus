@@ -24,6 +24,7 @@ typedef struct {
   b32 approach;
   CString notice;
   f32 notice_end;
+  u32 item_slots;
 } FfPlayHud;
 
 static FfPlayHudRect ff_hud_box(FfPlayHudRect parent, f32 x, f32 y, f32 w, f32 h) {
@@ -52,7 +53,7 @@ static i32 ff_hud_slot_hit(const InputSystem *in, f32 w, f32 h, i32 row) {
 }
 
 static b32 ff_hud_bound(const FfPlayHud *hud, const FfPlay *play, i32 slot) {
-  return hud->page == 0 && (slot == 0 || (slot == 1 && !play->assist) || (slot == 2 && play->assist));
+  return slot >= 0 && hud->page == 0 && !(hud->item_slots & (1u << slot)) && (slot == 0 || (slot == 1 && !play->assist) || (slot == 2 && play->assist));
 }
 
 static void ff_hud_message(FfPlayHud *hud, const FfPlay *p, CString text) {
