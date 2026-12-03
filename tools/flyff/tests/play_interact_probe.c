@@ -317,6 +317,32 @@ static void target(void) {
   assert(fabsf(m_atan2f(to.x, to.z) * (180.0f / (float)M_PI) - accepted) > 1);
   assert(p.swing.fired >= 0 && p.swing.pause == 5);
   ff_play_destroy(&p, NULL, &assets);
+  // the target steps aside during ATK1: the chained ATK2 aims at it again on its own step, then holds that heading
+  // (ActionMoverMsg.cpp:645-648, 682-687; ActionMoverState.cpp:827-831)
+  arena(&p, &assets, &m, &w, &in);
+  p.level = 2;
+  step = 0;
+  while (!p.swing.active && step < 10) ff_play_step(&p, &in, &m, (FfMotionInput){0}, false, .1f, &w, NULL, &assets), ++step;
+  assert(p.swing.active && p.motion_seq == 1);
+  accepted = m.angle;
+  struck->pos = struck->home = (v3){2.5f, 0, -4.5f};
+  bind(&struck->model, struck->pos, .8f);
+  while (p.motion_seq == 1 && step < 200) {
+    ff_play_step(&p, &in, &m, (FfMotionInput){0}, false, .1f, &w, NULL, &assets);
+    ++step;
+    if (p.motion_seq == 1) assert(m.angle == accepted);
+  }
+  assert(p.motion_seq == 2 && p.combo == 1 && p.swing.active);
+  to = v3_sub(struck->pos, m.pos);
+  f32 aimed = m_atan2f(to.x, to.z) * (180.0f / (float)M_PI);
+  if (aimed < 0) aimed += 360;
+  assert(fabsf(m.angle - aimed) < 1 && fabsf(m.angle - accepted) > 20);
+  f32 chained = m.angle;
+  while (p.swing.active && p.motion_seq == 2) {
+    ff_play_step(&p, &in, &m, (FfMotionInput){0}, false, .1f, &w, NULL, &assets);
+    assert(m.angle == chained);
+  }
+  ff_play_destroy(&p, NULL, &assets);
 }
 
 // the dispatcher after the world (WndWorld.cpp:7736-7740, 8500-8538; WndWorldControlPlayer.cpp:383-402): a W press
