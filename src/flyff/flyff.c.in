@@ -187,7 +187,8 @@ static void scene_step(FlyffRuntime *s, AppMemory *memory) {
     s->yaw -= in->mouse_delta.x * 0.005f;
     s->pitch = m_clampf(s->pitch + in->mouse_delta.y * 0.004f, -0.2f, 1.25f);
   }
-  s->distance = m_clampf(s->distance - in->scroll_delta.y, 2, 45);
+  s->distance = m_clampf(s->distance - in->scroll_delta.y +
+                         0.6f * ((f32)in->buttons[KEY_PAGE_DOWN].is_pressed - (f32)in->buttons[KEY_PAGE_UP].is_pressed), 2, 45);
 #if FF_PLAYABLE
   f32 cw = (f32)memory->canvas_width, ch = (f32)memory->canvas_height;
   s->hud.hidden = (ff_applet_find_open(&s->applets, 577, NULL) < 0 ? 1u : 0u) |

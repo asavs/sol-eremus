@@ -123,7 +123,8 @@ static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_ov
   if ((in->buttons[MOUSE_RIGHT].is_pressed && (in->mouse_delta.x || in->mouse_delta.y)) ||
       in->buttons[KEY_LEFT].is_pressed || in->buttons[KEY_RIGHT].is_pressed)
     ff_tutorial_event(&s->tutorial, 1, 0, NULL);
-  if (in->scroll_delta.y) ff_tutorial_event(&s->tutorial, 2, 0, NULL);
+  if (in->scroll_delta.y || in->buttons[KEY_PAGE_UP].is_pressed || in->buttons[KEY_PAGE_DOWN].is_pressed)
+    ff_tutorial_event(&s->tutorial, 2, 0, NULL);
   if (in->buttons[KEY_SPACE].pressed_this_frame) ff_tutorial_event(&s->tutorial, 3, 32, NULL);
   if (in->buttons[KEY_W].is_pressed || in->buttons[KEY_S].is_pressed)
     ff_tutorial_event(&s->tutorial, 6, 0, NULL);
