@@ -22,7 +22,8 @@ typedef struct {
   u32 cost, pack_max, endurance;
   i32 dst[3], adj[3];
   u32 cool_ms;
-  i32 handed, limit_level, ability_min, ability_max, exclusive;
+  i32 handed, limit_level, ability_min, ability_max, exclusive, circle_time;
+  b32 permanence;
 } FfItemProp;
 
 // one CMover::m_ShopInventory row: a vendor's tab entry and the stack it sells (Mover.cpp:4591)
@@ -46,7 +47,7 @@ typedef struct FfItems {
   i32 *penya;
   void (*on_change)(void *context, CString event, u32 item, i32 count);
   void *change_context;
-  f32 cool_until[4];
+  f32 cool_until[4], maintain_until[2];
 } FfItems;
 
 // the CMover fields the equip and use checks read
@@ -253,15 +254,35 @@ static i32 ff_items_cool_group(const FfItemProp *p) {
   return p->kind2 == FF_IK2_SKILL ? 3 : 0;
 }
 
-// CMover::DoUseItemFood (MoverSkill.cpp:3054) for HP/MP/FP: past dwAbilityMin a dose heals 30%
-static void ff_items_food(const FfItemProp *p, FfItemsWearer w) {
-  for (u32 i = 0; i < 2; ++i) {
+// CMover::DoUseItemFood (MoverSkill.cpp:3054): the Super Hotdog fills every pool; otherwise each HP/MP/FP dest
+// heals, 30% past dwAbilityMin; DoUseItemFood_SM (dwCircleTime) and non-pool DoApplySkill buffs are refused
+static b32 ff_items_food(const FfItemProp *p, FfItemsWearer w) {
+  if (p->id == ff_item_id("II_GEN_FOO_INS_SUPERHOTDOG")) {
+    for (i32 at = 0; at < 3; ++at)
+      if (w.points[at]) *w.points[at] = w.max_points[at];
+    return true;
+  }
+  if (p->circle_time != -1) return false;
+  for (u32 i = 0; i < 3; ++i)
+    if (p->dst[i] != -1 && p->dst[i] != FF_DST_HP && p->dst[i] != FF_DST_MP && p->dst[i] != FF_DST_FP) return false;
+  for (u32 i = 0; i < 3; ++i) {
     i32 at = p->dst[i] == FF_DST_HP ? 0 : p->dst[i] == FF_DST_MP ? 1 : p->dst[i] == FF_DST_FP ? 2 : -1;
     if (at < 0 || !w.points[at] || p->adj[i] == -1) continue;
     i32 now = *w.points[at], top = w.max_points[at], add = p->adj[i];
-    if (now >= p->ability_min) add = (i32)(add * 0.3f);
+    if (now >= p->ability_min) add = now + add * 0.3f >= top ? top - now : (i32)(add * 0.3f);
     *w.points[at] = MIN(top, now + add);
   }
+  return true;
+}
+
+// DoUseItem's timed refresher and potion (MoverSkill.cpp:1514, :1537): SM_MAINTAIN_MP / SM_MAINTAIN_FP fill the
+// pool and run for dwCircleTime seconds; a second use while one runs is refused
+static b32 ff_items_maintain(FfItems *s, const FfItemProp *p, FfItemsWearer w) {
+  i32 mode = p->kind2 == FF_IK2_REFRESHER ? 0 : 1, at = mode + 1;
+  if (w.now < s->maintain_until[mode]) return false;
+  s->maintain_until[mode] = w.now + (f32)p->circle_time;
+  if (w.points[at]) *w.points[at] = w.max_points[at];
+  return true;
 }
 
 // CMover::DoUseItem (MoverSkill.cpp:1275): equipment toggles through DoUseEquipmentItem (MoverEquip.cpp:2587);
@@ -275,8 +296,11 @@ static b32 ff_items_use(FfItems *s, u32 slot, FfItemsWearer w) {
   if (p->kind2 != FF_IK2_FOOD && p->kind2 != FF_IK2_POTION && p->kind2 != FF_IK2_REFRESHER) return false;
   i32 group = ff_items_cool_group(p);
   if (group && s->cool_until[group] > 0 && w.now <= s->cool_until[group]) return false;
-  ff_items_food(p, w);
+  b32 timed = p->circle_time != -1 && p->kind2 != FF_IK2_FOOD;
+  if (!(timed ? ff_items_maintain(s, p, w) : ff_items_food(p, w))) return false;
   if (group) s->cool_until[group] = w.now + p->cool_ms / 1000.0f;
+  // CItemElem::UseItem (Item.cpp:272): a bPermanence item is never spent
+  if (p->permanence) return true;
   ff_items_take(&s->bag, slot, 1);
   ff_items_notify(s, "item_remove", p->id, 1);
   return true;

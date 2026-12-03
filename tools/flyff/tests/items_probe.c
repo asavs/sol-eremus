@@ -114,6 +114,21 @@ static void consumables(void) {
   assert(ff_items_use(&s, 2, w) && hp == 110 && !s.bag.slots[2].item);
   // potions have no cooltime group
   assert(ff_items_use(&s, 1, w) && fp == 32 && ff_items_use(&s, 1, w) && !s.bag.slots[1].item);
+  // the Super Hotdog fills all three pools; a buff food is refused and kept
+  hp = 10, mp = 1, fp = 1, w.now = 6;
+  assert(ff_items_create(&s, ff_item_id("II_GEN_FOO_INS_SUPERHOTDOG"), 1) && ff_items_create(&s, ff_item_id("II_GEN_FOO_INS_STRCANDY"), 1));
+  assert(ff_items_use(&s, (u32)ff_items_find(&s.bag, 2810), w) && hp == 230 && mp == 63 && fp == 32);
+  w.now = 9;
+  assert(!ff_items_use(&s, (u32)ff_items_find(&s.bag, 2820), w) && ff_items_count(&s.bag, 2820) == 1);
+  // a timed refresher maintains MP for dwCircleTime and refuses a second dose meanwhile
+  mp = 1;
+  assert(ff_items_create(&s, ff_item_id("II_GEN_REF_TIMED"), 2));
+  assert(ff_items_use(&s, (u32)ff_items_find(&s.bag, 2830), w) && mp == 63 && ff_items_count(&s.bag, 2830) == 1);
+  assert(!ff_items_use(&s, (u32)ff_items_find(&s.bag, 2830), w) && ff_items_count(&s.bag, 2830) == 1);
+  // a bPermanence item heals without being spent
+  hp = 100;
+  assert(ff_items_create(&s, ff_item_id("II_GEN_FOO_PERMANENT"), 1));
+  assert(ff_items_use(&s, (u32)ff_items_find(&s.bag, 2840), w) && hp == 110 && ff_items_count(&s.bag, 2840) == 1);
   // a dead character uses nothing
   hp = 0;
   w.now = 10;

@@ -13,7 +13,7 @@ DEFINES = {"JOB_VAGRANT": 0, "JOB_ASSIST": 3, "IK1_WEAPON": 1, "IK1_ARMOR": 2, "
            "DST_MP": 39, "DST_FP": 40, "PARTS_RIDE": 13, "HD_ONE": 1, "HD_TWO": 2, "SEX_MALE": 0, "SEX_FEMALE": 1}
 
 # id, symbol, kind1, kind2, kind3, job, parts, sex, item level, cost, pack, endurance, dst, adj, cool, handed,
-# limit level, ability min, ability max, exclusive
+# limit level, ability min, ability max, exclusive[, circle time, permanence]
 ROWS = [
     (21, "II_WEA_SWO_WOODEN", 1, 0, 2, 0, 10, -1, 1, 8, 1, 7200000, -1, 0, 0, 1, 1, 3, 4, -1),
     (23, "II_WEA_SWO_LONG", 1, 0, 2, 0, 10, -1, 4, 190, 1, 7200000, -1, 0, 0, 1, 1, 12, 14, -1),
@@ -26,6 +26,10 @@ ROWS = [
     (2544, "II_GEN_POT_DRI_VITAL100", 3, 12, 31, -1, -1, -1, 1, 108, 99, 0, 40, 30, 0, -1, -1, 250, 0, -1),
     (2801, "II_GEN_FOO_INS_BISCUIT", 3, 14, 30, -1, -1, -1, 14, 35, 99, 0, 38, 100, 2500, -1, -1, 20000, 0, -1),
     (2804, "II_GEN_FOO_INS_BREAD", 3, 14, 30, -1, -1, -1, 43, 80, 99, 0, 38, 330, 2500, -1, -1, 20000, 0, -1),
+    (2810, "II_GEN_FOO_INS_SUPERHOTDOG", 3, 14, 30, -1, -1, -1, 1, 500, 99, 0, -1, 0, 2500, -1, -1, 0, 0, -1),
+    (2820, "II_GEN_FOO_INS_STRCANDY", 3, 14, 30, -1, -1, -1, 1, 50, 99, 0, 1, 5, 2500, -1, -1, 0, 0, -1),
+    (2830, "II_GEN_REF_TIMED", 3, 11, 30, -1, -1, -1, 1, 50, 99, 0, 39, 0, 0, -1, -1, 0, 0, -1, 3600, 0),
+    (2840, "II_GEN_FOO_PERMANENT", 3, 14, 30, -1, -1, -1, 1, 50, 99, 0, 38, 10, 0, -1, -1, 20000, 0, -1, -1, 1),
     (2900, "II_SYS_EVENT", 3, 0, 42, -1, -1, -1, 1, 10, 1, 0, -1, 0, 0, -1, -1, 0, 0, -1),
 ]
 
@@ -35,9 +39,11 @@ SHOPS = [("MaFl_Losha", 0, 2804, 99), ("MaFl_Losha", 0, 2801, 99), ("MaFl_Luda",
 def items_inc(rows=ROWS):
     lines = ["static const FfItemProp ff_item_props[] = {"]
     for (ident, symbol, k1, k2, k3, job, parts, sex, level, cost, pack, endurance, dst, adj, cool, handed,
-         limit, amin, amax, excl) in rows:
+         limit, amin, amax, excl, *timed) in rows:
+        circle, permanent = timed or (-1, 0)
         lines.append(f'  {{{ident}u,"{symbol}",{k1}u,{k2}u,{k3}u,{job},{parts},{sex},{level},{cost}u,{pack}u,'
-                     f"{endurance}u,{{{dst},-1,-1}},{{{adj},0,0}},{cool}u,{handed},{limit},{amin},{amax},{excl}}},")
+                     f"{endurance}u,{{{dst},-1,-1}},{{{adj},0,0}},{cool}u,{handed},{limit},{amin},{amax},{excl},"
+                     f"{circle},{permanent}}},")
     lines.append("};")
     lines += [f"#define FF_{k} {v}" for k, v in DEFINES.items()]
     return "\n".join(lines) + "\n"
