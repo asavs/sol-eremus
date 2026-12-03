@@ -49,8 +49,9 @@ typedef struct {
   b32 chain;
   i32 combo;
   // next_action is m_dwNextSkill, a shortcut slot reserved while an attack plays (-1 none), and cmd the command
-  // ProcessMove runs on reaching cmd_target (SetCmd: -1 none, 0 melee, 1-2 skill slots)
-  i32 next_action, cmd, cmd_target;
+  // ProcessMove runs on reaching cmd_target (SetCmd: -1 none, 0 melee, 1-2 skill slots). cmd_target is the destination
+  // object m_idDest (-1 none), which outlives a spent command; dest_slot picks its arrival range
+  i32 next_action, cmd, cmd_target, dest_slot;
   u32 cmd_serial;
   i32 pending_slot, pending_target;
   u32 pending_serial;
@@ -323,7 +324,7 @@ static b32 ff_play_accept(FfPlay *s) {
 // (MoverMsg.cpp:427-445)
 static void ff_play_command(FfPlay *s, i32 slot) {
   if (s->target < 0 || (u32)s->target >= s->count) return;
-  s->cmd = slot;
+  s->cmd = s->dest_slot = slot;
   s->cmd_target = s->target;
   s->cmd_serial = s->mobs[s->target].serial;
 }
@@ -347,34 +348,37 @@ static b32 ff_play_use(FfPlay *s, i32 slot) {
   return true;
 }
 
-// ProcessMove with a destination object: in reach it runs the command before any movement, a vanished target drops
-// it (MoverMove.cpp:405-425; Mover.cpp:3792-3795). A basic attack starts there (l.186-204). A skill is skipped while
-// m_SkillTimer runs (unless a key release stopped it), gives up the reservation when an object blocks the line between
-// the actors 0.5 m up, and otherwise sends one request (l.80-99, 168-182). Whatever happened, the common
-// SetCmd(OBJACT_NONE) after the switch spends the command (l.256-262), so a failed skill needs a new shortcut.
-// Returns true when the mover stops there.
-static b32 ff_play_arrive(FfPlay *s, v3 player) {
-  if (s->cmd < 0) return false;
+// ProcessMove with a destination object: a vanished target drops it and stops; out of reach it is followed; in reach
+// ProcessMoveArrival runs in place of any movement message (MoverMove.cpp:400-425; Mover.cpp:3792-3795). A basic attack
+// starts there (l.186-204). A skill is skipped while m_SkillTimer runs (unless a key release stopped it), gives up the
+// reservation when an object blocks the line between the actors 0.5 m up, and otherwise sends one request, clears the
+// destination and stops (l.80-99, 168-182); with no command the destination is cleared and the mover stops
+// (l.250-254). The common SetCmd(OBJACT_NONE) spends the command whatever happened (l.256-262), so a rejected skill
+// keeps its destination object: the move state runs on without a TURNMOVE that step, the next update in reach stops,
+// and a target that has left reach is followed without a new request.
+enum { FF_ARRIVE_NONE, FF_ARRIVE_STOP, FF_ARRIVE_HOLD };
+static i32 ff_play_arrive(FfPlay *s, v3 player) {
   i32 slot = s->cmd, target = s->cmd_target;
+  if (target < 0) return FF_ARRIVE_NONE;
   if ((u32)target >= s->count || s->mobs[target].serial != s->cmd_serial || s->hp <= 0 ||
       !ff_play_targetable(&s->mobs[target])) {
-    s->cmd = -1;
-    return true;
+    s->cmd = s->cmd_target = -1;
+    return FF_ARRIVE_STOP;
   }
-  if (!ff_play_reaches(s,slot,target,player)) return false;
+  if (!ff_play_reaches(s,s->dest_slot,target,player)) return FF_ARRIVE_NONE;
   s->position = player;
-  if (!slot) {
-    s->cmd = -1;
-    ff_play_attack(s,slot,target);
-    return true;
-  }
   s->cmd = -1;
-  if (!s->skill_timer_stop && s->time < s->skill_timer_at) return true;
+  if (slot <= 0) {
+    s->cmd_target = -1;
+    if (!slot) ff_play_attack(s,slot,target);
+    return FF_ARRIVE_STOP;
+  }
+  if (!s->skill_timer_stop && s->time < s->skill_timer_at) return FF_ARRIVE_HOLD;
   v3 from = {player.x, player.y + .5f, player.z}, to = s->mobs[target].pos;
   to.y += .5f;
   if (s->line_blocked && s->line_blocked(s->cue_context, from, to)) {
     s->next_action = -1;
-    return true;
+    return FF_ARRIVE_HOLD;
   }
   if (s->request_slot < 0) {
     s->request_slot = slot;
@@ -382,7 +386,8 @@ static b32 ff_play_arrive(FfPlay *s, v3 player) {
     s->request_serial = s->cmd_serial;
   }
   if (!s->skill_timer_stop) s->skill_timer_at = s->time + 1;
-  return true;
+  s->cmd_target = -1;
+  return FF_ARRIVE_STOP;
 }
 
 static void ff_play_mob_motion(FfPlay *s, FfPlayMob *m, CString token) {
@@ -603,7 +608,8 @@ static void ff_play_revive(FfPlay *s) {
 
 static void ff_play_init(FfPlay *s, AssetSystem *assets) {
   *s = (FfPlay){.allocator=&assets->allocator,.count=FF_SPAWN_POPULATION,.seed=1,.scatter_seed=1,
-                .position=ff_play_start,.recovery_at=3,.next_action=-1,.cmd=-1,.request_slot=-1,.skill_timer_at=1};
+                .position=ff_play_start,.recovery_at=3,.next_action=-1,.cmd=-1,.cmd_target=-1,.request_slot=-1,
+                .skill_timer_at=1};
   s->mobs = ALLOC_ARRAY(&assets->allocator,FfPlayMob,s->count);
   u32 base=0;
   for (i32 k=0;k<FF_SPAWN_SPEC_COUNT;k++) {

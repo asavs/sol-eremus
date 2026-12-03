@@ -152,7 +152,7 @@ static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_ov
   if (in->buttons[MOUSE_LEFT].pressed_this_frame && !tutorial_over && !s->hud.confirm_reset && p->hp > 0 &&
       !ff_play_hud_over(in,memory->canvas_width,memory->canvas_height,s->hud.hidden)) {
     ff_play_hud_interrupt(&s->hud);
-    p->cmd = p->next_action = -1;
+    p->cmd = p->cmd_target = p->next_action = -1;
     v3 origin, dir, hit;
     // ControlPlayer during this message reads each key as the messages before it left it
     const AppInputEvents *events = &memory->input_events;

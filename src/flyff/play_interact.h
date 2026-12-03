@@ -80,7 +80,7 @@ static void ff_play_escape(FfPlay *p, FfInteraction *i, FfMotion *m) {
     return;
   }
   if (p->target < 0) return;
-  p->target = p->cmd = -1;
+  p->target = p->cmd = p->cmd_target = -1;
   ff_interact_cancel(i);
   m->has_dest = false;
 }
@@ -91,6 +91,7 @@ static void ff_play_escape(FfPlay *p, FfInteraction *i, FfMotion *m) {
 // physically let go
 static void ff_play_ground_click(FfPlay *p, FfInteraction *i, FfMotion *m, FfMotionInput keys, v3 at) {
   if (p->request_slot >= 0) return;
+  p->cmd_target = -1;
   keys.locked = keys.locked || ff_play_movement_locked(p);
   i->dropped = !ff_motion_click(m, keys, at);
 }
@@ -196,16 +197,23 @@ static b32 ff_play_step(FfPlay *p, FfInteraction *i, FfMotion *m, FfMotionInput 
                         const FfMotionWorld *w, EcsWorld *ecs, AssetSystem *assets) {
   if (!held) i->dropped = false;
   held = held && !i->dropped;
-  if (ff_play_arrive(p, m->pos)) {
+  i32 arrival = ff_play_arrive(p, m->pos);
+  if (arrival == FF_ARRIVE_STOP) {
     m->has_dest = false;
     if (m->jump == FF_JUMP_NONE) m->move = FF_MOVE_STAND;
-  } else if (p->cmd >= 0 && (u32)p->cmd_target < p->count) {
-    // SetDestObj: the process reads the commanded target where it is now before it advances (MoverMove.cpp:400-446)
+  } else if (p->cmd_target >= 0) {
+    // SetDestObj: the process reads the object where it is now before it advances (MoverMove.cpp:400-446); once the
+    // command is spent, a ClearDest from the messages (an accepted move key) has dropped the object as well
     v3 to = p->mobs[p->cmd_target].pos;
-    if (!m->has_dest || m->dest.x != to.x || m->dest.z != to.z) ff_motion_set_dest(m, to);
+    if (arrival == FF_ARRIVE_NONE && p->cmd < 0 && !m->has_dest) p->cmd_target = -1;
+    else if (!m->has_dest || m->dest.x != to.x || m->dest.z != to.z) ff_motion_set_dest(m, to);
   }
   ff_play_face(p, m);
+  // ProcessMoveArrival returned before any TURNMOVE: the move state runs as it was, the destination kept
+  b32 follow = m->has_dest;
+  if (arrival == FF_ARRIVE_HOLD) m->has_dest = false;
   ff_motion_process(m, speed, w);
+  if (arrival == FF_ARRIVE_HOLD) m->has_dest = follow;
   p->jumping = m->jump != FF_JUMP_NONE;
   p->chain = held || i->mode == FF_INTERACT_AUTO;
   i32 focus = p->target;
@@ -222,7 +230,7 @@ static b32 ff_play_step(FfPlay *p, FfInteraction *i, FfMotion *m, FfMotionInput 
   m->died = false;
   if (died) {
     p->hp = 0;
-    p->pending_slot = p->target = p->cmd = p->next_action = p->request_slot = -1;
+    p->pending_slot = p->target = p->cmd = p->cmd_target = p->next_action = p->request_slot = -1;
     ff_play_player_reaction(p, "MTI_DIE1");
   }
   v3 to;

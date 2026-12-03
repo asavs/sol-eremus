@@ -599,6 +599,47 @@ static void skills(void) {
     assert(p.swing.active && m.jump == FF_JUMP_NONE && m.pos.x == start.x && m.pos.y == start.y && m.pos.z == start.z);
     ff_play_destroy(&p, NULL, &assets);
   }
+  // a rejected skill spends the command but keeps its destination object (MoverMove.cpp:80-99, 250-262, 400-425): after
+  // the wall or the running skill timer, a target moved 56.5 m off is followed with nothing sent again
+  for (u32 timer = 0; timer < 2; ++timer) {
+    skilled(&p, &assets, &m, &w, &in);
+    ff_interact_move_key(&in);
+    Wall block = {.on = !timer};
+    p.line_blocked = wall_between;
+    p.cue_context = &block;
+    p.skill_timer_stop = !timer;
+    assert(ff_play_use(&p, 1));
+    ff_play_step(&p, &in, &m, (FfMotionInput){0}, false, .1f, &w, NULL, &assets);
+    assert(p.cmd < 0 && p.request_slot < 0 && m.pos.z == -3.5f);
+    p.mobs[1].pos = p.mobs[1].home = (v3){0, 0, -60};
+    for (u32 i = 0; i < 5; ++i) {
+      ff_play_step(&p, &in, &m, (FfMotionInput){0}, false, .1f, &w, NULL, &assets);
+      assert(p.cmd < 0 && p.request_slot < 0 && !p.swing.active);
+    }
+    assert(m.pos.z < -3.5f - .35f && m.has_dest && m.dest.z < -59 && m.move == FF_MOVE_FORWARD);
+    ff_play_destroy(&p, NULL, &assets);
+  }
+  // an approach already running when the wall rejects it: that step runs its move state on, and the next one, in reach
+  // with no command, clears the destination and stops
+  skilled(&p, &assets, &m, &w, &in);
+  ff_interact_move_key(&in);
+  wall = (Wall){.on = true};
+  p.line_blocked = wall_between;
+  p.cue_context = &wall;
+  p.skill_timer_stop = true;
+  p.mobs[1].pos = p.mobs[1].home = (v3){0, 0, -15};
+  assert(ff_play_use(&p, 1));
+  v3 from = m.pos;
+  for (u32 i = 0; i < 300 && p.cmd == 1; ++i) {
+    from = m.pos;
+    ff_play_step(&p, &in, &m, (FfMotionInput){0}, false, .1f, &w, NULL, &assets);
+  }
+  assert(p.cmd < 0 && p.request_slot < 0 && m.has_dest && m.move == FF_MOVE_FORWARD &&
+         v3_length(v3_sub(m.pos, from)) > .099f);
+  from = m.pos;
+  ff_play_step(&p, &in, &m, (FfMotionInput){0}, false, .1f, &w, NULL, &assets);
+  assert(!m.has_dest && m.move == FF_MOVE_STAND && m.pos.x == from.x && m.pos.z == from.z && p.request_slot < 0);
+  ff_play_destroy(&p, NULL, &assets);
   // with a key still held the 1 s skill timer from the mover's creation skips the skill and spends the shortcut; once
   // the timer has run, only a new shortcut requests
   skilled(&p, &assets, &m, &w, &in);
