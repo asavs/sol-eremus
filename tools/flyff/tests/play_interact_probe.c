@@ -320,6 +320,7 @@ static void target(void) {
   // the target steps aside during ATK1: the chained ATK2 aims at it again on its own step, then holds that heading
   // (ActionMoverMsg.cpp:645-648, 682-687; ActionMoverState.cpp:827-831)
   arena(&p, &assets, &m, &w, &in);
+  struck = p.mobs+1;
   p.level = 2;
   step = 0;
   while (!p.swing.active && step < 10) ff_play_step(&p, &in, &m, (FfMotionInput){0}, false, .1f, &w, NULL, &assets), ++step;
