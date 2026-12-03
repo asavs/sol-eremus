@@ -347,10 +347,11 @@ static b32 ff_play_use(FfPlay *s, i32 slot) {
 }
 
 // ProcessMove with a destination object: in reach it runs the command before any movement, a vanished target drops
-// it (MoverMove.cpp:405-425; Mover.cpp:3792-3795). A basic attack starts there (l.186-204). A skill waits for
-// m_SkillTimer unless a key release stopped it, gives up the reservation when an object blocks the line between the
-// actors 0.5 m up, and otherwise sends one request and stops pursuing (l.80-99, 168-182). Returns true when the mover
-// stops there.
+// it (MoverMove.cpp:405-425; Mover.cpp:3792-3795). A basic attack starts there (l.186-204). A skill is skipped while
+// m_SkillTimer runs (unless a key release stopped it), gives up the reservation when an object blocks the line between
+// the actors 0.5 m up, and otherwise sends one request (l.80-99, 168-182). Whatever happened, the common
+// SetCmd(OBJACT_NONE) after the switch spends the command (l.256-262), so a failed skill needs a new shortcut.
+// Returns true when the mover stops there.
 static b32 ff_play_arrive(FfPlay *s, v3 player) {
   if (s->cmd < 0) return false;
   i32 slot = s->cmd, target = s->cmd_target;
@@ -366,6 +367,7 @@ static b32 ff_play_arrive(FfPlay *s, v3 player) {
     ff_play_attack(s,slot,target);
     return true;
   }
+  s->cmd = -1;
   if (!s->skill_timer_stop && s->time < s->skill_timer_at) return true;
   v3 from = {player.x, player.y + .5f, player.z}, to = s->mobs[target].pos;
   to.y += .5f;
@@ -378,7 +380,6 @@ static b32 ff_play_arrive(FfPlay *s, v3 player) {
     s->request_target = target;
     s->request_serial = s->cmd_serial;
   }
-  s->cmd = -1;
   if (!s->skill_timer_stop) s->skill_timer_at = s->time + 1;
   return true;
 }

@@ -379,7 +379,13 @@ static void click(void) {
   ff_play_destroy(&p, NULL, &assets);
 }
 
-static b32 wall_between(void *context, v3 from, v3 to) { return *(b32 *)context; }
+typedef struct { b32 on; v3 from, to; } Wall;
+static b32 wall_between(void *context, v3 from, v3 to) {
+  Wall *wall = context;
+  wall->from = from;
+  wall->to = to;
+  return wall->on;
+}
 
 static void skilled(FfPlay *p, AssetSystem *assets, FfMotion *m, FfMotionWorld *w, FfInteraction *in) {
   arena(p, assets, m, w, in);
@@ -414,34 +420,50 @@ static void skills(void) {
   ff_play_step(&p, &in, &m, (FfMotionInput){0}, false, .1f, &w, NULL, &assets);
   assert(m.pos.z < z && m.has_dest && p.cmd == 1);
   ff_play_destroy(&p, NULL, &assets);
-  // in reach: a wall between the actors gives up; once clear one request goes out and nothing swings until accepted
+  // in reach: a wall on the line between the actors 0.5 m up spends the shortcut, which does not come back when the
+  // wall goes; a new shortcut sends one request and nothing swings until it is accepted
   skilled(&p, &assets, &m, &w, &in);
   ff_interact_move_key(&in);
-  b32 wall = true;
+  Wall wall = {.on = true};
   p.line_blocked = wall_between;
   p.cue_context = &wall;
   p.skill_timer_stop = true;
   assert(ff_play_use(&p, 1) && p.cmd == 1);
+  v3 feet = m.pos, mob = p.mobs[1].pos;
   ff_play_step(&p, &in, &m, (FfMotionInput){0}, false, .1f, &w, NULL, &assets);
-  assert(!p.swing.active && p.request_slot < 0 && p.cmd == 1);
-  wall = false;
+  assert(!p.swing.active && p.request_slot < 0 && p.cmd < 0);
+  assert(wall.from.x == feet.x && wall.from.y == feet.y + .5f && wall.from.z == feet.z);
+  assert(wall.to.x == mob.x && wall.to.y == mob.y + .5f && wall.to.z == mob.z);
+  wall.on = false;
+  for (u32 i = 0; i < 6; ++i) {
+    ff_play_step(&p, &in, &m, (FfMotionInput){0}, false, .1f, &w, NULL, &assets);
+    assert(!p.swing.active && p.request_slot < 0 && p.cmd < 0);
+  }
+  assert(ff_play_use(&p, 1) && p.cmd == 1);
   for (u32 i = 0; i < 6; ++i) {
     ff_play_step(&p, &in, &m, (FfMotionInput){0}, false, .1f, &w, NULL, &assets);
     assert(!p.swing.active && p.request_slot == 1 && p.cmd < 0 && m.move == FF_MOVE_STAND && p.motion_seq == 0);
   }
   assert(ff_play_accept(&p) && p.swing.active && p.pending_slot == 1 && p.request_slot < 0 && p.motion_seq == 1);
   ff_play_destroy(&p, NULL, &assets);
-  // with a key still held the 1 s skill timer from the mover's creation holds the request back
+  // with a key still held the 1 s skill timer from the mover's creation skips the skill and spends the shortcut; once
+  // the timer has run, only a new shortcut requests
   skilled(&p, &assets, &m, &w, &in);
   ff_interact_move_key(&in);
   assert(ff_play_use(&p, 1));
-  f32 sent = 0;
-  while (p.request_slot < 0 && p.time < 2) {
-    assert(p.cmd == 1);
+  ff_play_step(&p, &in, &m, (FfMotionInput){0}, false, .1f, &w, NULL, &assets);
+  assert(p.cmd < 0 && p.request_slot < 0);
+  while (p.time < 1.1f) {
+    ff_play_step(&p, &in, &m, (FfMotionInput){0}, false, .1f, &w, NULL, &assets);
+    assert(p.request_slot < 0);
+  }
+  assert(ff_play_use(&p, 1));
+  f32 sent = p.time;
+  for (u32 i = 0; i < 100 && p.cmd == 1; ++i) {
     sent = p.time;
     ff_play_step(&p, &in, &m, (FfMotionInput){0}, false, .1f, &w, NULL, &assets);
   }
-  assert(p.request_slot == 1 && sent >= 1 && sent < 1.05f && p.skill_timer_at == sent + 1);
+  assert(p.request_slot == 1 && p.cmd < 0 && p.skill_timer_at == sent + 1);
   ff_play_destroy(&p, NULL, &assets);
   // an attack in progress reserves a known skill before focus is checked, and the reservation vetoes the chain
   skilled(&p, &assets, &m, &w, &in);
