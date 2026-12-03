@@ -76,6 +76,19 @@ python3 -m unittest discover -s tools/flyff/player/tests
 `bench.py` measures a decision provider on authored events: the time from trigger to policy write, and wrong
 policies against code checks.
 
+## Travel over the walkability grid
+
+`grid.py build PACK SELECTION.json OUT.grid` bakes a 1 m grid for the selected tiles from a private pack. It uses:
+- terrain heights, with the NOWALK, NOMOVE and DIE attributes from each tile's `flags.png`
+- authored static collision between knee height (0.4 m, where the original's ground move probes) and head height
+- slope cost (the original has no slope angle limit; `--max-slope-deg` adds one)
+- water deeper than `--wade-m`, from the tile water maps
+- respawn regions from `rgn.json`, with levels from the movers sheet and aggression from `attack_count`
+
+The grid is derived game data. Keep it out of Git and Drive, and move it between machines by private transfer. Both sides use the original's coordinates, so one grid serves both.
+
+With `run --grid OUT.grid`, the travel reflex runs A* from the player to the goal. The cost of outclassed spawn ground depends on the character's level, and live hostile movers add cost around them. The reflex follows the path as waypoints at most 12 m apart, through the side's `walkto`. It replans when a waypoint stalls (and learns that spot as blocked) or when a hostile mover enters the next three legs. Sight is woken only when there is no path, or when the path's last step keeps failing. `grid.py check OUT.grid checks/s700_stalls.json` routes the stall points logged on S700.
+
 ## Adding a reflex
 
 Add a branch to `Engine.reflex` in `player.py` that returns `(name, cmd, args)` (or `(name, None, ())` for

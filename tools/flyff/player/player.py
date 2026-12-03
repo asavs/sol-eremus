@@ -25,6 +25,7 @@ sys.path.insert(0, str(HERE))
 from interface import INPUTS, CliSide, FeedSide, HttpSide, KaigenSide, State  # noqa: E402
 from layers import (KNOWN_WINDOWS, LAYERS, AgentProvider, DirectProvider, Queue, ScriptedProvider,  # noqa: E402
                     SpendMeter, Tactics, TypeSafeProvider, holds, subgoal)
+from grid import Grid  # noqa: E402
 from policy import DEFAULT_POLICY, RunDir, avoided, check_policy  # noqa: E402
 
 EAT_COOLDOWN_S = 2.6
@@ -59,9 +60,10 @@ def places_from(scenarios):
 class Engine:
     """Every tick: obligations and reflexes in code; wake a model layer only on the events that call for it."""
 
-    def __init__(self, side, run, providers, places=None, goal=None, scenario=None, clock=time.monotonic, tactics=None):
+    def __init__(self, side, run, providers, places=None, goal=None, scenario=None, clock=time.monotonic, tactics=None, grid=None):
         self.side, self.run, self.providers, self.clock = side, run, providers, clock
         self.tactics, self.tactics_seen = tactics, None
+        self.grid, self.route = grid, None
         self.places, self.goal, self.scenario = places or {}, goal, scenario
         self.policy = check_policy(run.read("policy.json") or {})
         self.queue = Queue(self.places)
@@ -286,6 +288,8 @@ class Engine:
     def walk_step(self, s, g, x, z, within):
         if s.dist(x, z) <= within:
             return None
+        if self.grid is not None:
+            return self.grid_step(s, g, x, z, within)
         w = self.walk
         if w["target"] != (x, z):
             w.update(target=(x, z), stalls=0, from_d=None)
@@ -305,6 +309,51 @@ class Engine:
         if "walkto" in self.side.aids:
             return ("walk" if not turn else "detour", "walkto", self.waypoint(s, x, z, turn) + (max(1, min(within, 3)),))
         return ("walk", "hold", ("w", 700))
+
+    def grid_step(self, s, g, x, z, within):
+        """Follow an A* path over the walkability grid; replan on a stall or a hostile in the corridor.
+        Sight is woken only when no path exists or the path's last step fails."""
+        r = self.route
+        hostile = [m for m in s.movers if m.get("pos") and (m.get("targeting") or avoided(self.policy, m, s.level))]
+        replan = r is None or r["goal"] != (x, z)
+        if not replan and r["points"] and hostile:
+            ahead = r["points"][r["i"]:r["i"] + 3]
+            replan = any(math.hypot(m["pos"]["x"] - px, m["pos"]["z"] - pz) < 8 for m in hostile for px, pz in ahead)
+            if replan:
+                self.stats["reflex"]["route:hostile_replan"] += 1
+        if r is not None and not replan:
+            px, pz = r["points"][r["i"]]
+            d = s.dist(px, pz)
+            if d < 2.0 and r["i"] < len(r["points"]) - 1:
+                r["i"] += 1
+                r["best"], r["stalls"] = None, 0
+            elif r["best"] is not None and r["best"] - d < 0.7:
+                r["stalls"] += 1
+                if r["stalls"] >= 3:
+                    if r["i"] == len(r["points"]) - 1 and r["replans"] >= 2:
+                        self.route = None
+                        self.start_sight(s, g, "last_step_failed", to=[x, z])
+                        return None
+                    sx, sz = s.pos
+                    self.grid.block(sx + (px - sx) / max(d, 1e-3) * 1.5, sz + (pz - sz) / max(d, 1e-3) * 1.5, 1.0)
+                    replan = True
+                    self.stats["reflex"]["route:stall_replan"] += 1
+            else:
+                r["best"] = d if r["best"] is None else min(r["best"], d)
+        if replan:
+            path = self.grid.path(s.pos, (x, z), s.level, hostile, reach=max(within, 1.0))
+            if not path:
+                self.route = None
+                self.start_sight(s, g, "no_path", to=[x, z])
+                return None
+            replans = (r or {}).get("replans", -1) + 1 if r and r["goal"] == (x, z) else 0
+            self.route = r = {"goal": (x, z), "points": self.grid.waypoints(path) or [(x, z)], "i": 0, "best": None,
+                              "stalls": 0, "replans": replans}
+            self.log("reflex", "route", to=[x, z], waypoints=len(r["points"]), replans=replans)
+        px, pz = r["points"][r["i"]]
+        if "walkto" in self.side.aids:
+            return ("route", "walkto", (px, pz, 1))
+        return ("route", "hold", ("w", 700))
 
     def aid_step(self, s, g):
         a = g.get("args") or {}
@@ -534,7 +583,8 @@ def cmd_run(a):
     tactics = None
     if os.environ.get("TYPESAFE_API_KEY") and not a.no_tactics:
         tactics = Tactics(SpendMeter(cap_usd=a.tactics_cap_usd))
-    eng = Engine(side, run, make_providers(a, run), places_from(scen), goal=goal, tactics=tactics,
+    grid = Grid.load(a.grid) if a.grid else None
+    eng = Engine(side, run, make_providers(a, run), places_from(scen), goal=goal, tactics=tactics, grid=grid,
                  scenario={k: scenario.get(k) for k in ("id", "intent", "inputs", "expected", "npc", "quest", "spawn")} if scenario else None)
     t0 = time.monotonic()
     result = "gave_up"
@@ -649,6 +699,7 @@ def main(argv=None):
     p.add_argument("--budget", type=float, default=3600)
     p.add_argument("--decision", default="agent", help="agent | typesafe | direct:MODEL")
     p.add_argument("--budget-usd", type=float, default=0.5)
+    p.add_argument("--grid", help="walkability grid from grid.py build (local, never committed)")
     p.add_argument("--no-tactics", action="store_true", help="skip the Jev tactical check even when TYPESAFE_API_KEY is set")
     p.add_argument("--tactics-cap-usd", type=float, default=4.0, help="machine-wide TypeSafe spend at which tactics stop")
     p.add_argument("--food-key", help="hotkey holding food when the side does not report the taskbar, e.g. F2")
