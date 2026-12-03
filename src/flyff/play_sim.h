@@ -88,6 +88,16 @@ static i32 ff_play_cap(const FfPlay *s) {
   return MIN(s->assist ? 60 : 15, FF_LEVEL_SPEC_COUNT-1);
 }
 
+// CMover::SetDestParamEquip / ResetDestParamEquip for the right hand: a bare hand has no weapon ability
+static void ff_play_weapon(FfPlay *s, i32 lo, i32 hi) {
+  const FfJobSpec *job = ff_job_specs + (s->assist != 0);
+  i32 stat = (i32)((s->strength-(s->assist ? 10 : 12))*job->weapon + s->level*(s->assist ? 1.2f : 1.1f));
+  s->weapon_min = lo;
+  s->weapon_max = hi;
+  s->attack_min = 2*lo+stat;
+  s->attack_max = 2*hi+stat;
+}
+
 static void ff_play_preset(FfPlay *s, b32 assist) {
   if (s->time > 0 || (assist && FF_LEVEL_SPEC_COUNT <= 28)) return;
   s->assist = assist;
@@ -107,24 +117,12 @@ static void ff_play_preset(FfPlay *s, b32 assist) {
   s->next_xp = s->level < ff_play_cap(s) ? ff_level_specs[s->level+1].xp : 0;
   s->pending_slot = s->target = -1;
   const FfJobSpec *job = ff_job_specs + (s->assist != 0);
-  i32 stat = (i32)((s->strength-(s->assist ? 10 : 12))*job->weapon + s->level*(s->assist ? 1.2f : 1.1f));
-  s->attack_min = 2*s->weapon_min+stat;
-  s->attack_max = 2*s->weapon_max+stat;
+  ff_play_weapon(s, s->weapon_min, s->weapon_max);
   s->defense = (i32)((2*s->level+s->stamina/2)/2.8f-4+(s->stamina-14)*job->defense);
   s->player_motion = NULL;
   s->motion_speed = 1;
   s->clean_hit = false;
   ff_play_pools(s,true);
-}
-
-// CMover::SetDestParamEquip / ResetDestParamEquip for the right hand: a bare hand has no weapon ability
-static void ff_play_weapon(FfPlay *s, i32 lo, i32 hi) {
-  const FfJobSpec *job = ff_job_specs + (s->assist != 0);
-  i32 stat = (i32)((s->strength-(s->assist ? 10 : 12))*job->weapon + s->level*(s->assist ? 1.2f : 1.1f));
-  s->weapon_min = lo;
-  s->weapon_max = hi;
-  s->attack_min = 2*lo+stat;
-  s->attack_max = 2*hi+stat;
 }
 
 static b32 ff_play_allocate(FfPlay *s, i32 stat) {
@@ -406,9 +404,7 @@ static void ff_play_revive(FfPlay *s) {
   if (s->hp>0) return;
   s->pending_slot = s->target = -1;
   const FfJobSpec *job = ff_job_specs + (s->assist != 0);
-  i32 stat = (i32)((s->strength-(s->assist ? 10 : 12))*job->weapon + s->level*(s->assist ? 1.2f : 1.1f));
-  s->attack_min = 2*s->weapon_min+stat;
-  s->attack_max = 2*s->weapon_max+stat;
+  ff_play_weapon(s, s->weapon_min, s->weapon_max);
   s->defense = (i32)((2*s->level+s->stamina/2)/2.8f-4+(s->stamina-14)*job->defense);
   s->player_motion = NULL;
   s->attack_ready = s->time;
