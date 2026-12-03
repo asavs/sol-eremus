@@ -171,7 +171,7 @@ static void ff_play_gain(FfPlay *s, i64 amount) {
 
 static i32 ff_play_basic(FfPlay *s, const FfMobSpec *m, b32 npc) { return ff_combat_basic(&s->fighter, m, npc); }
 static i32 ff_play_skill_damage(FfPlay *s, const FfSkillSpec *k, const FfMobSpec *m) {
-  return ff_combat_skill_damage(&s->fighter, k, m);
+  return ff_combat_skill_damage(&s->fighter, k, k->rank, m);
 }
 static f32 ff_play_attack_speed(const FfPlay *s) { return ff_combat_attack_speed(&s->fighter); }
 

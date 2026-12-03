@@ -912,8 +912,84 @@ void test_ff_town_capacity(void) {
   lane_sync();
   ft_run(s, 60);
   if (is_main_thread()) {
-    log_info("DBG conn % server session % client session % client own %", fmt_u32(s->c[1].conn), fmt_u64(ft_owned(s->sw, s->c[1].conn + 1u, true)), fmt_u64(ft_owned(s->c[1].w, 1u, true)), fmt_u64(ft_own(s, 1)));
     test_check_true(ft_avatar(s, 1) != 0);
+    ft_destroy(s);
+  }
+  lane_sync();
+}
+
+// a starter's DEX 15 and the Vagrant's factor 1 make a 1-in-100 critical (GetCriticalProb, MoverAttack.cpp:609-614):
+// swings drawing from the server's one advancing stream land it about that often
+void test_ff_town_critical(void) {
+  if (is_main_thread()) {
+    FfTownSave save;
+    ff_town_new(&save);
+    TempAllocator ta = tctx_temp_allocator_begin(NULL);
+    FfTownFight *f = ALLOC(&ta.allocator, FfTownFight);
+    *f = (FfTownFight){.dice = 1u};
+    u32 crits = 0, hits = 0;
+    for (u32 i = 0; i < 10000; ++i) {
+      FfTownHit h = {.fighter = {.level = save.character.level, .strength = save.character.str, .stamina = save.character.sta,
+                                 .dexterity = save.character.dex, .intelligence = save.character.intl}};
+      hits += ff_town_swing(f, &h, &ff_mob_specs[0]) > 0;
+      crits += h.fighter.critical;
+    }
+    test_check_true(save.character.dex == 15);
+    test_check_true(hits > 5000 && crits >= 40 && crits <= 200);
+    tctx_temp_allocator_end(ta);
+  }
+  lane_sync();
+}
+
+// two players who are not grouped fight one Small Aibatt: each gets EXP by its share of the damage, the drop goes to
+// the one who dealt most (AddExperienceKillMember, Mover.cpp:6085-6164; DropItemByDied, :7238-7254)
+void test_ff_town_shared_kill(void) {
+  local_shared FtSim *s;
+  local_shared i32 mob;
+  local_shared u32 serial;
+  local_shared v3 at;
+  if (is_main_thread()) {
+    s = ft_create(NULL);
+    ft_client_open(s, 0, 5001u, 0x5001ull);
+    ft_client_open(s, 1, 5002u, 0x5002ull);
+  }
+  lane_sync();
+  ft_run(s, 60);
+  if (is_main_thread()) {
+    mob = ft_mob(s, 0, ff_play_start);
+    test_check_true(mob >= 0);
+    serial = ft_mob_get(s->sw, (u32)mob)->serial, at = ft_mob_get(s->sw, (u32)mob)->pos;
+  }
+  lane_sync();
+  ft_walk(s, 0, v3_add(at, (v3){1.0f, 0.0f, 0.0f}));
+  ft_walk(s, 1, v3_add(at, (v3){-1.0f, 0.0f, 0.0f}));
+  // the first player swings twice for each of the second's
+  local_shared u32 swing;
+  for (swing = 0; swing < 240; ++swing) {
+    local_shared b32 alive;
+    if (is_main_thread()) alive = ft_mob_get(s->sw, (u32)mob)->state == FF_TOWN_MOB_ALIVE;
+    lane_sync();
+    if (!alive) break;
+    ft_ask(s, swing % 3 == 2 ? 1u : 0u, FF_REQ_ATTACK, (u32)mob, serial, 0, 0);
+  }
+  if (is_main_thread()) {
+    test_check_true(ft_mob_get(s->sw, (u32)mob)->state == FF_TOWN_MOB_CORPSE);
+    const FfMobEnemies *e = ecs_component_get(s->sw, ecs_resource_get(s->sw, FfTownMobs)->entity[mob], FfMobEnemies);
+    i32 hit[2] = {0};
+    for (u32 j = 0; j < FF_TOWN_ENEMIES; ++j)
+      for (u32 k = 0; k < 2; ++k)
+        if (e->hit[j] > 0 && e->enemy[j] == ft_avatar(s, k)) hit[k] = e->hit[j];
+    test_check_true(hit[0] > 0 && hit[1] > 0 && hit[0] + hit[1] == e->total && e->total >= ff_mob_specs[0].hp);
+    u32 top = hit[1] > hit[0];
+    for (u32 k = 0; k < 2; ++k) {
+      const FfCharacter *c = FT_SERVER(s, k, FfCharacter);
+      i64 share = (i64)((f32)ff_mob_specs[0].xp * ((f32)hit[k] / (f32)e->total));
+      test_check_true(c->level == 1 && c->xp == share);
+      const FfDrops *d = FT_SERVER(s, k, FfDrops);
+      u32 drops = 0;
+      for (u32 i = 0; i < FF_TOWN_DROPS; ++i) drops += d->serial[i] != 0;
+      test_check_true(drops == (k == top ? 1u : 0u));
+    }
     ft_destroy(s);
   }
   lane_sync();

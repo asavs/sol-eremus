@@ -397,6 +397,8 @@ static void ff_town_new(FfTownSave *s) {
 #define FF_TOWN_SWING_SLACK 0.1f         // how early a swing may arrive against the server's clock
 #define FF_TOWN_CORPSE_SECONDS 4.0f
 #define FF_TOWN_FIGHT 64
+#define FF_TOWN_ENEMIES 8 // attackers a mob remembers by name; later ones still count in its damage total
+#define FF_TOWN_SHARE_RANGE 64.0f // IsValidArea(pEnemy, 64.0f) in AddExperienceKillMember (Mover.cpp:6110)
 
 _Static_assert(FF_SPAWN_POPULATION <= FF_TOWN_MOBS, "town mobs");
 
@@ -409,17 +411,32 @@ typedef struct FfTownMobs {
   u64 rng;
 } FfTownMobs;
 
-typedef struct {
-  EcsEntity avatar;
-  u32 mob, serial;
-  i32 skill;
-  FfFighter fighter;
-} FfTownHit;
+// server only: who has hurt a mob in this life and by how much, as CMover::AddEnemy keeps it (Mover.cpp:5031,
+// MoverAttack.cpp:1689)
+ECS_COMPONENT_TYPEDEF(FfMobEnemies);
+typedef struct FfMobEnemies {
+  u32 serial; // the life it counts: a respawn starts it over
+  EcsEntity enemy[FF_TOWN_ENEMIES];
+  i32 hit[FF_TOWN_ENEMIES];
+  i32 total;
+} FfMobEnemies;
 
 typedef struct {
   EcsEntity avatar;
+  u32 mob, serial;
+  i32 skill; // Clean Hit's learned level, 0 for a basic swing
+  FfFighter fighter;
+} FfTownHit;
+
+// a death and who it rewards: EXP by each enemy's share of the damage (AddExperienceKillMember, Mover.cpp:6085-6164),
+// the drop to the top damage dealer (DropItemByDied, :7238-7254), the quest kill to the killer (:5288-5331)
+typedef struct {
+  EcsEntity killer, loot;
   u32 spec;
   v3 pos;
+  EcsEntity enemy[FF_TOWN_ENEMIES];
+  i32 hit[FF_TOWN_ENEMIES];
+  i32 total;
 } FfTownKill;
 
 // server: this tick's accepted swings, then the deaths they caused; one writer per step, in request order
@@ -428,7 +445,7 @@ typedef struct FfTownFight {
   FfTownHit hits[FF_TOWN_FIGHT];
   FfTownKill kills[FF_TOWN_FIGHT];
   u32 count, kill_count;
-  u64 rng;
+  u32 dice; // xRand's g_next (xUtil.h:14-23): every swing advances the one stream
 } FfTownFight;
 
 // ---------- one avatar's transaction ----------
@@ -605,40 +622,48 @@ static u32 ff_town_attack(FfTownCtx *x, u32 slot, u32 serial, u32 skill, f64 now
     return FF_TID_RANGE;
   if (now < a->attack_ready - FF_TOWN_SWING_SLACK || x->fight->count == FF_TOWN_FIGHT) return FF_TID_TOOFAST;
   FfFighter f = ff_town_fighter(c, &x->items);
+  i32 learned = 0;
   if (k) {
-    i32 learned = 0;
     for (i32 i = 0; i < FF_JOB_SKILL_COUNT; ++i) learned = ff_job_skills[i].id == k->id ? c->skill[i] : learned;
-    if (!learned || c->level < k->level || c->fp < MAX(0, k->fp) || c->mp < MAX(0, k->mp)) return FF_TID_SKILL;
-    c->fp -= MAX(0, k->fp);
-    c->mp -= MAX(0, k->mp);
+    FfSkillSpec at_level = ff_combat_skill_at(k, learned);
+    if (!learned || c->level < k->level || c->fp < MAX(0, at_level.fp) || c->mp < MAX(0, at_level.mp)) return FF_TID_SKILL;
+    c->fp -= MAX(0, at_level.fp);
+    c->mp -= MAX(0, at_level.mp);
   }
   a->attack_ready = now + (k ? FF_TOWN_CLEANHIT_SECONDS : FF_TOWN_SWING_SECONDS / ff_combat_attack_speed(&f));
   x->fight->hits[x->fight->count++] =
-      (FfTownHit){.avatar = x->self, .mob = slot, .serial = serial, .skill = (i32)skill, .fighter = f};
+      (FfTownHit){.avatar = x->self, .mob = slot, .serial = serial, .skill = learned, .fighter = f};
   return 0;
 }
 
-// CMover::DoDie for the avatar whose hit killed the mob: experience by the level gap, the Penya drop where the mob
-// fell, and the quest kill counters and drops (Mover.cpp:5287-5323, 7726-7747)
-static void ff_town_die(FfTownCtx *x, const FfTownKill *k) {
+// one avatar's part of a death, in AttackArbiter.cpp:786-791 order: its EXP share (SubExperience), then the drop if it is
+// the loot owner (DropItemByDied, rolled at the level the EXP left it), then the quest kill counters if it killed
+static void ff_town_die(FfTownCtx *x, const FfTownKill *k, i32 hit, b32 loot, b32 killer) {
   const FfMobSpec *m = &ff_mob_specs[k->spec];
   FfCharacter *c = x->p.character;
-  i32 delta = c->level - m->level;
-  i32 chance = delta <= 1 ? 100 : delta == 2 ? 80 : delta <= 4 ? 60 : delta <= 7 ? 30 : 10;
-  if ((i32)ff_town_roll(&x->p.avatar->rng, 100) < chance) {
-    i32 amount = m->gold_min + (m->gold_max > m->gold_min ? (i32)ff_town_roll(&x->p.avatar->rng, (u32)(m->gold_max - m->gold_min)) : 0);
-    amount = amount * (delta <= 2 ? 100 : delta <= 4 ? 80 : delta <= 7 ? 65 : 50) / 100;
-    FfDrops *d = x->p.drops;
-    u32 at = d->next_serial % FF_TOWN_DROPS;
-    if (amount > 0) {
-      d->serial[at] = ++d->next_serial, d->amount[at] = amount, d->expires[at] = x->now + FF_TOWN_DROP_SECONDS;
-      d->x[at] = k->pos.x, d->y[at] = k->pos.y, d->z[at] = k->pos.z;
+  i32 level = c->level;
+  if (hit > 0 && k->total > 0) {
+    // AddExperienceSolo (Mover.cpp:6170-6215): 70%, 40% or 10% one to two, three to four, five or more levels above
+    i32 gap = c->level - m->level;
+    f32 fraction = gap <= 0 ? 1 : gap <= 2 ? .7f : gap <= 4 ? .4f : .1f;
+    f32 share = (f32)m->xp * ((f32)hit / (f32)k->total) * fraction;
+    ff_town_gain(c, x->p.feed, MIN((i64)share, ff_level_specs[c->level].cap));
+  }
+  if (loot) {
+    i32 delta = c->level - m->level;
+    i32 chance = delta <= 1 ? 100 : delta == 2 ? 80 : delta <= 4 ? 60 : delta <= 7 ? 30 : 10;
+    if ((i32)ff_town_roll(&x->p.avatar->rng, 100) < chance) {
+      i32 amount = m->gold_min + (m->gold_max > m->gold_min ? (i32)ff_town_roll(&x->p.avatar->rng, (u32)(m->gold_max - m->gold_min)) : 0);
+      amount = amount * (delta <= 2 ? 100 : delta <= 4 ? 80 : delta <= 7 ? 65 : 50) / 100;
+      FfDrops *d = x->p.drops;
+      u32 at = d->next_serial % FF_TOWN_DROPS;
+      if (amount > 0) {
+        d->serial[at] = ++d->next_serial, d->amount[at] = amount, d->expires[at] = x->now + FF_TOWN_DROP_SECONDS;
+        d->x[at] = k->pos.x, d->y[at] = k->pos.y, d->z[at] = k->pos.z;
+      }
     }
   }
-  i32 level = c->level;
-  f64 fraction = delta <= 0 ? 1 : delta <= 2 ? .7 : delta <= 4 ? .4 : .1;
-  ff_town_gain(c, x->p.feed, MIN((i64)(m->xp * fraction), ff_level_specs[c->level].cap));
-  ff_quests_on_kill(&x->quests, m->id);
+  if (killer) ff_quests_on_kill(&x->quests, m->id);
   ff_town_pools(c, &x->items, c->level > level);
 }
 
@@ -839,33 +864,53 @@ ecs_system(ff_town_tick, EcsIn(FfInput), EcsIn(NetGhost), EcsInOut(FfAvatar), Ec
   }
 }
 
-// ff_play_strike on the server: this tick's swings against each mob in request order; the killing swing's avatar is
-// the one credited (CMover::DoDie)
-ecs_system(ff_town_resolve, EcsInOut(FfMob), EcsResInOut(FfTownFight), EcsResIn(NetSimTime)) {
+// one swing's damage, its dice drawn from the fight's one stream: Clean Hit at its learned level, or a basic hit
+static i32 ff_town_swing(FfTownFight *f, FfTownHit *h, const FfMobSpec *spec) {
+  h->fighter.seed = f->dice;
+  i32 damage = h->skill ? ff_combat_skill_damage(&h->fighter, &ff_skill_specs[0], h->skill, spec)
+                        : ff_combat_basic(&h->fighter, spec, false);
+  f->dice = h->fighter.seed;
+  return damage;
+}
+
+// ff_play_strike on the server: this tick's swings against each mob in request order, every one drawing from the one
+// advancing stream; each landed hit joins the mob's enemies, and a death records who it rewards
+ecs_system(ff_town_resolve, EcsInOut(FfMob), EcsInOut(FfMobEnemies), EcsResInOut(FfTownFight), EcsResIn(NetSimTime)) {
   FfTownFight *f = ecs_sys_get_resource_mut(FfTownFight);
   if (!f->count) return;
   f64 now = (f64)net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step) / 60.0;
   for (i32 i = 0; i < it->count; i++) {
     FfMob *m = ecs_sys_get_component_mut(FfMob, i);
+    FfMobEnemies *e = ecs_sys_get_component_mut(FfMobEnemies, i);
     for (u32 k = 0; k < f->count; k++) {
       FfTownHit *h = &f->hits[k];
       if (h->mob != m->slot || h->serial != m->serial || m->state != FF_TOWN_MOB_ALIVE) continue;
-      const FfMobSpec *spec = &ff_mob_specs[m->spec];
-      h->fighter.seed = (u32)(f->rng >> 32) | 1u;
-      i32 damage = h->skill ? ff_combat_skill_damage(&h->fighter, &ff_skill_specs[0], spec) : ff_combat_basic(&h->fighter, spec, false);
-      ff_town_roll(&f->rng, 1);
+      i32 damage = ff_town_swing(f, h, &ff_mob_specs[m->spec]);
       if (!damage) continue;
+      if (e->serial != m->serial) *e = (FfMobEnemies){.serial = m->serial};
+      u32 n = 0;
+      while (n < FF_TOWN_ENEMIES && e->hit[n] && e->enemy[n] != h->avatar) ++n;
+      if (n < FF_TOWN_ENEMIES) e->enemy[n] = h->avatar, e->hit[n] += damage;
+      e->total += damage;
       m->hp -= MIN(damage, m->hp);
       ++m->hits;
       if (m->hp > 0) continue;
       m->state = FF_TOWN_MOB_CORPSE;
       m->died = (f32)now;
-      if (f->kill_count < FF_TOWN_FIGHT) f->kills[f->kill_count++] = (FfTownKill){.avatar = h->avatar, .spec = m->spec, .pos = m->pos};
+      if (f->kill_count == FF_TOWN_FIGHT) continue;
+      // GetMaxEnemyHitID (Mover.cpp:4994): the first strictly largest share owns the drop
+      FfTownKill *kill = &f->kills[f->kill_count++];
+      *kill = (FfTownKill){.killer = h->avatar, .loot = h->avatar, .spec = m->spec, .pos = m->pos, .total = e->total};
+      for (u32 j = 0, top = 0; j < FF_TOWN_ENEMIES; ++j) {
+        kill->enemy[j] = e->enemy[j], kill->hit[j] = e->hit[j];
+        if ((u32)e->hit[j] > top) top = (u32)e->hit[j], kill->loot = e->enemy[j];
+      }
     }
   }
 }
 
-// server: each death's experience, drop and quest credit on the avatar that dealt it
+// server: each death's EXP to every enemy in range by its damage share, its drop to the top damage dealer (the killer
+// when that one has gone), its quest kill to the killer
 ecs_system(ff_town_credit, EcsInOut(FfAvatar), EcsInOut(FfBody), EcsInOut(FfGear), EcsInOut(FfCharacter), EcsInOut(FfPurse),
            EcsInOut(FfBank), EcsInOut(FfQuestLog), EcsInOut(FfDrops), EcsInOut(FfFeed), EcsResIn(FfTownFight),
            EcsResIn(NetSimTime), EcsResInOut(FfRoster)) {
@@ -874,13 +919,20 @@ ecs_system(ff_town_credit, EcsInOut(FfAvatar), EcsInOut(FfBody), EcsInOut(FfGear
   FfRoster *roster = ecs_sys_get_resource_mut(FfRoster);
   f32 now = (f32)net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step) / 60.0f;
   for (i32 i = 0; i < it->count; i++) {
+    EcsEntity self = it->entities[i];
     for (u32 k = 0; k < f->kill_count; k++) {
-      if (f->kills[k].avatar != it->entities[i]) continue;
+      const FfTownKill *kill = &f->kills[k];
+      i32 hit = 0;
+      for (u32 j = 0; j < FF_TOWN_ENEMIES; ++j) hit = kill->hit[j] > 0 && kill->enemy[j] == self ? kill->hit[j] : hit;
+      b32 killer = kill->killer == self;
+      b32 loot = kill->loot == self || (killer && !ecs_component_get(it->world, kill->loot, FfAvatar));
+      if (v3_distancesq(ecs_sys_get_component(FfBody, i)->pos, kill->pos) >= FF_TOWN_SHARE_RANGE * FF_TOWN_SHARE_RANGE) hit = 0;
+      if (!hit && !loot && !killer) continue;
       TempAllocator ta = tctx_temp_allocator_begin(NULL);
       FfTownCtx *x = ALLOC(&ta.allocator, FfTownCtx);
-      *x = (FfTownCtx){.p = FF_TOWN_PARTS_OF(i), .world = it->world, .self = it->entities[i], .now = now};
+      *x = (FfTownCtx){.p = FF_TOWN_PARTS_OF(i), .world = it->world, .self = self, .now = now};
       ff_town_open(x);
-      ff_town_die(x, &f->kills[k]);
+      ff_town_die(x, kill, hit, loot, killer);
       ff_town_commit(x, 0, FF_REQ_ATTACK);
       FfTownParts p = x->p;
       tctx_temp_allocator_end(ta);
@@ -1049,7 +1101,9 @@ static b32 ff_town_server_init(EcsWorld *w, Allocator *al, CString roster_path) 
   ecs_resource_set(w, FfRoster, {.saves = ALLOC_ARRAY(al, FfTownSave, FF_TOWN_ROSTER), .path = roster_path});
   if (!ff_town_roster_read(ecs_resource_get_mut(w, FfRoster), al)) return false;
   ecs_resource_set(w, FfTownSide, {0});
-  ecs_resource_set(w, FfTownFight, {.rng = 0x5eed5eedull});
+  u32 dice = 0x5eed5eedu;
+  os_random_bytes(&dice, sizeof dice);
+  ecs_resource_set(w, FfTownFight, {.dice = dice});
   EcsEntity *entity = ALLOC_ARRAY(al, EcsEntity, FF_SPAWN_POPULATION);
   u32 slot = 0;
   for (i32 k = 0; k < FF_SPAWN_SPEC_COUNT; k++) {
@@ -1058,6 +1112,7 @@ static b32 ff_town_server_init(EcsWorld *w, Allocator *al, CString roster_path) 
       entity[slot] = ecs_entity_create(w);
       ecs_component_set(w, entity[slot], FfMob, {.pos = {g->x, g->y, g->z}, .slot = slot, .spec = (u32)g->spec,
                                                 .max_hp = ff_mob_specs[g->spec].hp});
+      ecs_component_set(w, entity[slot], FfMobEnemies, {0});
       ecs_component_set(w, entity[slot], NetGhost, {.type = NET_GHOST_ID(FfMobGhost)});
     }
   }

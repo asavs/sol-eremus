@@ -11,7 +11,8 @@ typedef struct FfFighter {
   i32 adj_str, adj_sta, adj_dex, adj_int, adj_hp_max, adj_mp_max, adj_fp_max;
   i32 weapon_min, weapon_max, armor_min, armor_max, adj_def;
   b32 assist;
-  u32 seed;
+  u32 seed;     // xRand's g_next (xUtil.h:14-23): the caller keeps one stream advancing across swings
+  b32 critical; // AF_CRITICAL: the last basic hit rolled a critical (MoverAttack.cpp:1355-1357)
 } FfFighter;
 
 static u32 ff_fighter_roll(FfFighter *s, u32 bound) {
@@ -70,7 +71,8 @@ static i32 ff_combat_basic(FfFighter *s, const FfMobSpec *m, b32 npc) {
   i32 stat = (i32)((ff_fighter_stat(s,0)-(s->assist ? 10 : 12))*j->weapon + s->level*(s->assist ? 1.2f : 1.1f));
   i32 lo = npc ? m->atk_min : 2*s->weapon_min+stat, hi = npc ? m->atk_max : 2*s->weapon_max+stat;
   i32 crit = npc ? m->dex/10 : (i32)((dex/10)*j->critical);
-  if ((i32)ff_fighter_roll(s,100) < crit) {
+  s->critical = (i32)ff_fighter_roll(s,100) < crit;
+  if (s->critical) {
     lo = (i32)(lo*(la<=ld ? 1.1f : npc ? 1.4f : 1.2f));
     hi = (i32)(hi*(la<=ld ? 1.4f : npc ? 1.8f : 2.f));
     ff_fighter_roll(s,100);
@@ -94,7 +96,20 @@ static i32 ff_combat_basic(FfFighter *s, const FfMobSpec *m, b32 npc) {
   return ff_combat_final(npc ? MAX(d,power/10) : d,ld-la);
 }
 
-static i32 ff_combat_skill_damage(FfFighter *s, const FfSkillSpec *k, const FfMobSpec *m) {
+// AddSkillProp at the learned level (MoverAttack.cpp:1474): that level's ability range and costs, the level as rank
+static FfSkillSpec ff_combat_skill_at(const FfSkillSpec *k, i32 level) {
+  FfSkillSpec r = *k;
+  for (i32 i = 0; i < FF_SKILLRANK_SPEC_COUNT; ++i) {
+    const FfSkillRankSpec *n = &ff_skillrank_specs[i];
+    if (n->skill == k->id && n->rank == level) r.rank = n->rank, r.min = n->min, r.max = n->max, r.fp = n->fp, r.mp = n->mp;
+  }
+  return r;
+}
+
+// GetMeleeSkillPower (MoverAttack.cpp:1459-1538) at the learned level
+static i32 ff_combat_skill_damage(FfFighter *s, const FfSkillSpec *skill, i32 level, const FfMobSpec *m) {
+  FfSkillSpec at_level = ff_combat_skill_at(skill, level);
+  const FfSkillSpec *k = &at_level;
   const FfJobSpec *j = &ff_job_specs[s->assist != 0];
   i32 str = ff_fighter_stat(s,0);
   i32 ref = (i32)(k->refer/10.f*str+k->rank*(str/50.f));
