@@ -35,6 +35,7 @@ HZ_APP_API size_t app_state_size(void) { return 1; }
 #if FF_PLAYABLE
 #include "navigation.h"
 #include "collision.h"
+#include "player_motion.h"
 #include "effects.h"
 #include "play_equipment.h"
 #include "play_sim.h"
@@ -77,8 +78,10 @@ typedef struct {
   FfPlayHud hud;
   FfEquipment equipped;
   v3 destination;
-  b32 navigating, airborne, walk_mode;
-  f32 jump_vel, jump_y;
+  b32 navigating, walk_mode;
+  FfMotion motion;
+  FfCamera cam;
+  f32 motion_clock;
   u32 player_seq;
   f32 report_clock, parity_clock;
   v3 parity_last;
@@ -87,7 +90,7 @@ typedef struct {
 } FlyffRuntime;
 
 static Transform actor_transform(const FlyffRuntime *s) {
-  return (Transform){.position = v3_add(s->focus, (v3){0, s->jump_y, 0}),
+  return (Transform){.position = s->focus,
                      .rotation = quat_rotate_y(s->heading), .scale = V3_ONE};
 }
 
@@ -175,6 +178,7 @@ HZ_APP_API void app_init(AppMemory *memory) {
   s->camera.far_plane = 1400;
   ff_media_init(&s->media, &s->allocator, s->assets);
 #if FF_PLAYABLE
+  s->cam = ff_camera_start();
   ff_play_start_session(s, false);
 #endif
   log_info("FlyFF local: prepared scene loaded; requesting selected world assets");
@@ -183,12 +187,17 @@ HZ_APP_API void app_init(AppMemory *memory) {
 static void scene_step(FlyffRuntime *s, AppMemory *memory) {
   InputSystem *in = &s->input;
   input_update(in, &memory->input_events, memory->total_time);
+#if FF_PLAYABLE
+  if (in->buttons[MOUSE_RIGHT].is_pressed) ff_camera_drag(&s->cam, in->mouse_delta.x, in->mouse_delta.y);
+  ff_camera_wheel(&s->cam, in->scroll_delta.y);
+#else
   if (in->buttons[MOUSE_RIGHT].is_pressed) {
     s->yaw -= in->mouse_delta.x * 0.005f;
     s->pitch = m_clampf(s->pitch + in->mouse_delta.y * 0.004f, -0.2f, 1.25f);
   }
   s->distance = m_clampf(s->distance - in->scroll_delta.y +
                          0.6f * ((f32)in->buttons[KEY_PAGE_DOWN].is_pressed - (f32)in->buttons[KEY_PAGE_UP].is_pressed), 2, 45);
+#endif
 #if FF_PLAYABLE
   f32 cw = (f32)memory->canvas_width, ch = (f32)memory->canvas_height;
   s->hud.hidden = (ff_applet_find_open(&s->applets, 577, NULL) < 0 ? 1u : 0u) |
@@ -384,9 +393,18 @@ static void scene_step(FlyffRuntime *s, AppMemory *memory) {
     }
   }
 #endif
+#if FF_PLAYABLE
+  if (!s->cam.placed) ff_camera_frame(&s->cam, s->motion.angle);
+  s->yaw = ff_camera_yaw(&s->cam, s->motion.angle);
+  s->pitch = ff_camera_pitch(&s->cam) * (M_PI / 180.0f);
+  s->distance = ff_camera_distance(&s->cam);
+  v3 at = ff_camera_target(s->focus);
+  s->camera.pos = ff_camera_eye(&s->cam, s->focus);
+#else
   v3 at = v3_add(s->focus, (v3){0,1.5f,0});
   v3 back = {-m_sinf(s->yaw)*m_cosf(s->pitch), m_sinf(s->pitch), -m_cosf(s->yaw)*m_cosf(s->pitch)};
   s->camera.pos = v3_add(at, v3_scale(back,s->distance));
+#endif
   f32 ground_y;
   if (flyff_world_height(s->camera.pos.x,s->camera.pos.z,&ground_y))
     s->camera.pos.y = m_maxf(ground_y + 0.4f,s->camera.pos.y);

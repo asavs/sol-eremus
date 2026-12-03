@@ -510,7 +510,7 @@ def prepare_play(pack, selection):
                 "block": j["block"],
                 "critical": j["critical"],
                 "weapon": j[slot],
-                "reach": 2.0,
+                "reach": 0.0,
                 "atk_min": weapon["dwAbilityMin"],
                 "atk_max": weapon["dwAbilityMax"],
                 "speed": j["attackSpeed"],

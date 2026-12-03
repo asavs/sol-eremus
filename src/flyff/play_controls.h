@@ -30,6 +30,7 @@ static void ff_play_start_session(FlyffRuntime *s, b32 assist) {
   s->focus = ff_play_start;
   flyff_world_height(s->focus.x, s->focus.z, &s->focus.y);
   s->play.position = s->focus;
+  s->motion = ff_motion_start(s->focus, s->heading);
   ff_applets_attach(&s->applets, &s->hud);
   ff_applets_start(&s->applets);
   ff_npcs_init(&s->town);
@@ -87,6 +88,21 @@ static i32 ff_play_next_target(FlyffRuntime *s) {
   return next >= 0 ? next : first;
 }
 
+static v3 ff_motion_slide(void *context, v3 knee, v3 probe) {
+  UNUSED(context);
+  return ff_collision_slide(knee, probe);
+}
+
+static b32 ff_motion_height(void *context, f32 x, f32 z, f32 *y) {
+  UNUSED(context);
+  return flyff_world_height(x, z, y);
+}
+
+static u32 ff_motion_attribute(void *context, f32 x, f32 z) {
+  UNUSED(context);
+  return flyff_world_attribute(x, z);
+}
+
 static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_over) {
   InputSystem *in = &s->input;
   FfPlay *p = &s->play;
@@ -111,6 +127,7 @@ static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_ov
       s->focus = ff_play_revival;
       flyff_world_height(s->focus.x,s->focus.z,&s->focus.y);
       s->navigating = false;
+      s->motion = ff_motion_start(s->focus, s->heading);
     }
   }
   if (in->buttons[KEY_TAB].pressed_this_frame && p->hp > 0) {
@@ -180,15 +197,6 @@ static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_ov
     }
   }
 clicked:
-  if (in->buttons[KEY_SPACE].pressed_this_frame && !s->airborne && !s->hud.confirm_reset &&
-      p->hp > 0 && !ff_play_movement_locked(p)) {
-    s->airborne = true;
-    s->jump_vel = 6.2f;
-    s->jump_y = 0.02f;
-    s->navigating = false;
-    log_info("Flaris: jump");
-  }
-
   if (in->buttons[KEY_W].pressed_this_frame || in->buttons[KEY_S].pressed_this_frame ||
       in->buttons[KEY_A].pressed_this_frame || in->buttons[KEY_D].pressed_this_frame) {
     ff_interact_cancel(&s->interact);
@@ -199,50 +207,45 @@ clicked:
     s->navigating = true;
     s->destination = walk_to;
   }
-  f32 ahead = (f32)((i32)in->buttons[KEY_W].is_pressed - (i32)in->buttons[KEY_S].is_pressed);
-  f32 turn = (f32)((i32)in->buttons[KEY_D].is_pressed - (i32)in->buttons[KEY_A].is_pressed);
   if (in->buttons[KEY_X].pressed_this_frame && !s->hud.confirm_reset) {
     s->walk_mode = !s->walk_mode;
     log_info("Flaris: %", fmt_cstr(s->walk_mode ? "walk" : "run"));
   }
-  if (turn && !s->hud.confirm_reset && !ff_play_movement_locked(p)) s->yaw += turn * 2.6f * dt;
   b32 walk = s->walk_mode || in->buttons[KEY_LEFT_SHIFT].is_pressed || in->buttons[KEY_RIGHT_SHIFT].is_pressed;
-  b32 moving = false;
-  if (!ff_play_movement_locked(p) && !s->hud.confirm_reset) {
-    v3 target = s->focus;
-    f32 step = ff_player_spec.speed * (walk ? .25f : 1) * dt * (s->airborne ? .8f : 1);
-    if (ahead) {
-      v3 direction = {m_sinf(s->yaw)*(ahead > 0 ? 1 : -1), 0, m_cosf(s->yaw)*(ahead > 0 ? 1 : -1)};
-      target = v3_add(s->focus,v3_scale(direction,step));
-      s->navigating = false;
-    } else if (s->navigating) target = s->destination;
-    v3 old = s->focus;
-    // advance in 60 Hz frames so the native collision probe (8x or 30x one frame's step) keeps its length
-    f32 frame = ff_player_spec.speed * (walk ? .25f : 1) * (s->airborne ? .8f : 1) / 60.f;
-    for (f32 left = step; left > 1e-4f && (ahead || s->navigating);) {
-      v3 to = v3_sub(target, s->focus);
-      to.y = 0;
-      f32 distance = v3_length(to);
-      if (distance < 1e-4f) break;
-      f32 sub = m_minf(m_minf(left, frame), distance);
-      v3 slid = ff_collision_ground_step(s->focus, v3_scale(to, sub / distance), walk);
-      f32 length = v3_length(slid);
-      if (length < 1e-5f || !flyff_ground_step(&s->focus, v3_add(s->focus, slid), length)) break;
-      moving = true;
-      left -= sub;
-      if (ahead) target = v3_add(s->focus, v3_scale(v3_scale(to, 1 / distance), left));
-    }
-    if (moving) s->heading = m_atan2f(s->focus.x-old.x,s->focus.z-old.z);
-    else s->navigating = false;
+  // A is LTURN (+4 degrees a frame) and D is RTURN; there is no strafe without __Y_INTERFACE_VER3
+  FfMotionInput input = {
+      .ahead = (i32)in->buttons[KEY_W].is_pressed - (i32)in->buttons[KEY_S].is_pressed,
+      .turn = (i32)in->buttons[KEY_A].is_pressed - (i32)in->buttons[KEY_D].is_pressed,
+      .walk = walk, .jump = in->buttons[KEY_SPACE].is_pressed,
+      .locked = s->hud.confirm_reset || ff_play_movement_locked(p)};
+  if (s->navigating && (!s->motion.has_dest || s->motion.dest.x != s->destination.x ||
+                        s->motion.dest.z != s->destination.z))
+    ff_motion_set_dest(&s->motion, s->destination);
+  if (!s->navigating) s->motion.has_dest = false;
+  s->motion.pos = s->focus;
+  FfMotionWorld world = {.slide = ff_motion_slide, .height = ff_motion_height, .attribute = ff_motion_attribute};
+  i32 cam_right = (i32)in->buttons[KEY_RIGHT].is_pressed - (i32)in->buttons[KEY_LEFT].is_pressed;
+  i32 cam_up = (i32)in->buttons[KEY_UP].is_pressed - (i32)in->buttons[KEY_DOWN].is_pressed;
+  i32 was_jump = s->motion.jump;
+  // whole 60 Hz client frames; the remainder carries to the next update
+  for (s->motion_clock += dt; s->motion_clock >= 1 / FF_MOTION_HZ; s->motion_clock -= 1 / FF_MOTION_HZ) {
+    ff_motion_step(&s->motion, input, ff_player_spec.speed / FF_MOTION_HZ, &world);
+    ff_camera_keys(&s->cam, cam_right, cam_up, in->buttons[KEY_PAGE_UP].is_pressed,
+                   in->buttons[KEY_PAGE_DOWN].is_pressed);
+    ff_camera_frame(&s->cam, s->motion.angle);
   }
-  if (s->airborne) {
-    s->jump_vel -= 20.f * dt;
-    s->jump_y += s->jump_vel * dt;
-    if (s->jump_y <= 0) {
-      s->jump_y = 0;
-      s->jump_vel = 0;
-      s->airborne = false;
-    }
+  if (was_jump == FF_JUMP_NONE && (s->motion.jump == FF_JUMP_TAKEOFF || s->motion.jump == FF_JUMP_RISE))
+    log_info("Flaris: jump");
+  s->focus = s->motion.pos;
+  s->heading = ff_motion_heading(&s->motion);
+  s->navigating = s->motion.has_dest;
+  b32 moving = s->motion.move != FF_MOVE_STAND;
+  if (s->motion.died && p->hp > 0) {
+    s->motion.died = false;
+    p->hp = 0;
+    p->pending_slot = p->target = -1;
+    ff_play_player_reaction(p, "MTI_DIE1");
+    log_info("Flaris: entered a HATTR_DIE cell");
   }
   flyff_world_update(s->ecs,s->assets,&s->field,s->focus);
   report_first_window(s);
@@ -264,13 +267,15 @@ clicked:
   if (p->target >= 0 && p->hp > 0 && p->player_motion && ff_play_movement_locked(p) &&
       (u32)p->target < p->count) {
     v3 delta = v3_sub(p->mobs[p->target].pos,s->focus);
-    s->heading = m_atan2f(delta.x,delta.z);
+    s->motion.angle = ff_motion_angle(m_atan2f(delta.x,delta.z) * (180.0f / M_PI));
+    s->heading = ff_motion_heading(&s->motion);
   }
   if (!s->player_live)
     s->player_live = ff_model_spawn_player(s->ecs,s->assets,actor_transform(s),&s->player);
   if (s->player_live) {
     CString token = p->player_motion ? p->player_motion
-        : s->airborne ? (s->jump_vel > 0 ? "MTI_JUMP2" : "MTI_JUMP3")
+        : s->motion.jump == FF_JUMP_RISE || s->motion.jump == FF_JUMP_TAKEOFF ? "MTI_JUMP2"
+        : s->motion.jump == FF_JUMP_FALL ? "MTI_JUMP3"
         : (moving ? (walk ? "MTI_WALK" : "MTI_RUN") : "MTI_STAND");
     ff_model_set_transform(s->ecs,&s->player,actor_transform(s));
     i32 playing = ff_model_play(s->ecs,s->assets,&s->player,token,!p->player_motion,

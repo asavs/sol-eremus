@@ -127,6 +127,7 @@ PROBE = r"""
 #include <stdbool.h>
 #include <stdlib.h>
 typedef float f32;
+typedef unsigned char u8;
 typedef int i32, b32, EcsWorld, AssetSystem, Allocator;
 typedef unsigned u32;
 typedef const char *CString;

@@ -23,7 +23,7 @@ static b32 clear_line(v3 a, v3 b) {
   if (d < 1e-4f) return true;
   v3 step = v3_scale(to, 0.1f / d), p = a;
   for (f32 t = 0; t < d; t += 0.1f) {
-    v3 s = ff_collision_ground_step(p, step, false);
+    v3 s = v3_scale(ff_collision_slide((v3){p.x, p.y + 0.4f, p.z}, v3_scale(step, 6.5f)), 1 / 6.5f);
     if (v3_length(v3_sub(s, step)) > 1e-3f) return false;
     p = v3_add(p, s);
   }

@@ -49,12 +49,12 @@ static void ff_parity_report(FlyffRuntime *s, f32 cw, f32 ch) {
   const FfGuideStep *step = ff_tut_step(t);
   f32 moved = ff_play_xz(s->focus, s->parity_last);
   s->parity_last = s->focus;
-  CString motion = p->hp <= 0 ? "die" : s->airborne ? "jump" : p->player_motion && p->time < p->motion_end ? "attack"
+  CString motion = p->hp <= 0 ? "die" : s->motion.jump != FF_JUMP_NONE ? "jump" : p->player_motion && p->time < p->motion_end ? "attack"
                  : moved > 0.0004f ? (s->walk_mode ? "walk" : "run") : "stand";
   f32 angle = m_fmodf(s->heading * 57.29578f + 720.0f, 360.0f);
 
   sb_append_format(&b, "player {\"world_id\":1,\"layer\":0,\"pos\":{\"x\":%,\"y\":%,\"z\":%},\"angle\":%,\"motion\":",
-                   fmt_f32_p(s->focus.x, 3), fmt_f32_p(s->focus.y + s->jump_y, 3), fmt_f32_p(-s->focus.z, 3),
+                   fmt_f32_p(s->focus.x, 3), fmt_f32_p(s->focus.y, 3), fmt_f32_p(-s->focus.z, 3),
                    fmt_f32_p(angle, 1));
   ff_par_str(&b, motion);
   sb_append_format(&b, ",\"level\":%,\"job\":\"%\",\"exp\":%,\"penya\":%,\"hp\":%,\"hp_max\":%,\"mp\":%,\"mp_max\":%,"
@@ -191,12 +191,12 @@ static void ff_parity_report(FlyffRuntime *s, f32 cw, f32 ch) {
     sb_append_char(&b, ':');
     ff_par_rect(&b, ff_applet_close_rect(r));
   }
-  // where the ground 2, 4, 8 and 16 m ahead along the camera yaw (the way W runs) shows on screen
+  // where the ground 2, 4, 8 and 16 m ahead along the player's facing (the way W runs) shows on screen
   sb_append_format(&b, "},\"camera\":[%,%,%],\"ahead\":[", fmt_f32_p(s->yaw * 57.29578f, 1),
                    fmt_f32_p(s->pitch * 57.29578f, 1), fmt_f32_p(s->distance, 1));
   for (i32 i = 0; i < 4; ++i) {
     f32 d = (f32)(2 << i), sp[2];
-    vec3 g = {s->focus.x + m_sinf(s->yaw) * d, s->focus.y, s->focus.z + m_cosf(s->yaw) * d};
+    vec3 g = {s->focus.x + m_sinf(s->heading) * d, s->focus.y, s->focus.z + m_cosf(s->heading) * d};
     flyff_world_height(g.x, g.z, &g.y);
     camera_project_to_screen(s->camera.view_proj, g, cw, ch, sp);
     sb_append_format(&b, "%[%,%,%]", fmt_cstr(i ? "," : ""), fmt_i32((i32)d), fmt_i32((i32)sp[0]), fmt_i32((i32)sp[1]));

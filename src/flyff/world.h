@@ -14,6 +14,7 @@ typedef struct FlyffTile {
   const f32 *height;
   const FlyffPlacement *placements;
   u32 count;
+  const u8 *flags;
 } FlyffTile;
 
 #include "private/world.inc"
@@ -51,6 +52,20 @@ static b32 flyff_world_height(f32 x, f32 z, f32 *out_y) {
     return true;
   }
   return false;
+}
+
+// CWorld::GetHeightAttribute reads the vertex at the truncated cell (World.cpp:1717-1734, lod.cpp:1633-1648);
+// outside the prepared window counts as NOMOVE so the mover stays on loaded ground
+static u32 flyff_world_attribute(f32 x, f32 z) {
+  for (u32 n = 0; n < ARRAY_SIZE(ff_world_tiles); n++) {
+    const FlyffTile *tile = &ff_world_tiles[n];
+    f32 u = x / ff_world_mpu - tile->x * 128;
+    f32 v = -z / ff_world_mpu - tile->z * 128;
+    if (!(u >= 0 && u < 128 && v >= 0 && v < 128))
+      continue;
+    return tile->flags ? tile->flags[(u32)v * 129 + (u32)u] : 0;
+  }
+  return 3;
 }
 
 static v3 flyff_world_spawn(void) {

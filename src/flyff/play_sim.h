@@ -200,6 +200,17 @@ static f32 ff_play_attack_speed(const FfPlay *s) {
   return m_clampf(25.f/(200-a)+step,.1f,2);
 }
 
+// CModel::FrameMove advances 0.5 motion frames a 60 Hz client frame times m_fAniSpeed (Model.cpp:31, Model.h:134,
+// ActionMoverMsg.cpp:661), so clip seconds count 30 motion frames; IsAttrHit fires on the frame that crosses the hit
+// frame (Bone.h:162-168) and IsEndFrame on the frame past the last key (Model.cpp:45-52)
+static f32 ff_play_hit_delay(f32 seconds, f32 speed) {
+  return m_ceilf(seconds*60/speed-1e-4f)/60;
+}
+
+static f32 ff_play_end_delay(f32 seconds, f32 speed) {
+  return (m_floorf(seconds*60/speed+1e-4f)+1)/60;
+}
+
 static b32 ff_play_in_range(const FfPlay *s, i32 slot, v3 player) {
   if (slot < 0 || slot > 2 || s->target < 0 || (u32)s->target >= s->count) return false;
   const FfPlayMob *m = &s->mobs[s->target];
@@ -231,8 +242,8 @@ static b32 ff_play_action(FfPlay *s, i32 slot) {
   }
   s->player_motion = token;
   s->motion_speed = k ? 1 : ff_play_attack_speed(s);
-  s->attack_ready = s->motion_end = s->time + clip->duration/s->motion_speed;
-  s->impact_at = s->time + clip->hit_time/s->motion_speed;
+  s->attack_ready = s->motion_end = s->time + ff_play_end_delay(clip->duration,s->motion_speed);
+  s->impact_at = s->time + ff_play_hit_delay(clip->hit_time,s->motion_speed);
   s->pending_slot = slot;
   s->pending_target = s->target;
   s->pending_serial = s->mobs[s->target].serial;

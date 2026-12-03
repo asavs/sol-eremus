@@ -103,15 +103,15 @@ static i32 ff_collision_process(v3 *out, v3 pos, v3 dir, i32 count) {
   return 0;
 }
 
-// the player's horizontal step after colliding with static objects at knee height;
-// the probe ray is the step stretched 30x walking or 8x running (__BS_ADJUST_COLLISION)
-static v3 ff_collision_ground_step(v3 pos, v3 step, b32 walking) {
+// the horizontal probe from knee height after colliding with static objects; the caller stretches the
+// frame's step by the retail COLL_TEST_DIR 6.5 and divides it back (ActionMoverCollision.cpp:146, 165, 218)
+static v3 ff_collision_slide(v3 knee, v3 probe) {
   if (!ff_coll_ready) ff_collision_init();
-  f32 k = walking ? 30.0f : 8.0f;
-  v3 probe = {step.x * k, 0, step.z * k}, out;
-  if (probe.x == 0 && probe.z == 0) return step;
-  if (!ff_collision_process(&out, (v3){pos.x, pos.y + 0.4f, pos.z}, probe, 0)) return (v3){step.x, 0, step.z};
-  return (v3){out.x / k, 0, out.z / k};
+  v3 out;
+  probe.y = 0;
+  if (probe.x == 0 && probe.z == 0) return probe;
+  if (!ff_collision_process(&out, knee, probe, 0)) return probe;
+  return (v3){out.x, 0, out.z};
 }
 
 #endif
