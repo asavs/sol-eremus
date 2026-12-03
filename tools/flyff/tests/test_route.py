@@ -9,7 +9,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[3]
 
 
-def _world(height, nowalk=()):
+def _world(height, nowalk=(), tiles=((0, 0),)):
     flags = [0] * (129 * 129)
     for x, z in nowalk:
         flags[z * 129 + x] = 1
@@ -19,7 +19,8 @@ def _world(height, nowalk=()):
         "static const v3 ff_world_start = {0, 0, 0};",
         "static const f32 ff_ground_0[129 * 129] = {" + ",".join([f"{height}f"] * (129 * 129)) + "};",
         "static const u8 ff_flags_0[129 * 129] = {" + ",".join(map(str, flags)) + "};",
-        'static const FlyffTile ff_world_tiles[] = {{0, 0, "fixture", ff_ground_0, NULL, 0, ff_flags_0}};',
+        "static const FlyffTile ff_world_tiles[] = {" +
+        ", ".join(f'{{{x}, {z}, "fixture", ff_ground_0, NULL, 0, ff_flags_0}}' for x, z in tiles) + "};",
     ])
 
 
@@ -89,6 +90,13 @@ class RouteTests(unittest.TestCase):
         path = self.route(_world(0.0, nowalk=[(1, 0)]), NO_OBJECTS, 2, 2, 6, 6, 0.3)
         self.assertIsNotNone(path)
         self.assertGreater(len(path), 1)
+
+    def test_a_walk_does_not_depend_on_where_it_is(self):
+        # empty level terrain: (100, 100) to (105, 100) and the same walk 8192 m further out in both axes, where a
+        # 0.1 m step is 0.099609375 m in float, are both one straight click
+        world = _world(0.0, tiles=((0, 0), (16, 16)))
+        self.assertEqual(self.route(world, NO_OBJECTS, 100, 100, 105, 100, 0.3), [(105.0, 100.0)])
+        self.assertEqual(self.route(world, NO_OBJECTS, 8292, 8292, 8297, 8292, 0.3), [(8297.0, 8292.0)])
 
     def test_window_edge(self):
         self.assertIsNone(self.route(_world(0.0), NO_OBJECTS, 2, 50, -3, 50, 0.3))

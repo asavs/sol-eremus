@@ -21,7 +21,9 @@ typedef struct {
   i32 move, jump, turn;
   // ground is m_bGround: 0 in the air, 1 standing, 2 landed on a slope steep enough to slide
   i32 ground;
-  b32 walk, has_dest, dest_x, dest_z, died, jump_latch, locked;
+  // blocked: this step's ProcessCollisionGround had a wall change its step (fResult) or took an axis back
+  // (bCollision), ActionMoverCollision.cpp:195-267
+  b32 walk, has_dest, dest_x, dest_z, died, jump_latch, locked, blocked;
 } FfMotion;
 
 // One ControlGround pass: ahead and turn already resolved W-over-S and A-over-D, click is a ground destination picked
@@ -169,16 +171,24 @@ static void ff_motion_process(FfMotion *m, f32 speed, const FfMotionWorld *w) {
 
   // ProcessCollisionGround (ActionMoverCollision.cpp:135-268): the knee-height probe is the step times COLL_TEST_DIR
   // 6.5, then each axis is added and taken back on a NOWALK or NOMOVE cell
+  m->blocked = false;
   if (moved) {
-    v3 probe = w->slide(w->context, (v3){m->pos.x, m->pos.y + 0.4f, m->pos.z}, v3_scale(delta, 6.5f));
+    v3 test = v3_scale(delta, 6.5f);
+    v3 probe = w->slide(w->context, (v3){m->pos.x, m->pos.y + 0.4f, m->pos.z}, test);
+    m->blocked = probe.x != test.x || probe.z != test.z;
     delta = (v3){probe.x / 6.5f, 0, probe.z / 6.5f};
     m->pos.x += delta.x;
     u32 attr = w->attribute(w->context, m->pos.x, m->pos.z);
-    if (attr == FF_ATTR_NOWALK || attr == FF_ATTR_NOMOVE) m->pos.x -= delta.x;
+    if (attr == FF_ATTR_NOWALK || attr == FF_ATTR_NOMOVE) {
+      m->pos.x -= delta.x;
+      m->blocked = true;
+    }
     m->pos.z += delta.z;
     attr = w->attribute(w->context, m->pos.x, m->pos.z);
-    if (attr == FF_ATTR_NOWALK || attr == FF_ATTR_NOMOVE) m->pos.z -= delta.z;
-    else if (attr == FF_ATTR_DIE) m->died = true;
+    if (attr == FF_ATTR_NOWALK || attr == FF_ATTR_NOMOVE) {
+      m->pos.z -= delta.z;
+      m->blocked = true;
+    } else if (attr == FF_ATTR_DIE) m->died = true;
   }
   // going down, a jump lands below the ground; otherwise the feet snap within 0.25 m, or the drop turns into SJUMP3
   // once it falls faster than 0.1 m a frame (ActionMoverCollision.cpp:280-360). Landing on terrain steeper than the

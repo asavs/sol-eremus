@@ -1,7 +1,7 @@
 // Route finder for the parity runner's walks: prints ground waypoints from (sx, sz) to within reach of
 // (gx, gz) that the client's own mover (ff_motion_process over src/flyff/motion_world.h: the knee probe at the
 // ground's height, X then Z against the height attribute, the support and the window edge) walks straight between
-// at full speed, so the runner can click the ground along them the way a player who knows the streets would.
+// without meeting anything, so the runner can click the ground along them the way a player who knows the streets would.
 // Coordinates are the trace's server frame (x east, z north); the engine's frame negates z.
 //
 // cc -std=c11 -O2 -isystem hz/src -I .flyff-build/project/src/flyff tools/flyff/parity/route.c -lm -o route
@@ -35,17 +35,16 @@ static v3 ground(f32 x, f32 z) {
   return p;
 }
 
-// a click from a to b is clear when the mover runs every step at full speed, nothing slides or takes an axis back,
-// it never steps on a DIE cell, and it arrives
+// a click from a to b is clear when no step of the mover meets a wall or takes an axis back, lands on a slope that
+// slides it, or steps on a DIE cell, and it arrives; the mover reports these itself, so the test does not depend on
+// how far from the origin the walk is
 static b32 clear_line(v3 a, v3 b) {
   FfMotion m = ff_motion_start(ground(a.x, a.z), 0);
   ff_motion_set_dest(&m, b);
   f32 d = v3_length((v3){b.x - a.x, 0, b.z - a.z});
   for (i32 i = 0; m.has_dest && i < (i32)(d / SPEED) + 4; ++i) {
-    v3 last = m.pos;
     ff_motion_process(&m, SPEED, &ff_motion_world);
-    if (m.died) return false;
-    if (m.has_dest && v3_length((v3){m.pos.x - last.x, 0, m.pos.z - last.z}) < SPEED * 0.999f) return false;
+    if (m.died || m.blocked || m.ground == 2) return false;
   }
   return !m.has_dest;
 }
