@@ -84,6 +84,7 @@ typedef struct {
   b32 navigating;
   FfMotion motion;
   FfCamera cam;
+  FfKeys keys;
   v3 eye;
   f32 motion_clock;
   u32 player_seq;
@@ -195,7 +196,8 @@ static void scene_step(FlyffRuntime *s, AppMemory *memory) {
   InputSystem *in = &s->input;
   input_update(in, &memory->input_events, memory->total_time);
 #if FF_PLAYABLE
-  ff_camera_messages(&s->cam, in, &memory->input_events);
+  ff_keys_update(&s->keys, &memory->input_events);
+  ff_camera_messages(&s->cam, in, &memory->input_events, &s->keys);
 #else
   if (in->buttons[MOUSE_RIGHT].is_pressed) {
     s->yaw -= in->mouse_delta.x * 0.005f;

@@ -214,19 +214,18 @@ clicked:
       in->buttons[KEY_A].pressed_this_frame || in->buttons[KEY_D].pressed_this_frame)
     ff_interact_move_key(&s->interact);
   // the steps after this frame's messages read each key as its last message left it
-  const AppInputEvents *events = &memory->input_events;
-  b32 w = ff_key_level(in, events, KEY_W), back = ff_key_level(in, events, KEY_S);
-  b32 left = ff_key_level(in, events, KEY_A), right = ff_key_level(in, events, KEY_D);
+  b32 w = s->keys.down[KEY_W], back = s->keys.down[KEY_S];
+  b32 left = s->keys.down[KEY_A], right = s->keys.down[KEY_D];
   // A is LTURN (+4 degrees a frame) and D is RTURN; there is no strafe without __Y_INTERFACE_VER3
   // X is read as a level by ControlGround itself, so a tap between two passes is never seen
-  FfMotionInput input = ff_motion_keys(w, back, left, right, ff_key_level(in, events, KEY_X) && !s->hud.confirm_reset,
-                                       ff_key_level(in, events, KEY_SPACE));
+  FfMotionInput input = ff_motion_keys(w, back, left, right, s->keys.down[KEY_X] && !s->hud.confirm_reset,
+                                       s->keys.down[KEY_SPACE]);
   b32 was_walk = s->motion.walk;
   if (in->buttons[KEY_SPACE].pressed_this_frame) s->motion.jump_latch = true;
   s->motion.pos = s->focus;
-  FfCameraKeys cam_keys = {ff_key_level(in, events, KEY_LEFT), ff_key_level(in, events, KEY_RIGHT),
-                           ff_key_level(in, events, KEY_UP), ff_key_level(in, events, KEY_DOWN),
-                           ff_key_level(in, events, KEY_PAGE_UP), ff_key_level(in, events, KEY_PAGE_DOWN)};
+  FfCameraKeys cam_keys = {s->keys.down[KEY_LEFT], s->keys.down[KEY_RIGHT],
+                           s->keys.down[KEY_UP], s->keys.down[KEY_DOWN],
+                           s->keys.down[KEY_PAGE_UP], s->keys.down[KEY_PAGE_DOWN]};
   i32 was_jump = s->motion.jump;
   u32 before_kills = p->kills;
   input.locked = s->hud.confirm_reset;
@@ -238,7 +237,7 @@ clicked:
       ff_interact_click(&s->interact,p,(FfPick){.mob=p->target});
     }
   }
-  b32 wasd = w || back || left || right, dragging = ff_key_level(in, events, MOUSE_RIGHT);
+  b32 wasd = w || back || left || right, dragging = s->keys.down[MOUSE_RIGHT];
   for (u32 ticks = ff_motion_ticks(&s->motion_clock, memory->dt); ticks; --ticks) {
     ff_camera_recentre(&s->cam, s->motion.angle, dragging, wasd);
     input.clear = s->queued.clear;
@@ -246,7 +245,7 @@ clicked:
     // no server in this build: a skill request is accepted before the next step, the earliest OnUseSkill could land
     ff_play_accept(p);
     ff_play_hud_step(&s->hud, p);
-    if (ff_play_step(p, &s->interact, &s->motion, input, ff_key_level(in, events, MOUSE_LEFT), ff_player_spec.speed,
+    if (ff_play_step(p, &s->interact, &s->motion, input, s->keys.down[MOUSE_LEFT], ff_player_spec.speed,
                      &ff_motion_world, s->ecs, s->assets))
       log_info("Flaris: entered a HATTR_DIE cell");
     s->eye = ff_camera_update(&s->cam, s->motion.angle, s->motion.pos, cam_keys, &ff_motion_world);

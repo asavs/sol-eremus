@@ -13,6 +13,7 @@ typedef struct {
   };
 } AppInputEvent;
 typedef struct {
+  b32 focus_lost;
   u32 len;
   AppInputEvent events[20];
 } AppInputEvents;
@@ -50,8 +51,10 @@ static void frame(CString name, b32 w_held, const AppInputEvent *events, u32 cou
     }
   }
   in.buttons[KEY_W].is_pressed |= w_held;
-  b32 dragging = ff_camera_messages(&cam, &in, &batch);
-  b32 wasd = ff_key_level(&in, &batch, KEY_W) || ff_key_level(&in, &batch, KEY_S);
+  FfKeys keys = {.down = {[KEY_W] = w_held}};
+  ff_keys_update(&keys, &batch);
+  b32 dragging = ff_camera_messages(&cam, &in, &batch, &keys);
+  b32 wasd = keys.down[KEY_W] || keys.down[KEY_S];
   for (u32 step = 0; step < 10; ++step) {
     ff_camera_recentre(&cam, angle, dragging, wasd);
     ff_camera_update(&cam, angle, (v3){0}, (FfCameraKeys){0}, &world);
@@ -59,7 +62,22 @@ static void frame(CString name, b32 w_held, const AppInputEvent *events, u32 cou
   printf("%s %.6f %.6f %.6f\n", name, cam.rotx - before, cam.rotx, cam.zoom);
 }
 
+// W's level after each of a run of draws: the steps after a draw read it, and so does the next draw with no messages
+static void levels(CString name, b32 lose_focus) {
+  const AppInputEvent down = {.type = INPUT_EVENT_KEYDOWN, .key = {KEY_W}}, up = {.type = INPUT_EVENT_KEYUP, .key = {KEY_W}};
+  AppInputEvents draws[4] = {{.len = 1, .events = {down}}, {.len = 2, .events = {up, down}}, {0}, {.focus_lost = lose_focus}};
+  FfKeys keys = {0};
+  printf("%s", name);
+  for (u32 i = 0; i < 4; ++i) {
+    ff_keys_update(&keys, &draws[i]);
+    printf(" %d", keys.down[KEY_W] ? 1 : 0);
+  }
+  printf("\n");
+}
+
 int main(void) {
+  levels("repress", false);
+  levels("repress_focus_lost", true);
   const AppInputEvent wheel[] = {{.type = INPUT_EVENT_SCROLL, .scroll = {0, 1}},
                                  {.type = INPUT_EVENT_SCROLL, .scroll = {0, -1}}};
   const AppInputEvent drag[] = {{.type = INPUT_EVENT_KEYDOWN, .key = {MOUSE_RIGHT}},

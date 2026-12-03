@@ -271,6 +271,13 @@ class PlayerMotionTests(unittest.TestCase):
         self.assertAlmostEqual(v["drag_release"][0][0], 2, places=5)
         self.assertAlmostEqual(v["drag_release_w"][0][1], -30, places=5)
 
+    def test_a_release_and_repress_in_one_draw_stays_down_on_the_next_draws(self):
+        # each key message writes the level that holds until the next one (Neuz.cpp:1444, 1500): W down, then up and down
+        # again in one draw, then a draw with no messages leaves W down throughout; a focus loss drops it
+        v = run_probe("play_input_probe.c", "player_motion.h", "play_input.h")
+        self.assertEqual(v["repress"][0], [1, 1, 1, 1])
+        self.assertEqual(v["repress_focus_lost"][0], [1, 1, 1, 0])
+
     def test_die_is_read_only_on_a_step_with_horizontal_motion(self):
         # ProcessCollisionGround reads the cell after Z only inside its moved branch (ActionMoverCollision.cpp:135,
         # 251-274): standing on a DIE cell or jumping in place and landing reports nothing and leaves the mover on the
