@@ -1971,18 +1971,19 @@ hz_internal void ft_marker_and_refusal(FtSim *s, b32 release) {
   ft_walk(s, 0, v3_add(at, (v3){1.0f, 0.0f, 0.0f}));
   if (is_main_thread()) s->c[0].keys = FF_KEY_CHAIN;
   lane_sync();
-  // the buy from across town goes at a different moment of each swing until its refusal lands on the marker's tick
+  // the buy from across town goes at a scattered moment of each swing until its refusal lands on the marker's tick; a
+  // marker resolves its swing once, a miss included, so the mob's strike count moves where its hit count may not
   for (tries = 0; tries < 12000 && !met; ++tries) {
-    local_shared u32 contacts, releases, hits, ack, swings, fseq;
+    local_shared u32 contacts, releases, strikes, ack, swings, fseq;
     local_shared i32 combo;
     local_shared FfPurse purse;
     if (is_main_thread()) {
       const FfStride *t = FT_SERVER(s, 0, FfStride);
       contacts = t->contacts, releases = t->releases, combo = t->combo, swings = t->swings;
-      hits = ft_mob_get(s->sw, (u32)mob)->hits, ack = FT_SERVER(s, 0, FfFeed)->ack, fseq = FT_SERVER(s, 0, FfFeed)->seq;
+      strikes = ft_mob_get(s->sw, (u32)mob)->strike_seq, ack = FT_SERVER(s, 0, FfFeed)->ack, fseq = FT_SERVER(s, 0, FfFeed)->seq;
       purse = *FT_SERVER(s, 0, FfPurse);
       if (!(t->flags & FF_STRIDE_SWING) && !s->c[0].asks.count) ff_town_ask(&s->c[0].asks, FF_REQ_ATTACK, (u32)mob, serial, 0, 0);
-      else if (tries % 7 == 0 && !s->c[0].asks.count) ff_town_ask(&s->c[0].asks, FF_REQ_BUY, (u32)luda, (u32)stock, 0, 1);
+      else if ((tries * 2654435761u) >> 29 == 0 && !s->c[0].asks.count) ff_town_ask(&s->c[0].asks, FF_REQ_BUY, (u32)luda, (u32)stock, 0, 1);
     }
     lane_sync();
     ft_run(s, 1);
@@ -1999,8 +2000,8 @@ hz_internal void ft_marker_and_refusal(FtSim *s, b32 release) {
         test_check_true(f->ack == ack + 1 && !memcmp(FT_SERVER(s, 0, FfPurse), &purse, sizeof purse));
         test_check_true(FT_SERVER(s, 0, FfAvatar)->contacts == t->contacts && FT_SERVER(s, 0, FfAvatar)->releases == t->releases);
         if (release) test_check_true(t->releases == releases + 1 && t->swings == swings + 1);
-        else test_check_true(t->contacts == contacts + 1 && ft_mob_get(s->sw, (u32)mob)->hits == hits + 1);
-        contacts = t->contacts, releases = t->releases, combo = t->combo, hits = ft_mob_get(s->sw, (u32)mob)->hits;
+        else test_check_true(t->contacts == contacts + 1 && ft_mob_get(s->sw, (u32)mob)->strike_seq == strikes + 1);
+        contacts = t->contacts, releases = t->releases, combo = t->combo, strikes = ft_mob_get(s->sw, (u32)mob)->strike_seq;
       }
     }
     lane_sync();
@@ -2011,7 +2012,7 @@ hz_internal void ft_marker_and_refusal(FtSim *s, b32 release) {
         test_check_true(FT_SERVER(s, 0, FfFeed)->ack == ack + 1 && !memcmp(FT_SERVER(s, 0, FfPurse), &purse, sizeof purse));
         test_check_true(FT_SERVER(s, 0, FfAvatar)->contacts == t->contacts && FT_SERVER(s, 0, FfAvatar)->releases == t->releases);
         if (release) test_check_true(t->combo == combo);
-        else test_check_true(t->contacts == contacts && ft_mob_get(s->sw, (u32)mob)->hits == hits);
+        else test_check_true(t->contacts == contacts && ft_mob_get(s->sw, (u32)mob)->strike_seq == strikes);
       }
       lane_sync();
     }
