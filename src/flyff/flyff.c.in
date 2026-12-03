@@ -394,7 +394,6 @@ static void scene_step(FlyffRuntime *s, AppMemory *memory) {
   }
 #endif
 #if FF_PLAYABLE
-  if (!s->cam.placed) ff_camera_frame(&s->cam, s->motion.angle);
   s->yaw = ff_camera_yaw(&s->cam, s->motion.angle);
   s->pitch = ff_camera_pitch(&s->cam) * (M_PI / 180.0f);
   s->distance = ff_camera_distance(&s->cam);

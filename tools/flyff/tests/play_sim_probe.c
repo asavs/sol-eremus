@@ -74,9 +74,9 @@ int main(void) {
   p.fp=p.max_fp;
   assert(ff_play_action(&p,1) && p.skill_points==3 && p.clean_hit);
   assert(!ff_play_action(&p,1) && m->hp==100 && ff_play_movement_locked(&p));
-  p.time=p.impact_at;
-  ff_play_impact(&p);
-  assert(m->hp<100 && m->state==FF_MOB_CHASE);
+  i32 ticks=0;
+  while (p.pending_slot>=0) ff_play_swing(&p), ++ticks;
+  assert(ticks==19 && m->hp<100 && m->state==FF_MOB_CHASE);
   m->pos=m->home=(v3){0,0,0};
   m->damage_anchor=(v3){-120,200,0};
   m->motion=NULL;
@@ -107,11 +107,12 @@ int main(void) {
   p.target=0;
   i32 fp=p.fp;
   assert(ff_play_action(&p,2) && p.fp==fp-8 && p.kills==0 && hit_cues==0);
-  for (i32 i=0;i<2;i++) ff_play_tick(&p,NULL,&assets,p.position,.1f);
+  // the 0.3 s marker is motion frame 9: 18 advances of 0.5 cross it and the 19th client frame strikes
+  for (i32 i=0;i<18;i++) ff_play_tick(&p,NULL,&assets,p.position,1/60.f);
   assert(!p.kills);
-  for (i32 i=0;i<3;i++) ff_play_tick(&p,NULL,&assets,p.position,.1f);
-  assert(p.kills==34 && hit_cues==34 && p.fp==fp-8 && p.target==-1);
-  p.time=p.attack_ready;
+  ff_play_tick(&p,NULL,&assets,p.position,1/60.f);
+  assert(p.kills==34 && hit_cues==34 && p.fp==fp-8 && p.target==-1 && p.swinging);
+  while (p.swinging) ff_play_tick(&p,NULL,&assets,p.position,1/60.f);
   p.seed=7;
   ff_play_drop_gold(&p,m,0);
   ff_play_coins(&p,NULL,&assets);

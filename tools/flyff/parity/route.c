@@ -1,7 +1,8 @@
 // Route finder for the parity runner's walks: prints ground waypoints from (sx, sz) to within reach of
-// (gx, gz) that the native collision (src/flyff/collision.h) lets the player walk straight between, so the
-// runner can click the ground along them the way a player who knows the streets would. Coordinates are the
-// trace's server frame (x east, z north); the engine's frame negates z.
+// (gx, gz) that the native collision (src/flyff/collision.h) lets the player walk straight between, over cells whose
+// height attribute (src/flyff/world.h) lets the mover stand, so the runner can click the ground along them the way a
+// player who knows the streets would. Coordinates are the trace's server frame (x east, z north); the engine's frame
+// negates z.
 //
 // cc -std=c11 -O2 -I hz/src -I .flyff-build/project/src/flyff tools/flyff/parity/route.c -lm -o route
 // ./route sx sz gx gz reach
@@ -10,13 +11,30 @@
 #include <stdlib.h>
 #include "collision.h"
 
+typedef int EcsWorld, AssetSystem, FfModelInstance;
+void ff_model_release(EcsWorld *, AssetSystem *, FfModelInstance *);
+i32 ff_model_motion_id(EcsWorld *, AssetSystem *, FfModelInstance *, u32);
+i32 ff_model_play(EcsWorld *, AssetSystem *, FfModelInstance *, const char *, b32, b32);
+void ff_model_speed(EcsWorld *, FfModelInstance *, f32);
+b32 ff_model_spawn_binding(EcsWorld *, AssetSystem *, u32, u32, i32, Transform, FfModelInstance *);
+b32 ff_model_spawn_asset(EcsWorld *, AssetSystem *, CString, Transform, FfModelInstance *);
+#include "world.h"
+
 #define CELL 0.5f
 #define MARGIN 40.0f
 
 static f32 x0, z0, clearance;
 static int nx, nz;
 
+// NOWALK and NOMOVE cells take the step back, a DIE cell kills, and outside the prepared window reads as NOMOVE
+// (ActionMoverCollision.cpp:135-268, flyff_world_attribute)
+static b32 standable(v3 p) {
+  u32 attr = flyff_world_attribute(p.x, p.z);
+  return attr != 1 && attr != 3 && attr != 4;
+}
+
 static b32 clear_line(v3 a, v3 b) {
+  if (!standable(a) || !standable(b)) return false;
   v3 to = v3_sub(b, a);
   to.y = 0;
   f32 d = v3_length(to);
@@ -26,6 +44,7 @@ static b32 clear_line(v3 a, v3 b) {
     v3 s = v3_scale(ff_collision_slide((v3){p.x, p.y + 0.4f, p.z}, v3_scale(step, 6.5f)), 1 / 6.5f);
     if (v3_length(v3_sub(s, step)) > 1e-3f) return false;
     p = v3_add(p, s);
+    if (!standable(p)) return false;
   }
   return true;
 }

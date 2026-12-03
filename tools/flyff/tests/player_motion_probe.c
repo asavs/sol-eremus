@@ -4,11 +4,25 @@
 
 typedef struct {
   f32 ground;
-  f32 wall_x;
+  f32 wall_x, wall_z;
+  v3 knee, probe;
+  b32 slope;
+  v3 slope_at;
 } Flat;
 
+// a wall across +z at wall_z that the knee-height probe may not cross; records what the mover asked
 static v3 slide(void *context, v3 knee, v3 probe) {
+  Flat *flat = context;
+  flat->knee = knee;
+  flat->probe = probe;
+  if (knee.z + probe.z > flat->wall_z) probe.z = flat->wall_z - knee.z;
   return probe;
+}
+
+static b32 land_slide(void *context, f32 x, f32 z, v3 *out) {
+  Flat *flat = context;
+  *out = v3_add((v3){x, 0, z}, flat->slope_at);
+  return flat->slope;
 }
 
 static b32 height(void *context, f32 x, f32 z, f32 *y) {
@@ -21,13 +35,14 @@ static u32 attribute(void *context, f32 x, f32 z) {
 }
 
 static FfMotionWorld world(Flat *flat) {
-  return (FfMotionWorld){.context = flat, .slide = slide, .height = height, .attribute = attribute};
+  return (FfMotionWorld){.context = flat, .slide = slide, .height = height, .attribute = attribute,
+                         .land_slide = land_slide};
 }
 
 #define SPEED 0.1f
 
 static f32 run_for(FfMotionInput in, i32 frames) {
-  Flat flat = {0, 1e9f};
+  Flat flat = {.wall_x = 1e9f, .wall_z = 1e9f};
   FfMotionWorld w = world(&flat);
   FfMotion m = ff_motion_start((v3){0}, 0);
   for (i32 i = 0; i < frames; ++i) ff_motion_step(&m, in, SPEED, &w);
@@ -35,7 +50,7 @@ static f32 run_for(FfMotionInput in, i32 frames) {
 }
 
 int main(void) {
-  Flat flat = {0, 1e9f};
+  Flat flat = {.wall_x = 1e9f, .wall_z = 1e9f};
   FfMotionWorld w = world(&flat);
 
   FfMotion m = ff_motion_start((v3){0}, 0);
@@ -75,7 +90,7 @@ int main(void) {
   printf("air_frames %d\nair_distance %.6f\nair_angle_change %.6f\n", air, m.pos.z - takeoff_z, m.angle - takeoff_angle);
 
   m = ff_motion_start((v3){0, 300, 0}, 0);
-  m.ground = false;
+  m.ground = 0;
   i32 terminal_frame = 0, fall_state_frame = 0;
   f32 dy = 0;
   for (i32 i = 1; i <= 200; ++i) {
@@ -112,6 +127,82 @@ int main(void) {
   }
   printf("arrival_frames %d\narrival_x %.6f\narrival_z %.6f\narrival_moving %d\n", frames, m.pos.x, m.pos.z, m.move);
 
+  m = ff_motion_start((v3){0, 2, 0}, 0);
+  flat.ground = 2;
+  flat.wall_z = 1;
+  ff_motion_step(&m, (FfMotionInput){.ahead = 1}, SPEED, &w);
+  printf("wall_knee_y %.6f\nwall_probe_z %.9g\n", flat.knee.y, flat.probe.z);
+  for (i32 i = 1; i < 30; ++i) ff_motion_step(&m, (FfMotionInput){.ahead = 1}, SPEED, &w);
+  printf("wall_z_30 %.9g\n", m.pos.z);
+  flat.wall_z = 1e9f;
+  flat.ground = 0;
+
+  f32 clock = 0;
+  u32 coarse = 0, fine = 0;
+  for (i32 i = 0; i < 5; ++i) coarse += ff_motion_ticks(&clock, 0.2f);
+  clock = 0;
+  for (i32 i = 0; i < 60; ++i) fine += ff_motion_ticks(&clock, 0.0167f);
+  printf("ticks_5x200 %u\nticks_60x16_7 %u\n", coarse, fine);
+  clock = 0.5f;
+  u32 hitch = ff_motion_ticks(&clock, 2.5f);
+  printf("ticks_hitch %u\nclock_after_hitch %.6f\n", hitch, clock);
+  clock = 0;
+  u32 long_frame = ff_motion_ticks(&clock, 0.9f);
+  printf("ticks_900ms %u\n", long_frame);
+
+  m = ff_motion_start((v3){0}, 0);
+  clock = 0;
+  m.jump_latch = true;
+  u32 idle = ff_motion_ticks(&clock, 0.005f);
+  for (u32 i = 0; i < idle; ++i) ff_motion_step(&m, (FfMotionInput){.jump = true}, SPEED, &w);
+  u32 next = ff_motion_ticks(&clock, 0.016f);
+  for (u32 i = 0; i < next; ++i) ff_motion_step(&m, (FfMotionInput){0}, SPEED, &w);
+  printf("latch_idle_ticks %u\nlatch_next_ticks %u\nlatch_jumped %d\n", idle, next, m.jump != FF_JUMP_NONE);
+  m = ff_motion_start((v3){0}, 0);
+  for (i32 i = 0; i < 3; ++i) ff_motion_step(&m, (FfMotionInput){.jump = true}, SPEED, &w);
+  i32 held = m.jump != FF_JUMP_NONE;
+  for (i32 i = 0; i < 200 && m.jump != FF_JUMP_NONE; ++i) ff_motion_step(&m, (FfMotionInput){.jump = true}, SPEED, &w);
+  ff_motion_step(&m, (FfMotionInput){.jump = true}, SPEED, &w);
+  printf("held_jumps %d\nheld_rejumps %d\n", held, m.jump == FF_JUMP_TAKEOFF || m.jump == FF_JUMP_RISE);
+
+  m = ff_motion_start((v3){0}, 0);
+  ff_motion_set_dest(&m, (v3){0, 0, 20});
+  ff_motion_step(&m, (FfMotionInput){0}, SPEED, &w);
+  i32 following = m.has_dest;
+  ff_motion_step(&m, (FfMotionInput){.turn = 1}, SPEED, &w);
+  printf("dest_following %d\ndest_after_turn %d\nturned_after_turn %d\n", following, m.has_dest, m.angle != 0);
+  m = ff_motion_start((v3){0}, 0);
+  ff_motion_set_dest(&m, (v3){0, 0, 20});
+  ff_motion_step(&m, (FfMotionInput){0}, SPEED, &w);
+  ff_motion_step(&m, (FfMotionInput){.jump = true}, SPEED, &w);
+  printf("dest_after_jump %d\njumped_from_dest %d\n", m.has_dest, m.jump != FF_JUMP_NONE);
+  ff_motion_set_dest(&m, (v3){0, 0, 20});
+  ff_motion_step(&m, (FfMotionInput){.turn = 1}, SPEED, &w);
+  printf("dest_kept_turn_midair %d\n", m.has_dest);
+  m = ff_motion_start((v3){3, 0, 4}, 0);
+  ff_motion_set_dest(&m, m.pos);
+  ff_motion_step(&m, (FfMotionInput){0}, SPEED, &w);
+  printf("dest_on_spot %d\ndest_on_spot_moving %d\n", m.has_dest, m.move);
+  ff_motion_set_dest(&m, m.pos);
+  for (i32 i = 0; i < 5; ++i) ff_motion_step(&m, (FfMotionInput){0}, SPEED, &w);
+  printf("dest_on_spot_x %.6f\ndest_on_spot_z %.6f\n", m.pos.x, m.pos.z);
+
+  m = ff_motion_start((v3){0, 0.1f, 0}, 0);
+  m.ground = 0;
+  flat.slope = true;
+  flat.slope_at = (v3){0.05f, -0.15f, 0.02f};
+  ff_motion_step(&m, (FfMotionInput){0}, SPEED, &w);
+  printf("slope_x %.6f\nslope_y %.6f\nslope_z %.6f\nslope_ground %d\n", m.pos.x, m.pos.y, m.pos.z, m.ground);
+  ff_motion_step(&m, (FfMotionInput){0}, SPEED, &w);
+  printf("slope_x_next %.6f\nslope_ground_next %d\n", m.pos.x, m.ground);
+  flat.slope = false;
+  m = ff_motion_start((v3){0, 0.1f, 0}, 0);
+  m.ground = 0;
+  ff_motion_step(&m, (FfMotionInput){0}, SPEED, &w);
+  printf("flat_y %.6f\nflat_ground %d\n", m.pos.y, m.ground);
+  ff_motion_step(&m, (FfMotionInput){0}, SPEED, &w);
+  printf("flat_x_next %.6f\nflat_ground_next %d\n", m.pos.x, m.ground);
+
   FfCamera c = ff_camera_start();
   printf("cam_start_distance %.6f\ncam_start_pitch %.6f\n", ff_camera_distance(&c), ff_camera_pitch(&c));
   c.zoom = 0;
@@ -142,6 +233,8 @@ int main(void) {
   printf("drag_roty_min %.6f\n", c.roty);
   c = ff_camera_start();
   ff_camera_frame(&c, 0);
+  printf("cam_first_eye_z %.6f\n", ff_camera_eye(&c, (v3){0}).z);
+  for (i32 i = 0; i < 200; ++i) ff_camera_frame(&c, 0);
   v3 eye = ff_camera_eye(&c, (v3){0});
   printf("cam_eye_y %.6f\ncam_eye_z %.6f\ncam_target_y %.6f\n", eye.y, eye.z, ff_camera_target((v3){0}).y);
   ff_camera_frame(&c, 90);

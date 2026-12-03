@@ -132,6 +132,13 @@ typedef int i32, b32, EcsWorld, AssetSystem, Allocator;
 typedef unsigned u32;
 typedef const char *CString;
 typedef struct { f32 x, y, z; } v3;
+typedef signed char i8;
+static v3 v3_add(v3 a, v3 b) { return (v3){a.x + b.x, a.y + b.y, a.z + b.z}; }
+static v3 v3_sub(v3 a, v3 b) { return (v3){a.x - b.x, a.y - b.y, a.z - b.z}; }
+static v3 v3_scale(v3 a, f32 s) { return (v3){a.x * s, a.y * s, a.z * s}; }
+static f32 v3_dot(v3 a, v3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+static v3 v3_cross(v3 a, v3 b) { return (v3){a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
+static v3 v3_normalize(v3 a) { return v3_scale(a, 1 / sqrtf(v3_dot(a, a))); }
 typedef struct { f32 x, y, z, w; } quat;
 typedef struct { v3 position; quat rotation; v3 scale; } Transform;
 typedef struct { int id; } FfModelInstance;

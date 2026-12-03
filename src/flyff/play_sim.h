@@ -41,7 +41,12 @@ typedef struct {
   u32 weapon_id, motion_seq, kills, impacts;
   v3 position;
   CString player_motion;
-  f32 motion_speed, motion_end, attack_ready, impact_at, time, recovery_at, safe_until;
+  f32 motion_speed, motion_end, time, recovery_at, safe_until;
+  // the swing's CModel frame clock: m_fFrameOld/m_fFrameCurrent, the hit marker and last key in motion frames, the
+  // per-tick advance m_fPerSlerp * m_fAniSpeed, m_nPause and m_bEndFrame
+  b32 swinging, swing_end;
+  f32 swing_old, swing_frame, swing_hit, swing_last, swing_step;
+  i32 swing_pause;
   i32 pending_slot, pending_target;
   u32 pending_serial;
   f32 cooldowns[2], region_due[FF_SPAWN_SPEC_COUNT];
@@ -192,23 +197,27 @@ static i32 ff_play_skill_damage(FfPlay *s, const FfSkillSpec *k, const FfMobSpec
   return ff_play_final(MAX(0,power-(i32)(m->armor/7.f+1)),m->level-s->level);
 }
 
+// GetAttackSpeed and GetAttackSpeedPlusValue (MoverAttack.cpp:69-85, 156-189)
 static f32 ff_play_attack_speed(const FfPlay *s) {
+  static const f32 plus[18] = {.08f,.16f,.24f,.32f,.40f,.48f,.56f,.64f,.72f,.80f,.88f,.96f,1.04f,1.12f,1.20f,
+                               1.30f,1.38f,1.50f};
   const FfJobSpec *j = &ff_job_specs[s->assist != 0];
-  i32 a = MIN(187,(i32)(j->speed+j->weapon_speed*(4*s->dexterity+s->level/8.f)-3));
-  i32 n = MAX(0,MIN(17,a/10));
-  f32 step = n == 17 ? 1.50f : .08f*(n+1)+(n>=15 ? .02f : 0);
-  return m_clampf(25.f/(200-a)+step,.1f,2);
+  i32 a = (i32)(j->speed+j->weapon_speed*(4.0f*(f32)s->dexterity+(f32)s->level/8.0f)-3.0f);
+  if (187.5f <= (f32)a) a = 187;
+  f32 speed = 50.0f/(200.f-(f32)a)/2.0f+plus[MAX(0,MIN(17,a/10))];
+  return m_clampf(speed,.1f,2);
 }
 
-// CModel::FrameMove advances 0.5 motion frames a 60 Hz client frame times m_fAniSpeed (Model.cpp:31, Model.h:134,
-// ActionMoverMsg.cpp:661), so clip seconds count 30 motion frames; IsAttrHit fires on the frame that crosses the hit
-// frame (Bone.h:162-168) and IsEndFrame on the frame past the last key (Model.cpp:45-52)
-static f32 ff_play_hit_delay(f32 seconds, f32 speed) {
-  return m_ceilf(seconds*60/speed-1e-4f)/60;
-}
-
-static f32 ff_play_end_delay(f32 seconds, f32 speed) {
-  return (m_floorf(seconds*60/speed+1e-4f)+1)/60;
+// CModel::FrameMove adds m_fPerSlerp 0.5 times m_fAniSpeed a client frame, so the clip's seconds count 30 motion
+// frames and its last key is frame m_nFrameMax-1 (Model.cpp:13-55, Bone.cpp:462, ActionMoverMsg.cpp:660-661)
+static void ff_play_swing_start(FfPlay *s, const FfMotionDef *clip, f32 speed) {
+  s->swinging = true;
+  s->swing_end = false;
+  s->swing_old = s->swing_frame = 0;
+  s->swing_hit = m_roundf(clip->hit_time*30);
+  s->swing_last = m_roundf(clip->duration*30);
+  s->swing_step = .5f*speed;
+  s->swing_pause = 0;
 }
 
 static b32 ff_play_in_range(const FfPlay *s, i32 slot, v3 player) {
@@ -219,7 +228,7 @@ static b32 ff_play_in_range(const FfPlay *s, i32 slot, v3 player) {
 }
 
 static b32 ff_play_movement_locked(const FfPlay *s) {
-  return s->hp <= 0 || s->attack_ready > s->time;
+  return s->hp <= 0 || s->swinging;
 }
 
 static b32 ff_play_action(FfPlay *s, i32 slot) {
@@ -242,8 +251,7 @@ static b32 ff_play_action(FfPlay *s, i32 slot) {
   }
   s->player_motion = token;
   s->motion_speed = k ? 1 : ff_play_attack_speed(s);
-  s->attack_ready = s->motion_end = s->time + ff_play_end_delay(clip->duration,s->motion_speed);
-  s->impact_at = s->time + ff_play_hit_delay(clip->hit_time,s->motion_speed);
+  ff_play_swing_start(s,clip,s->motion_speed);
   s->pending_slot = slot;
   s->pending_target = s->target;
   s->pending_serial = s->mobs[s->target].serial;
@@ -335,18 +343,19 @@ static void ff_play_coins(FfPlay *s,EcsWorld *w,AssetSystem *assets) {
   }
 }
 
-static void ff_play_strike(FfPlay *s, FfPlayMob *m, const FfSkillSpec *k) {
+// true when the blow did damage, which is OnDamage's success (MoverActEvent.cpp:1587)
+static b32 ff_play_strike(FfPlay *s, FfPlayMob *m, const FfSkillSpec *k) {
   i32 damage = k ? ff_play_skill_damage(s,k,m->spec) : ff_play_basic(s,m->spec,false);
   m->state = FF_MOB_CHASE;
   m->damage_anchor = m->pos;
   s->recovery_at = s->time+13;
-  if (!damage) return;
+  if (!damage) return false;
   ++s->impacts;
   m->hp -= MIN(damage,m->hp);
   if (m->hp>0) {
     if (!m->swinging) ff_play_mob_motion(s,m,"MTI_DMG1");
     ff_play_emit(s,m->spec->id,FF_CUE_HIT,m->swinging ? NULL : m->motion,ff_player_spec.id);
-    return;
+    return true;
   }
   ff_play_emit(s,m->spec->id,FF_CUE_HIT,NULL,ff_player_spec.id);
   m->state = FF_MOB_CORPSE;
@@ -362,23 +371,50 @@ static void ff_play_strike(FfPlay *s, FfPlayMob *m, const FfSkillSpec *k) {
     i64 award = (i64)(m->spec->xp*fraction);
     ff_play_gain(s,MIN(award,ff_level_specs[s->level].cap));
   }
+  return true;
 }
 
-static void ff_play_impact(FfPlay *s) {
+static b32 ff_play_impact(FfPlay *s) {
   i32 slot = s->pending_slot;
   s->pending_slot = -1;
   FfPlayMob *target = &s->mobs[s->pending_target];
-  if (target->serial!=s->pending_serial || !ff_play_targetable(target)) return;
-  if (slot!=2) {
-    ff_play_strike(s,target,slot ? &ff_skill_specs[slot-1] : NULL);
-    return;
-  }
+  if (target->serial!=s->pending_serial || !ff_play_targetable(target)) return false;
+  if (slot!=2) return ff_play_strike(s,target,slot ? &ff_skill_specs[slot-1] : NULL);
   const FfSkillSpec *k = &ff_skill_specs[slot-1];
   v3 anchor = target->pos;
+  b32 hit = false;
   for (u32 i=0;i<s->count;i++) {
     FfPlayMob *m = &s->mobs[i];
     if (ff_play_targetable(m) && ff_play_reach(anchor,m->pos,k->range,target->spec->radius,m->spec->radius))
-      ff_play_strike(s,m,k);
+      hit |= ff_play_strike(s,m,k);
+  }
+  return hit;
+}
+
+// One client frame of the swing in the client's order: the end flag left by the last advance releases the swing,
+// otherwise the hit-stop counts down or the marker crossed by the last advance strikes, and only then does
+// CModel::FrameMove advance (ActionMoverState.cpp:809-814, 953-1031, 1080-1088; Mover.cpp:3819, 3862; Bone.h:162-168).
+// A player's melee blow that does damage holds the frame 5 ticks (MoverActEvent.cpp:1693-1696, Model.cpp:15-16).
+static void ff_play_swing(FfPlay *s) {
+  if (s->hp<=0) s->swinging = false;
+  if (!s->swinging) return;
+  if (s->swing_end) {
+    s->swinging = false;
+    s->pending_slot = -1;
+    s->player_motion = NULL;
+    return;
+  }
+  if (s->swing_pause>0) --s->swing_pause;
+  else if (s->pending_slot>=0 && s->swing_old<s->swing_hit && s->swing_hit<=s->swing_frame) {
+    b32 melee = s->pending_slot==0;
+    if (ff_play_impact(s) && melee) s->swing_pause = 5;
+  }
+  if (s->swing_pause) return;
+  s->swing_old = s->swing_frame;
+  s->swing_frame += s->swing_step;
+  if (s->swing_frame>s->swing_last) {
+    s->swing_end = true;
+    s->swing_frame = s->swing_last;
   }
 }
 
@@ -396,8 +432,8 @@ static void ff_play_receive(FfPlay *s, FfPlayMob *m) {
     ff_play_player_reaction(s,"MTI_DIE1");
     ff_play_emit(s,ff_player_spec.id,FF_CUE_DIE,s->player_motion,m->spec->id);
   } else {
-    if (s->attack_ready<=s->time) ff_play_player_reaction(s,"MTI_DMG1");
-    ff_play_emit(s,ff_player_spec.id,FF_CUE_HIT,s->attack_ready<=s->time ? s->player_motion : NULL,m->spec->id);
+    if (!s->swinging) ff_play_player_reaction(s,"MTI_DMG1");
+    ff_play_emit(s,ff_player_spec.id,FF_CUE_HIT,!s->swinging ? s->player_motion : NULL,m->spec->id);
   }
 }
 
@@ -410,7 +446,7 @@ static void ff_play_revive(FfPlay *s) {
   s->attack_max = 2*job->atk_max+stat;
   s->defense = (i32)((2*s->level+s->stamina/2)/2.8f-4+(s->stamina-14)*job->defense);
   s->player_motion = NULL;
-  s->attack_ready = s->time;
+  s->swinging = false;
   s->position = ff_play_revival;
   s->hp = MAX(1,s->max_hp/5);
   s->mp = s->max_mp/5;
@@ -554,8 +590,8 @@ static void ff_play_tick(FfPlay *s,EcsWorld *w,AssetSystem *assets,v3 player,f32
   dt=m_clampf(dt,0,.10f);
   s->time+=dt;
   ff_play_population(s);
-  if (s->pending_slot>=0 && s->time>=s->impact_at) ff_play_impact(s);
-  if (s->player_motion && s->hp>0 && s->time>=s->motion_end) s->player_motion=NULL;
+  ff_play_swing(s);
+  if (s->player_motion && s->hp>0 && !s->swinging && s->time>=s->motion_end) s->player_motion=NULL;
   for (u32 i=0;i<s->count;i++) {
     ff_play_brain(s,&s->mobs[i],dt);
     ff_play_display(s,&s->mobs[i],w,assets);

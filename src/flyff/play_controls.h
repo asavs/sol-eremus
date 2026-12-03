@@ -103,10 +103,14 @@ static u32 ff_motion_attribute(void *context, f32 x, f32 z) {
   return flyff_world_attribute(x, z);
 }
 
+static b32 ff_motion_land_slide(void *context, f32 x, f32 z, v3 *out) {
+  UNUSED(context);
+  return flyff_world_land_slide(x, z, out);
+}
+
 static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_over) {
   InputSystem *in = &s->input;
   FfPlay *p = &s->play;
-  f32 dt = m_minf(memory->dt, .1f);
   for (u32 i=0; i<KEY_MAX; i++) {
     if (in->buttons[i].pressed_this_frame) { ff_media_audio_gesture(&s->media); break; }
   }
@@ -207,8 +211,10 @@ clicked:
     s->navigating = true;
     s->destination = walk_to;
   }
+  // OBJMSG_MODE_WALK/RUN succeeding also clears the destination (WndWorldControlPlayer.cpp:526-553)
   if (in->buttons[KEY_X].pressed_this_frame && !s->hud.confirm_reset) {
     s->walk_mode = !s->walk_mode;
+    s->navigating = false;
     log_info("Flaris: %", fmt_cstr(s->walk_mode ? "walk" : "run"));
   }
   b32 walk = s->walk_mode || in->buttons[KEY_LEFT_SHIFT].is_pressed || in->buttons[KEY_RIGHT_SHIFT].is_pressed;
@@ -216,41 +222,44 @@ clicked:
   FfMotionInput input = {
       .ahead = (i32)in->buttons[KEY_W].is_pressed - (i32)in->buttons[KEY_S].is_pressed,
       .turn = (i32)in->buttons[KEY_A].is_pressed - (i32)in->buttons[KEY_D].is_pressed,
-      .walk = walk, .jump = in->buttons[KEY_SPACE].is_pressed,
-      .locked = s->hud.confirm_reset || ff_play_movement_locked(p)};
+      .walk = walk, .jump = in->buttons[KEY_SPACE].is_pressed};
+  if (in->buttons[KEY_SPACE].pressed_this_frame) s->motion.jump_latch = true;
   if (s->navigating && (!s->motion.has_dest || s->motion.dest.x != s->destination.x ||
                         s->motion.dest.z != s->destination.z))
     ff_motion_set_dest(&s->motion, s->destination);
   if (!s->navigating) s->motion.has_dest = false;
   s->motion.pos = s->focus;
-  FfMotionWorld world = {.slide = ff_motion_slide, .height = ff_motion_height, .attribute = ff_motion_attribute};
+  FfMotionWorld world = {.slide = ff_motion_slide, .height = ff_motion_height, .attribute = ff_motion_attribute,
+                         .land_slide = ff_motion_land_slide};
   i32 cam_right = (i32)in->buttons[KEY_RIGHT].is_pressed - (i32)in->buttons[KEY_LEFT].is_pressed;
   i32 cam_up = (i32)in->buttons[KEY_UP].is_pressed - (i32)in->buttons[KEY_DOWN].is_pressed;
   i32 was_jump = s->motion.jump;
-  // whole 60 Hz client frames; the remainder carries to the next update
-  for (s->motion_clock += dt; s->motion_clock >= 1 / FF_MOTION_HZ; s->motion_clock -= 1 / FF_MOTION_HZ) {
+  u32 before_kills = p->kills;
+  // one client frame per tick: the world (swing, mobs, the DIE cell) runs, then the movement message under the
+  // lock it left (WndWorld.cpp CWndWorld::Process runs the world before ControlPlayer)
+  for (u32 ticks = ff_motion_ticks(&s->motion_clock, memory->dt); ticks; --ticks) {
+    ff_play_tick(p,s->ecs,s->assets,s->focus,1 / FF_MOTION_HZ);
+    input.locked = s->hud.confirm_reset || ff_play_movement_locked(p);
     ff_motion_step(&s->motion, input, ff_player_spec.speed / FF_MOTION_HZ, &world);
     ff_camera_keys(&s->cam, cam_right, cam_up, in->buttons[KEY_PAGE_UP].is_pressed,
                    in->buttons[KEY_PAGE_DOWN].is_pressed);
     ff_camera_frame(&s->cam, s->motion.angle);
+    s->focus = s->motion.pos;
+    // DoDie is the world server's; dying here on the cell is our local stand-in for its death packet
+    if (s->motion.died && p->hp > 0) {
+      p->hp = 0;
+      p->pending_slot = p->target = -1;
+      ff_play_player_reaction(p, "MTI_DIE1");
+      log_info("Flaris: entered a HATTR_DIE cell");
+    }
+    s->motion.died = false;
   }
-  if (was_jump == FF_JUMP_NONE && (s->motion.jump == FF_JUMP_TAKEOFF || s->motion.jump == FF_JUMP_RISE))
-    log_info("Flaris: jump");
-  s->focus = s->motion.pos;
+  if (was_jump == FF_JUMP_NONE && s->motion.jump != FF_JUMP_NONE) log_info("Flaris: jump");
   s->heading = ff_motion_heading(&s->motion);
   s->navigating = s->motion.has_dest;
   b32 moving = s->motion.move != FF_MOVE_STAND;
-  if (s->motion.died && p->hp > 0) {
-    s->motion.died = false;
-    p->hp = 0;
-    p->pending_slot = p->target = -1;
-    ff_play_player_reaction(p, "MTI_DIE1");
-    log_info("Flaris: entered a HATTR_DIE cell");
-  }
   flyff_world_update(s->ecs,s->assets,&s->field,s->focus);
   report_first_window(s);
-  u32 before_kills = p->kills;
-  ff_play_tick(p,s->ecs,s->assets,s->focus,dt);
   if (before_kills != p->kills)
     log_info("Flaris: kills %, earned XP %, player HP %/%",fmt_u32(p->kills),fmt_i64(p->earned_xp),
              fmt_i32(p->hp),fmt_i32(p->max_hp));
@@ -276,12 +285,14 @@ clicked:
     CString token = p->player_motion ? p->player_motion
         : s->motion.jump == FF_JUMP_RISE || s->motion.jump == FF_JUMP_TAKEOFF ? "MTI_JUMP2"
         : s->motion.jump == FF_JUMP_FALL ? "MTI_JUMP3"
+        : s->motion.move == FF_MOVE_BACK ? "MTI_BACK"
         : (moving ? (walk ? "MTI_WALK" : "MTI_RUN") : "MTI_STAND");
     ff_model_set_transform(s->ecs,&s->player,actor_transform(s));
     i32 playing = ff_model_play(s->ecs,s->assets,&s->player,token,!p->player_motion,
                                 s->player_seq != p->motion_seq);
     s->player_seq = p->motion_seq;
-    if (playing == 1) ff_model_speed(s->ecs,&s->player,p->player_motion ? p->motion_speed : 1);
+    // CModel::FrameMove holds the frame while m_nPause counts down (Model.cpp:15-16)
+    if (playing == 1) ff_model_speed(s->ecs,&s->player,!p->player_motion ? 1 : p->swing_pause ? 0 : p->motion_speed);
     ff_model_report_pose(s->ecs,s->assets,&s->player);
     ff_equipment_update(s->ecs,s->assets,&s->equipped,&s->player,p->weapon_id);
   }

@@ -58,6 +58,13 @@ static b32 renderer_model_instance_culled(const RendererModelInstance *mi) { ret
 static FfDrawRef probe_draws[64];
 static u32 probe_entities = 1;
 
+// lets the swing run out its client frames without its blow, then moves the clock on
+static void finish(FfPlay *p, f32 later) {
+  p->pending_slot = -1;
+  while (p->swinging) ff_play_swing(p);
+  p->time += later;
+}
+
 static void bind(FfModelInstance *model, v3 at, f32 half) {
   u32 entity = probe_entities++;
   probe_draws[entity] = (FfDrawRef){entity};
@@ -103,21 +110,21 @@ int main(void) {
   v3 destination;
   p.position = (v3){0, 0, -4};
   p.target = -1;
-  assert(!ff_interact_step(&in, &p, true, &destination) && p.attack_ready == 0);
+  assert(!ff_interact_step(&in, &p, true, &destination) && !p.swinging);
   ff_interact_click(&in, &p, (FfPick){.mob = (i32)(near-p.mobs)});
   assert(in.mode == FF_INTERACT_PRESSED && p.target == (i32)(near-p.mobs));
   assert(!ff_interact_step(&in, &p, false, &destination) && in.mode == FF_INTERACT_IDLE);
-  assert(p.target == (i32)(near-p.mobs) && p.attack_ready == 0);
+  assert(p.target == (i32)(near-p.mobs) && !p.swinging);
 
   p.target = -1;
   ff_interact_click(&in, &p, (FfPick){.mob = (i32)(near-p.mobs)});
-  assert(in.mode == FF_INTERACT_PRESSED && p.attack_ready == 0);
-  assert(!ff_interact_step(&in, &p, true, &destination) && p.attack_ready == 0);
+  assert(in.mode == FF_INTERACT_PRESSED && !p.swinging);
+  assert(!ff_interact_step(&in, &p, true, &destination) && !p.swinging);
   p.time = in.hold_at + .01f;
   assert(!ff_interact_step(&in, &p, true, &destination));
-  assert(p.pending_slot == 0 && p.attack_ready > p.time && in.mode == FF_INTERACT_AUTO);
+  assert(p.pending_slot == 0 && p.swinging && in.mode == FF_INTERACT_AUTO);
   assert(!ff_interact_step(&in, &p, false, &destination) && p.pending_slot == 0);
-  p.time = p.attack_ready + .01f;
+  finish(&p, .01f);
   assert(!ff_interact_step(&in, &p, false, &destination) && p.pending_slot == 0);
   ff_interact_cancel(&in);
 
@@ -126,12 +133,12 @@ int main(void) {
   p.target = (i32)(near-p.mobs);
   ff_interact_click(&in, &p, (FfPick){.mob = (i32)(near-p.mobs)});
   assert(in.mode == FF_INTERACT_AUTO);
-  p.time = p.attack_ready + .01f;
+  finish(&p, .01f);
   assert(!ff_interact_step(&in, &p, false, &destination) && p.pending_slot == 0);
 
   near->pos = near->home = (v3){0, 1, -40};
   bind(&near->model, near->pos, .8f);
-  p.time = p.attack_ready + 1;
+  finish(&p, 1);
   assert(ff_interact_step(&in, &p, false, &destination) && destination.z == -40 && in.mode == FF_INTERACT_AUTO);
   near->pos = near->home = (v3){0, 1, -5};
   bind(&near->model, near->pos, .8f);
@@ -148,11 +155,11 @@ int main(void) {
   bind(&drop.model, drop.pos, .2f);
   p.coins = &drop;
   p.penya = 0;
-  p.time = p.attack_ready + .01f;
+  finish(&p, .01f);
   ff_interact_click(&in, &p, (FfPick){.coin = 5});
   assert(in.mode == FF_INTERACT_LOOT && p.target == -1);
   assert(ff_interact_step(&in, &p, false, &destination) && destination.z == -30 && p.penya == 0);
-  p.time = p.attack_ready;
+  finish(&p, 0);
   p.position = drop.pos;
   assert(!ff_interact_step(&in, &p, false, &destination) && in.mode == FF_INTERACT_IDLE);
   assert(p.penya == 12 && drop.amount == 0);
@@ -178,7 +185,7 @@ int main(void) {
   bind(&key->model, key->pos, .2f);
   p.coins = key;
   p.position = (v3){0};
-  p.time = p.attack_ready;
+  finish(&p, 0);
   assert(ff_play_pickup(&p) && p.penya == 15 && key->amount == 0);
   p.stat_points = 1;
   assert(ff_play_allocate(&p, 1));

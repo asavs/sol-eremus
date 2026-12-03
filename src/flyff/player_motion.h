@@ -16,7 +16,9 @@ typedef struct {
   v3 pos, dest;
   f32 angle, vy;
   i32 move, jump, turn;
-  b32 ground, walk, has_dest, dest_x, dest_z, died;
+  // ground is m_bGround: 0 in the air, 1 standing, 2 landed on a slope steep enough to slide
+  i32 ground;
+  b32 walk, has_dest, dest_x, dest_z, died, jump_latch;
 } FfMotion;
 
 typedef struct {
@@ -29,7 +31,22 @@ typedef struct {
   v3 (*slide)(void *context, v3 knee, v3 probe);
   b32 (*height)(void *context, f32 x, f32 z, f32 *y);
   u32 (*attribute)(void *context, f32 x, f32 z);
+  b32 (*land_slide)(void *context, f32 x, f32 z, v3 *out);
 } FfMotionWorld;
+
+// Elapsed time carries in whole 60 Hz client frames. UpdateTime clamps the backlog at 1000 ms and IsDrawTiming
+// drops it once it gets there (timer.cpp:489-514); MAX_SKIP_FRAME 4 (timer.h:134) is defined but never used.
+// clock counts frames, so the whole part leaves exactly.
+static u32 ff_motion_ticks(f32 *clock, f32 dt) {
+  *clock += m_maxf(dt, 0) * FF_MOTION_HZ;
+  if (*clock >= FF_MOTION_HZ) {
+    *clock = 0;
+    return 1;
+  }
+  u32 ticks = (u32)*clock;
+  *clock -= (f32)ticks;
+  return ticks;
+}
 
 // CObj::SetAngle keeps 65536 steps of a turn (Obj.cpp:664)
 static f32 ff_motion_angle(f32 degrees) {
@@ -41,7 +58,7 @@ static f32 ff_motion_heading(const FfMotion *m) {
 }
 
 static FfMotion ff_motion_start(v3 pos, f32 heading) {
-  return (FfMotion){.pos = pos, .angle = ff_motion_angle(heading * (180.0f / M_PI)), .ground = true};
+  return (FfMotion){.pos = pos, .angle = ff_motion_angle(heading * (180.0f / M_PI)), .ground = 1};
 }
 
 // CMover::SetDestPos records which side of the destination the mover starts on (MoverMsg.cpp:98-101)
@@ -57,12 +74,13 @@ static void ff_motion_set_dest(FfMotion *m, v3 dest) {
 static void ff_motion_follow(FfMotion *m) {
   f32 dx = m->pos.x - m->dest.x, dz = m->pos.z - m->dest.z;
   f32 heading = ff_motion_heading(m);
-  if (((dx > 0) != m->dest_x || (dz > 0) != m->dest_z) && dx * m_sinf(heading) + dz * m_cosf(heading) > 0) {
+  // a click on the spot it stands on has no direction to run, so it arrives at once
+  if ((dx == 0 && dz == 0) ||
+      (((dx > 0) != m->dest_x || (dz > 0) != m->dest_z) && dx * m_sinf(heading) + dz * m_cosf(heading) > 0)) {
     m->has_dest = false;
     m->move = FF_MOVE_STAND;
     return;
   }
-  if (dx == 0 && dz == 0) return;
   f32 degrees = m_atan2f(-dx, -dz) * (180.0f / M_PI);
   m->angle = ff_motion_angle((f32)(i32)(degrees < 0 ? degrees + 360 : degrees));
   m->turn = 0;
@@ -74,19 +92,23 @@ static void ff_motion_step(FfMotion *m, FfMotionInput in, f32 speed, const FfMot
   // mid-jump move, turn and jump messages are refused, so the move held at takeoff continues
   // (ActionMoverMsg.cpp:356, 404, 420, 437, 499; ControlGround sends no STAND while jumping, WndWorldControlPlayer.cpp:455)
   b32 jumping = m->jump != FF_JUMP_NONE;
+  // a Space press held only between two client frames still sends OBJMSG_JUMP on the next one
+  b32 jump = in.jump || m->jump_latch;
+  m->jump_latch = false;
   m->walk = in.walk;
   if (in.locked) {
     if (!jumping) m->move = FF_MOVE_STAND;
     m->turn = 0;
   } else {
-    if (in.ahead) m->has_dest = false;
+    // an accepted move, turn or jump message calls ClearDest (WndWorldControlPlayer.cpp:468-498, 548-553)
+    if (in.ahead || (!jumping && (in.turn || jump))) m->has_dest = false;
     if (m->has_dest) ff_motion_follow(m);
     else if (!jumping) {
       m->move = in.ahead > 0 ? FF_MOVE_FORWARD : in.ahead < 0 ? FF_MOVE_BACK : FF_MOVE_STAND;
       m->turn = in.turn;
     }
     // OBJMSG_JUMP stops the turn and sets SJUMP1 (ActionMoverMsg.cpp:498-519)
-    if (in.jump && !jumping) {
+    if (jump && !jumping) {
       m->jump = FF_JUMP_TAKEOFF;
       m->turn = 0;
     }
@@ -107,8 +129,8 @@ static void ff_motion_step(FfMotion *m, FfMotionInput in, f32 speed, const FfMot
   }
   // gravity is off only while standing still on the ground and caps at 0.5 m a frame (ActionMover.cpp:277-298)
   b32 moved = delta.x != 0 || delta.z != 0;
-  if (m->vy != 0 || moved) m->ground = false;
-  if (!m->ground) m->vy = m_maxf(m->vy - 0.005f, -0.5f);
+  if (m->vy != 0 || moved) m->ground = 0;
+  if (m->ground != 1) m->vy = m_maxf(m->vy - 0.005f, -0.5f);
 
   // ProcessCollisionGround (ActionMoverCollision.cpp:135-268): the knee-height probe is the step times COLL_TEST_DIR
   // 6.5, then each axis is added and taken back on a NOWALK or NOMOVE cell
@@ -124,18 +146,22 @@ static void ff_motion_step(FfMotion *m, FfMotionInput in, f32 speed, const FfMot
     else if (attr == FF_ATTR_DIE) m->died = true;
   }
   // going down, a jump lands below the ground; otherwise the feet snap within 0.25 m, or the drop turns into SJUMP3
-  // once it falls faster than 0.1 m a frame (ActionMoverCollision.cpp:280-360); terrain never slides
+  // once it falls faster than 0.1 m a frame (ActionMoverCollision.cpp:280-360). Landing on terrain steeper than the
+  // slide limit puts the feet at ProcessUnderCollision's slide point instead (l.331-338, WorldIntersect.cpp:1332-1379)
   if (m->vy < 0) {
     f32 h = m->pos.y;
     w->height(w->context, m->pos.x, m->pos.z, &h);
+    v3 slid;
+    b32 slide = w->land_slide && w->land_slide(w->context, m->pos.x, m->pos.z, &slid);
     m->pos.y += m->vy;
     b32 land = false;
     if (m->jump == FF_JUMP_FALL) land = m->pos.y < h;
     else if (m->pos.y - 0.25f <= h) land = true;
     else if (m->vy < -0.1f) m->jump = FF_JUMP_FALL;
     if (land) {
-      m->pos.y = h;
-      m->ground = true;
+      if (slide) m->pos = slid;
+      else m->pos.y = h;
+      m->ground = slide ? 2 : 1;
       m->vy = 0;
     }
   } else if (m->vy > 0) {
@@ -147,7 +173,6 @@ static void ff_motion_step(FfMotion *m, FfMotionInput in, f32 speed, const FfMot
 typedef struct {
   f32 zoom, rotx, roty;
   v3 offset;
-  b32 placed;
 } FfCamera;
 
 static FfCamera ff_camera_start(void) {
@@ -200,12 +225,12 @@ static f32 ff_camera_yaw(const FfCamera *c, f32 angle) {
   return (angle - c->rotx) * (M_PI / 180.0f);
 }
 
-// one frame: the offset eases a quarter of the way to its goal on the ground (Camera.cpp:366-377, World.cpp:933)
+// one frame: the offset eases a quarter of the way to its goal on the ground (Camera.cpp:366-377, World.cpp:933),
+// starting from the zero offset the camera is built with (Camera.cpp:13)
 static void ff_camera_frame(FfCamera *c, f32 angle) {
   f32 yaw = ff_camera_yaw(c, angle), pitch = ff_camera_pitch(c) * (M_PI / 180.0f), d = ff_camera_distance(c);
   v3 goal = {-m_sinf(yaw) * m_cosf(pitch) * d, m_sinf(pitch) * d, -m_cosf(yaw) * m_cosf(pitch) * d};
-  c->offset = c->placed ? v3_add(c->offset, v3_scale(v3_sub(goal, c->offset), 0.25f)) : goal;
-  c->placed = true;
+  c->offset = v3_add(c->offset, v3_scale(v3_sub(goal, c->offset), 0.25f));
 }
 
 // the orbit centre is 0.9 m above the feet and the view aims 0.4 m higher (Camera.cpp:200, 381, 388)

@@ -68,6 +68,85 @@ static u32 flyff_world_attribute(f32 x, f32 z) {
   return 3;
 }
 
+// the height-map vertex at native grid (gx, gz), whose native position is (gx, h, gz) times MPU
+static b32 flyff_world_vertex(i32 gx, i32 gz, f32 *y) {
+  for (u32 n = 0; n < ARRAY_SIZE(ff_world_tiles); n++) {
+    const FlyffTile *tile = &ff_world_tiles[n];
+    i32 i = gx - tile->x * 128, j = gz - tile->z * 128;
+    if (i < 0 || i > 128 || j < 0 || j > 128) continue;
+    *y = tile->height[j * 129 + i];
+    return true;
+  }
+  return false;
+}
+
+// CWorld::GetLandTri2 on the client: both triangles of the cell holding native (x, z), the one under the point
+// first, in the source's vertex order (World.cpp:1192-1246)
+static b32 flyff_world_cell_tris(f32 x, f32 z, v3 *tri) {
+  static const u8 order[4][6][2] = {{{0, 0}, {1, 1}, {1, 0}, {0, 0}, {0, 1}, {1, 1}},
+                                    {{0, 0}, {0, 1}, {1, 1}, {0, 0}, {1, 1}, {1, 0}},
+                                    {{0, 0}, {0, 1}, {1, 0}, {1, 0}, {0, 1}, {1, 1}},
+                                    {{1, 0}, {0, 1}, {1, 1}, {0, 0}, {0, 1}, {1, 0}}};
+  f32 u = x / ff_world_mpu, v = z / ff_world_mpu;
+  if (!(u >= 0 && v >= 0)) return false;
+  i32 gx = (i32)u, gz = (i32)v;
+  f32 fx = u - gx, fz = v - gz;
+  u32 odd = (u32)(gx + gz) & 1u;
+  const u8 (*o)[2] = order[odd * 2 + (odd ? !(fx + fz < 1.0f) : !(fx > fz))];
+  for (u32 k = 0; k < 6; k++) {
+    f32 h;
+    if (!flyff_world_vertex(gx + o[k][0], gz + o[k][1], &h)) return false;
+    tri[k] = (v3){(f32)((gx + o[k][0]) * ff_world_mpu), h, (f32)((gz + o[k][1]) * ff_world_mpu)};
+  }
+  return true;
+}
+
+// IsTouchRayTri: front faces only, distance in units of dir (xUtil3D.cpp:230-279)
+static b32 flyff_world_ray_tri(const v3 *t, v3 origin, v3 dir, f32 *dist) {
+  v3 e1 = v3_sub(t[1], t[0]), e2 = v3_sub(t[2], t[0]);
+  v3 pv = v3_cross(dir, e2);
+  f32 det = v3_dot(e1, pv);
+  if (det < 0.0001f) return false;
+  v3 tv = v3_sub(origin, t[0]);
+  f32 u = v3_dot(tv, pv);
+  if (u < 0 || u > det) return false;
+  v3 qv = v3_cross(tv, e1);
+  f32 v = v3_dot(dir, qv);
+  if (v < 0 || u + v > det) return false;
+  *dist = v3_dot(e2, qv) * (1.0f / det);
+  return true;
+}
+
+// The terrain half of CWorld::ProcessUnderCollision without __SLIDE_060502, which only the internal and test server
+// builds define (WorldIntersect.cpp:1233, 1332-1379; VersionCommon.h:262, 405, 465): under a face whose normal is
+// within 112 degrees of straight down (tilted past about 68 degrees), the feet land 0.2 m down the slope, stopped at
+// the first neighbouring face in that direction. x and z are ours; the grid and the result's z are negated to and from native.
+static b32 flyff_world_land_slide(f32 x, f32 z, v3 *out) {
+  v3 tris[54];
+  if (!flyff_world_cell_tris(x, -z, tris)) return false;
+  v3 n = v3_normalize(v3_cross(v3_sub(tris[1], tris[0]), v3_sub(tris[2], tris[0])));
+  if (!(v3_dot(n, (v3){0, -1, 0}) > -0.37864f)) return false;
+  f32 dist = 0;
+  flyff_world_ray_tri(tris, (v3){x, 0, -z}, (v3){0, -1.5f, 0}, &dist);
+  v3 at = {x, dist * -1.5f, -z}, down = {0, -0.2f, 0}, inv = v3_scale(n, -1);
+  v3 slide = v3_sub(down, v3_scale(inv, v3_dot(down, inv)));
+  static const i8 cells[9][2] = {{0, 0}, {-1, -1}, {0, -1}, {1, -1}, {-1, 0}, {1, 0}, {-1, 1}, {0, 1}, {1, 1}};
+  u32 count = 0;
+  for (u32 c = 0; c < 9; c++)
+    if (flyff_world_cell_tris(x + cells[c][0] * ff_world_mpu, -z + cells[c][1] * ff_world_mpu, tris + count))
+      count += 6;
+  f32 scale = 1;
+  for (u32 t = 0; t < count; t += 3) {
+    if (flyff_world_ray_tri(tris + t, at, slide, &dist) && dist >= 0) {
+      scale = dist;
+      break;
+    }
+  }
+  v3 p = v3_add(at, v3_scale(slide, scale));
+  *out = (v3){p.x, p.y, -p.z};
+  return true;
+}
+
 static v3 flyff_world_spawn(void) {
   return ff_world_start;
 }

@@ -23,6 +23,7 @@ from tools.flyff.world import GRID, prepare_world
 
 ROOT = Path(__file__).resolve().parents[3]
 SPEED = 6.0 / 60
+SPEED_F32 = 0.1
 CC = ["cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter",
       "-Wno-unused-function", "-isystem", str(ROOT / "hz/src")]
 
@@ -141,6 +142,58 @@ class PlayerMotionTests(unittest.TestCase):
         self.assertAlmostEqual(self.v["arrival_z"], z, places=3)
         self.assertEqual(self.v["arrival_moving"], 0)
 
+    def test_wall_probe_is_knee_high_and_stretched(self):
+        # ProcessCollisionGround probes from 0.4 m above the feet with the step times COLL_TEST_DIR 6.5 and takes back
+        # what the slide allows divided by 6.5 (ActionMoverCollision.cpp:135-268)
+        self.assertAlmostEqual(self.v["wall_knee_y"], 2.4, places=5)
+        self.assertEqual(f32(self.v["wall_probe_z"]), f32(f32(SPEED_F32) * f32(6.5)))
+        z = f32(0)
+        for _ in range(30):
+            probe = f32(f32(SPEED_F32) * f32(6.5))
+            if f32(z + probe) > 1:
+                probe = f32(1 - z)
+            z = f32(z + f32(probe / f32(6.5)))
+        self.assertEqual(f32(self.v["wall_z_30"]), z)
+        self.assertLess(z, 1)
+        self.assertGreater(z, 1 - 6.5 * SPEED / 6.5)
+
+    def test_accumulator_carries_every_frame(self):
+        # one tick per 1/60 s however the render frames split it, up to the client's 1000 ms backlog clamp
+        # (timer.cpp:489-514); MAX_SKIP_FRAME (timer.h:134) is never read
+        self.assertEqual(self.v["ticks_5x200"], self.v["ticks_60x16_7"])
+        self.assertEqual(self.v["ticks_5x200"], 60)
+        self.assertEqual(self.v["ticks_900ms"], 54)
+        self.assertEqual((self.v["ticks_hitch"], self.v["clock_after_hitch"]), (1, 0))
+
+    def test_space_tapped_inside_a_render_frame_still_jumps(self):
+        self.assertEqual((self.v["latch_idle_ticks"], self.v["latch_next_ticks"]), (0, 1))
+        self.assertEqual(self.v["latch_jumped"], 1)
+        # holding Space keeps jumping again on landing (WndWorldControlPlayer.cpp:199)
+        self.assertEqual((self.v["held_jumps"], self.v["held_rejumps"]), (1, 1))
+
+    def test_turn_and_jump_clear_the_destination(self):
+        # LTURN/RTURN and JUMP returning 1 set fMoved/fBehavior and ClearDest (WndWorldControlPlayer.cpp:468-498, 548-553)
+        self.assertEqual(self.v["dest_following"], 1)
+        self.assertEqual((self.v["dest_after_turn"], self.v["turned_after_turn"]), (0, 1))
+        self.assertEqual((self.v["dest_after_jump"], self.v["jumped_from_dest"]), (0, 1))
+        # a mid-air turn is refused (ActionMoverMsg.cpp:404, 420), so it leaves the destination alone
+        self.assertEqual(self.v["dest_kept_turn_midair"], 1)
+
+    def test_click_on_own_position_does_not_stay_active(self):
+        self.assertEqual((self.v["dest_on_spot"], self.v["dest_on_spot_moving"]), (0, 0))
+        self.assertEqual((self.v["dest_on_spot_x"], self.v["dest_on_spot_z"]), (3, 4))
+
+    def test_landing_on_a_sliding_face_takes_the_slide_point(self):
+        # ActionMoverCollision.cpp:331-347: a slide point replaces the position and m_bGround becomes 2, which keeps
+        # gravity on (ActionMover.cpp:292), so the next frame lands and slides again
+        self.assertAlmostEqual(self.v["slope_x"], 0.05, places=6)
+        self.assertAlmostEqual(self.v["slope_y"], -0.15, places=6)
+        self.assertAlmostEqual(self.v["slope_z"], 0.02, places=6)
+        self.assertEqual(self.v["slope_ground"], 2)
+        self.assertAlmostEqual(self.v["slope_x_next"], 0.10, places=6)
+        self.assertEqual((self.v["flat_y"], self.v["flat_ground"]), (0, 1))
+        self.assertEqual((self.v["flat_x_next"], self.v["flat_ground_next"]), (0, 1))
+
     def test_camera_distance_and_pitch(self):
         for name, zoom in (("start", 6), ("zoom0", 0), ("zoom7", 7)):
             with self.subTest(zoom=zoom):
@@ -150,6 +203,8 @@ class PlayerMotionTests(unittest.TestCase):
         self.assertAlmostEqual(self.v["cam_eye_y"], 0.9 + d * math.sin(pitch), places=4)
         self.assertAlmostEqual(self.v["cam_eye_z"], -d * math.cos(pitch), places=4)
         self.assertAlmostEqual(self.v["cam_target_y"], 1.3, places=5)
+        # m_vOffset starts at zero (Camera.cpp:13) and eases a quarter of the way on the first frame
+        self.assertAlmostEqual(self.v["cam_first_eye_z"], -d * math.cos(pitch) / 4, places=4)
         self.assertAlmostEqual(self.v["cam_ease_x"], -d * math.cos(pitch) / 4, places=4)
 
     def test_camera_wheel_and_key_clamps(self):
@@ -191,24 +246,77 @@ class PlayerAttackTests(unittest.TestCase):
         self.assertEqual(self.v["attack_started"], 1)
         self.assertEqual(self.v["attack_out_of_range"], 0)
 
-    def test_hit_and_end_frames_follow_the_motion_clock(self):
-        def frames(speed):
-            clock, n, hit, end = 0.0, 0, 0, 0
-            while not end:
-                n += 1
-                clock = f32(clock + f32(0.5 * speed))
-                hit = hit or (n if clock >= 0.3 * 30 - 1e-4 else 0)
-                end = n if clock > 0.7 * 30 + 1e-4 else 0
-            return hit, end
-        for (speed, hit), (_, end) in zip(self.v["hit_frames"], self.v["end_frames"]):
-            with self.subTest(speed=speed):
-                self.assertEqual((hit, end), frames(f32(speed)))
+    def test_swings_match_the_client_frame_trace(self):
+        cases = self.v["swing"]
+        self.assertEqual(len(cases), 21)
+        self.assertTrue(any(c[5] for c in cases) and not all(c[5] for c in cases))
+        for speed, hit, last, hit_tick, end_tick, damaged in cases:
+            with self.subTest(speed=speed, hit=hit, last=last, damaged=damaged):
+                self.assertEqual((hit_tick, end_tick), swing_trace(speed, hit, last, damaged))
 
-    def test_attack_speed_scales_the_swing(self):
+    def test_sword_marker_at_speed_one_lands_on_tick_25(self):
+        # 24 advances of 0.5 reach frame 12; the tick after the crossing advance consumes the marker
+        self.assertEqual(swing_trace(1.0, 12, 21, True), (25, 25 + 5 + (21 * 2 - 24) + 1))
+        self.assertIn([1.0, 12, 21, 25, 25 + 5 + 18 + 1, 1], self.v["swing"])
+        self.assertIn([1.0, 12, 21, 25, 25 + 18 + 1, 0], self.v["swing"])
+
+    def test_float32_adds_at_speed_point_eight_reach_the_marker_on_advance_31(self):
+        frame, advances = f32(0), 0
+        while frame < 12:
+            frame, advances = f32(frame + f32(0.5 * f32(0.8))), advances + 1
+        self.assertEqual(advances, 31)
+        self.assertEqual(math.ceil(0.4 * 30 * 60 / 0.8 / 30 - 1e-4), 30)
+        self.assertEqual(swing_trace(f32(0.8), 12, 21, False)[0], 32)
+
+    def test_knuckle_marker_ten_and_the_hit_stop(self):
+        hit, end = swing_trace(1.0, 10, 18, True)
+        self.assertEqual(hit, 21)
+        self.assertEqual(end - swing_trace(1.0, 10, 18, False)[1], 5)
+
+    def test_player_swing_speed_comes_from_the_authored_stats(self):
         # GetAttackSpeed (MoverAttack.cpp:156-189) sets m_fAniSpeed for the swing (ActionMoverMsg.cpp:660-661)
-        speed = self.v["attack_speed"]
-        self.assertAlmostEqual(self.v["attack_hit"], math.ceil(0.3 * 60 / speed - 1e-4) / 60, places=5)
-        self.assertAlmostEqual(self.v["attack_end"], (math.floor(0.7 * 60 / speed + 1e-4) + 1) / 60, places=5)
+        dex, level = self.v["stats"][0]
+        speed = attack_speed(70, 0.85, int(dex), int(level))
+        actions = self.v["action"]
+        self.assertEqual(len(actions), 2)
+        for got, hit, last, hit_tick, end_tick, damaged in actions:
+            with self.subTest(damaged=damaged):
+                self.assertEqual(f32(got), speed)
+                self.assertEqual((hit_tick, end_tick), swing_trace(speed, hit, last, damaged))
+
+
+def attack_speed(job_speed, weapon_speed, dex, level):
+    """CMover::GetAttackSpeed and GetAttackSpeedPlusValue in float32 (MoverAttack.cpp:69-85, 156-189)."""
+    plus = [0.08, 0.16, 0.24, 0.32, 0.40, 0.48, 0.56, 0.64, 0.72, 0.80, 0.88, 0.96, 1.04, 1.12, 1.20, 1.30, 1.38, 1.50]
+    inner = f32(f32(4.0 * dex) + f32(f32(level) / 8.0))
+    a = int(f32(f32(f32(job_speed) + f32(f32(weapon_speed) * inner)) - 3.0))
+    if 187.5 <= a:
+        a = 187
+    index = max(0, min(17, int(a / 10)))
+    speed = f32(f32(f32(50.0 / f32(200.0 - a)) / 2.0) + f32(plus[index]))
+    return min(max(speed, f32(0.1)), 2.0)
+
+
+def swing_trace(speed, hit, last, damaged):
+    """The active mover's attack, one client frame at a time: _ProcessStateAttack checks the end flag, then counts
+    the hit-stop down or consumes a marker the last advance crossed, before CModel::FrameMove adds 0.5 * speed
+    (ActionMoverState.cpp:809-814, 953-1031, 1080-1088; Mover.cpp:3819, 3862; Bone.h:162-168; Model.cpp:13-55).
+    A melee blow that does damage sets m_nPause 5 (MoverActEvent.cpp:1693-1696). Returns (hit tick, release tick)."""
+    step, old, frame, pause, end, pending, hit_tick = f32(0.5 * f32(speed)), f32(0), f32(0), 0, False, True, 0
+    for tick in range(1, 1000):
+        if end:
+            return hit_tick, tick
+        if pause > 0:
+            pause -= 1
+        elif pending and old < hit <= frame:
+            pending, hit_tick = False, tick
+            pause = 5 if damaged else 0
+        if pause:
+            continue
+        old, frame = frame, f32(frame + step)
+        if frame > last:
+            end, frame = True, f32(last)
+    raise AssertionError("swing never ended")
 
 
 class PreparedDataTests(unittest.TestCase):
@@ -243,6 +351,60 @@ class PreparedDataTests(unittest.TestCase):
         body = re.search(r"static const u8 (ff_flags_\d+)\[129 \* 129\] = \{(.*?)\};", text, re.S)
         values = [int(v) for v in body.group(2).replace("\n", "").split(",") if v]
         self.assertEqual((values[5 * 129 + 7], values[6 * 129 + 8], sum(values)), (3, 1, 4))
+
+
+@unittest.skipUnless(shutil.which("cc") and (ROOT / "hz/src/lib/hzmath.h").is_file(),
+                     "requires a host C compiler and the Kaigen SDK math headers")
+class TerrainSlideTests(unittest.TestCase):
+    def test_only_faces_past_the_slide_angle_slide(self):
+        # MPU 4; native heights rise 12 a vertex in x (slope 3, normal.y 0.316) below grid row 64 and 4 a vertex
+        # (slope 1, normal.y 0.707) above it; ProcessUnderCollision slides when normal . down > -0.37864
+        heights = [(12 if j < 64 else 4) * i for j in range(129) for i in range(129)]
+        world = "\n".join([
+            "#define FF_OT_MOVER 5u",
+            "static const i32 ff_world_mpu = 4;",
+            "static const v3 ff_world_start = {0, 0, 0};",
+            "static const f32 ff_ground_0[129 * 129] = {" + ",".join(f"{h}.0f" for h in heights) + "};",
+            'static const FlyffTile ff_world_tiles[] = {{0, 0, "fixture", ff_ground_0, NULL, 0, NULL}};', ""])
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "private").mkdir()
+            (root / "private/world.inc").write_text(world)
+            shutil.copyfile(ROOT / "src/flyff/world.h", root / "world.h")
+            (root / "probe.c").write_text(SLIDE_PROBE)
+            subprocess.run([*CC, "-I", str(root), str(root / "probe.c"), "-lm", "-o", str(root / "probe")], check=True)
+            out = subprocess.run([root / "probe"], check=True, capture_output=True, text=True).stdout.split()
+        steep, sx, sy, sz, gentle = int(out[0]), *map(float, out[1:4]), int(out[4])
+        self.assertEqual((steep, gentle), (1, 0))
+        n = (-3 / math.sqrt(10), 1 / math.sqrt(10), 0)
+        b = 0.2 * n[1]
+        slide = (b * n[0], -0.2 + b * n[1], 0)
+        x, z = 40.3, -100.7
+        self.assertAlmostEqual(sx, x + slide[0], places=4)
+        self.assertAlmostEqual(sy, 3 * x + slide[1], places=3)
+        self.assertAlmostEqual(sz, z, places=4)
+        self.assertLess(sx, x)
+
+
+SLIDE_PROBE = r"""
+#include <stdio.h>
+#include "lib/hzmath.h"
+typedef int EcsWorld, AssetSystem, FfModelInstance;
+void ff_model_release(EcsWorld *, AssetSystem *, FfModelInstance *);
+i32 ff_model_motion_id(EcsWorld *, AssetSystem *, FfModelInstance *, u32);
+i32 ff_model_play(EcsWorld *, AssetSystem *, FfModelInstance *, const char *, b32, b32);
+void ff_model_speed(EcsWorld *, FfModelInstance *, f32);
+b32 ff_model_spawn_binding(EcsWorld *, AssetSystem *, u32, u32, i32, Transform, FfModelInstance *);
+b32 ff_model_spawn_asset(EcsWorld *, AssetSystem *, CString, Transform, FfModelInstance *);
+#include "world.h"
+int main(void) {
+  v3 a = {0}, b = {0};
+  b32 steep = flyff_world_land_slide(40.3f, -100.7f, &a);
+  b32 gentle = flyff_world_land_slide(40.3f, -400.7f, &b);
+  printf("%d %.6f %.6f %.6f %d\n", steep, a.x, a.y, a.z, gentle);
+  return 0;
+}
+"""
 
 
 ATTRIBUTE_PROBE = r"""
