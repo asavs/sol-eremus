@@ -571,6 +571,20 @@ static void skills(void) {
   assert(!ff_play_accept(&p) && !p.swing.active && p.motion_seq == 0 && p.fp == 0 && p.mp == mp && p.request_slot < 0);
   assert(p.cooldowns[0] <= p.time);
   ff_play_destroy(&p, NULL, &assets);
+  // with FP to spare, missing MP alone and a running cooldown alone each still request and are denied on acceptance
+  for (u32 lack = 0; lack < 2; ++lack) {
+    skilled(&p, &assets, &m, &w, &in);
+    ff_interact_move_key(&in);
+    p.skill_timer_stop = true;
+    p.mp = lack ? p.mp : 0;
+    if (lack) p.cooldowns[0] = p.time + 10;
+    f32 fp = p.fp, cooling = p.cooldowns[0];
+    assert(ff_play_use(&p, 1));
+    ff_play_step(&p, &in, &m, (FfMotionInput){0}, false, .1f, &w, NULL, &assets);
+    assert(p.request_slot == 1);
+    assert(!ff_play_accept(&p) && !p.swing.active && p.motion_seq == 0 && p.fp == fp && p.cooldowns[0] == cooling);
+    ff_play_destroy(&p, NULL, &assets);
+  }
   // in reach: a wall on the line between the actors 0.5 m up spends the shortcut, which does not come back when the
   // wall goes; a new shortcut sends one request and nothing swings until it is accepted
   skilled(&p, &assets, &m, &w, &in);
