@@ -145,7 +145,7 @@ static b32 ff_play_hud_input(FfPlayHud *hud, FfPlay *p, const InputSystem *in, f
 
 // NEXTSKILL_ACTIONSLOT, once per 16 ms step before the world: the running slot keeps its current skill reserved as the
 // next skill, which the step's command phase dispatches and which vetoes the combo (WndWorld.cpp:8503-8509,
-// ActionMoverState.cpp:822-823); the slot moves on once that skill has started
+// ActionMoverState.cpp:827-831); the slot moves on once that skill has started
 static void ff_play_hud_step(FfPlayHud *hud, FfPlay *p) {
   if (!hud->running || p->next_action >= 0 || p->cmd >= 0 || p->request_slot >= 0) return;
   if (p->hp <= 0 || p->target != hud->target || (u32)p->target >= p->count ||

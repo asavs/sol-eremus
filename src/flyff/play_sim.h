@@ -540,7 +540,7 @@ static void ff_play_swing(FfPlay *s) {
   b32 basic = !s->swing.skill;
   static const i32 chain_level[3] = {2, 8, 12};
   const FfPlayMob *m = &s->mobs[s->pending_target];
-  // a reserved shortcut ends the chain (l.822-823); without a chain the reset state still checks the marker the
+  // a reserved shortcut ends the chain (l.827-831); without a chain the reset state still checks the marker the
   // last advance crossed (l.953-954, 1080-1088)
   if (!basic || !s->chain || s->next_action>=0 || s->combo>=3 || s->level<chain_level[s->combo] ||
       (u32)s->pending_target>=s->count || m->serial!=s->pending_serial || m->hp<=0) {
