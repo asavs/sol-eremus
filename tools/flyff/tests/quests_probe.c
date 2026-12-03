@@ -21,7 +21,7 @@ static i32 h_skill(void *c, u32 s) { (void)c, (void)s; return 0; }
 static i32 h_empty(void *c) { (void)c; return 40; }
 static b32 h_create(void *c, u32 item, i32 n) { P(c)->bag[item] += n; return true; }
 static void h_remove(void *c, u32 item, i32 n) { P(c)->bag[item] -= n < P(c)->bag[item] ? n : P(c)->bag[item]; }
-static void h_gold_add(void *c, i32 n) { P(c)->penya += n; }
+static b32 h_gold_add(void *c, i32 n) { P(c)->penya += n; return true; }
 static void h_exp(void *c, i64 n) { P(c)->exp += n; }
 static void h_sp(void *c, i32 n) { P(c)->skill_points += n; }
 static u32 h_rand(void *c, u32 b) { (void)c; return b ? 0 : 0; }
