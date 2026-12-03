@@ -274,7 +274,7 @@ static b32 ff_items_use(FfItems *s, u32 slot, FfItemsWearer w) {
   if (p->parts >= 0) return ff_items_equip(s, slot, w);
   if (p->kind2 != FF_IK2_FOOD && p->kind2 != FF_IK2_POTION && p->kind2 != FF_IK2_REFRESHER) return false;
   i32 group = ff_items_cool_group(p);
-  if (group && w.now <= s->cool_until[group]) return false;
+  if (group && s->cool_until[group] > 0 && w.now <= s->cool_until[group]) return false;
   ff_items_food(p, w);
   if (group) s->cool_until[group] = w.now + p->cool_ms / 1000.0f;
   ff_items_take(&s->bag, slot, 1);
