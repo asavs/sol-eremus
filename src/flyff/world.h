@@ -54,6 +54,27 @@ static b32 flyff_world_height(f32 x, f32 z, f32 *out_y) {
   return false;
 }
 
+// CWorld::GetLandHeight over CLandscape::GetHeight: the owning land's four cell corners blended bilinearly, in the
+// native order (World.cpp:1033-1042; lod.cpp:1205-1224). The camera's CheckBound samples this; the mover stands on
+// the cell's triangle (flyff_world_height).
+static b32 flyff_world_land_height(f32 x, f32 z, f32 *out_y) {
+  for (u32 n = 0; n < ARRAY_SIZE(ff_world_tiles); n++) {
+    const FlyffTile *tile = &ff_world_tiles[n];
+    f32 u = x / ff_world_mpu - tile->x * 128;
+    f32 v = -z / ff_world_mpu - tile->z * 128;
+    if (!(u >= 0 && u < 128 && v >= 0 && v < 128))
+      continue;
+    i32 px = (i32)u, pz = (i32)v;
+    f32 dx = u - px, dz = v - pz;
+    const f32 *h = tile->height + pz * 129 + px;
+    f32 dy1 = h[0] * (1 - dx) * (1 - dz), dy2 = h[1] * dx * (1 - dz);
+    f32 dy3 = h[129] * (1 - dx) * dz, dy4 = h[130] * dx * dz;
+    *out_y = dy1 + dy2 + dy3 + dy4;
+    return true;
+  }
+  return false;
+}
+
 // CWorld::ClipX and ClipZ: a moving mover stays WLD_EXTRA_WIDTH 10 m inside the world's edges (World.h:34,
 // 761-782). axis 0 is x, 2 is our z, the native z negated.
 static f32 flyff_world_clip(u32 axis, f32 v) {

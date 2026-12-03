@@ -15,6 +15,11 @@ static b32 ff_motion_height(void *context, f32 x, f32 z, f32 *y) {
   return flyff_world_height(x, z, y);
 }
 
+static b32 ff_motion_land(void *context, f32 x, f32 z, f32 *y) {
+  UNUSED(context);
+  return flyff_world_land_height(x, z, y);
+}
+
 static u32 ff_motion_attribute(void *context, f32 x, f32 z) {
   UNUSED(context);
   return flyff_world_attribute(x, z);
@@ -46,7 +51,7 @@ static f32 ff_motion_bound(void *context, u32 axis, f32 value) {
 }
 
 static const FfMotionWorld ff_motion_world = {.slide = ff_motion_slide, .height = ff_motion_height,
-                                              .attribute = ff_motion_attribute, .land_slide = ff_motion_land_slide,
+                                              .land = ff_motion_land, .attribute = ff_motion_attribute, .land_slide = ff_motion_land_slide,
                                               .line = ff_motion_line, .under = ff_motion_under,
                                               .over = ff_motion_over, .clip = ff_motion_bound};
 

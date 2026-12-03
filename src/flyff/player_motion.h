@@ -38,6 +38,8 @@ typedef struct {
   void *context;
   v3 (*slide)(void *context, v3 knee, v3 probe);
   b32 (*height)(void *context, f32 x, f32 z, f32 *y);
+  // CWorld::GetLandHeight's bilinear terrain, which only the camera samples (height when null)
+  b32 (*land)(void *context, f32 x, f32 z, f32 *y);
   u32 (*attribute)(void *context, f32 x, f32 z);
   b32 (*land_slide)(void *context, f32 x, f32 z, v3 *out);
   // CWorld::IntersectObjLine2: the nearest static-object hit along from..to as a fraction of it
@@ -458,7 +460,7 @@ static v3 ff_camera_target(v3 feet) {
 }
 
 // CWorld::CheckBound from the look-at point toward the eye: terrain in 0.1 m steps from 1 m out, a hit below the
-// land height + 0.6, and the nearest static object's collision mesh on the segment; whichever is nearer wins
+// bilinear land height + 0.6, and the nearest static object's collision mesh on the segment; whichever is nearer wins
 // (World3D.cpp:1658-1776; FindTouchTriLine defaults to the collision mesh, Object3D.h:360). Not ported: skipping
 // translucent models, dynamic OT_CTRL objects after a static miss, the water surface + 0.3 and the terrain fallback
 // outside the world (WorldIntersect.cpp:853-855, 891, 922-945; World3D.cpp:1671-1687, 1710-1721).
@@ -470,10 +472,11 @@ static b32 ff_camera_bound(const FfMotionWorld *w, v3 eye, v3 look, v3 *out, f32
   if (full <= 0) return false;
   v3 step = v3_scale(d, 0.1f / full), p = v3_add(look, v3_scale(step, 10));
   b32 land = false;
+  b32 (*sample)(void *context, f32 x, f32 z, f32 *y) = w->land ? w->land : w->height;
   for (i32 i = 0; i < (i32)(full * 10); ++i) {
     p = v3_add(p, step);
     f32 h;
-    if (w->height(w->context, p.x, p.z, &h) && p.y < h + 0.6f) {
+    if (sample(w->context, p.x, p.z, &h) && p.y < h + 0.6f) {
       land = true;
       break;
     }

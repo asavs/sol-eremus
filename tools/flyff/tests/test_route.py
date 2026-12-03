@@ -225,6 +225,36 @@ class RouteTests(unittest.TestCase):
             self.assertEqual(self.over(_cooked(Path(tmp), roof)), (1, 0.6))
             self.assertEqual(self.over(_cooked(Path(tmp), ghost, roof))[0], 0)
 
+    def test_the_camera_samples_bilinear_land_height(self):
+        # a cell with corners 0, 0, 0 and 8: CheckBound's GetLandHeight blends them to 2 at the centre where the
+        # mover's triangle stands at 4 (World3D.cpp:1691-1704; World.cpp:1033-1042; lod.cpp:1205-1224), so a view
+        # along the other diagonal 3 m up stays clear (3 >= 2 + 0.6) though it passes below 4 + 0.6
+        heights = [0.0] * (129 * 129)
+        heights[130] = 8.0
+        world = "\n".join([
+            "#define FF_OT_MOVER 5u",
+            "static const i32 ff_world_mpu = 4;",
+            "static const v3 ff_world_start = {0, 0, 0};",
+            "static const f32 ff_world_extent[2] = {65536.0f, 65536.0f};",
+            "static const f32 ff_ground_0[129 * 129] = {" + ",".join(f"{h}f" for h in heights) + "};",
+            'static const FlyffTile ff_world_tiles[] = {{0, 0, "fixture", ff_ground_0, NULL, 0, NULL}};',
+        ])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "private").mkdir()
+            (root / "private/world.inc").write_text(world)
+            (root / "private/collision.inc").write_text(NO_OBJECTS)
+            for name in ("world.h", "collision.h", "player_motion.h", "motion_world.h"):
+                shutil.copyfile(ROOT / "src/flyff" / name, root / name)
+            subprocess.run(["cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Wno-unused-parameter",
+                            "-Wno-unused-function", "-Wno-type-limits", "-isystem", str(ROOT / "hz/src"), "-I", str(root),
+                            str(Path(__file__).with_name("camera_land_probe.c")), "-lm", "-o", str(root / "probe")],
+                           check=True)
+            land, tri, hit, length = subprocess.run([root / "probe"], check=True, capture_output=True,
+                                                    text=True).stdout.split()
+        self.assertEqual((float(land), float(tri)), (2.0, 4.0))
+        self.assertEqual(int(hit), 0)
+
     def test_window_edge(self):
         self.assertIsNone(self.route(_world(0.0), NO_OBJECTS, 2, 50, -3, 50, 0.3))
         self.assertEqual(self.route(_world(0.0), NO_OBJECTS, 1, 50, 1, 60, 0.3), [(1.0, 60.0)])
