@@ -225,6 +225,24 @@ class RouteTests(unittest.TestCase):
             self.assertEqual(self.over(_cooked(Path(tmp), roof)), (1, 0.6))
             self.assertEqual(self.over(_cooked(Path(tmp), ghost, roof))[0], 0)
 
+    def test_support_walls_and_lines_test_the_cooked_model_box_first(self):
+        # a collision face that spans x 0..2 under a model box ending at x 1: support from above, a camera or skill line
+        # and a knee-high wall probe all meet it at x 0.5 and pass it at x 1.5, since each tests the model box before
+        # the mesh (ModelObject.cpp:390-412; WorldIntersect.cpp:559-569, 785-795, 859-865, 1282-1297)
+        slab = ((0, 0, -1), (2, 0.4, 0), (0, 0, -1), (1, 0.4, 0))
+        with tempfile.TemporaryDirectory() as tmp:
+            objects = _cooked(Path(tmp), slab)
+            root = Path(tmp) / "probe"
+            (root / "private").mkdir(parents=True)
+            (root / "private/collision.inc").write_text(objects)
+            shutil.copyfile(ROOT / "src/flyff/collision.h", root / "collision.h")
+            subprocess.run(["cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter",
+                            "-Wno-unused-function", "-isystem", str(ROOT / "hz/src"), "-I", str(root),
+                            str(Path(__file__).with_name("collision_bound_probe.c")), "-lm", "-o", str(root / "probe")],
+                           check=True)
+            out = subprocess.run([root / "probe"], check=True, capture_output=True, text=True).stdout.split()
+        self.assertEqual([int(v) for v in out], [1, 1, 1, 0, 0, 0])
+
     def test_the_camera_samples_bilinear_land_height(self):
         # a cell with corners 0, 0, 0 and 8: CheckBound's GetLandHeight blends them to 2 at the centre where the
         # mover's triangle stands at 4 (World3D.cpp:1691-1704; World.cpp:1033-1042; lod.cpp:1205-1224), so a view

@@ -6,7 +6,9 @@
 // driven from CActionMover::ProcessCollisionGround (ActionMoverCollision.cpp).
 
 // lo/hi bound the collision mesh and only cull; bound_lo/bound_hi are the model's own box, CModelObject's
-// m_vMin/m_vMax from the o3d header's m_vBBMin/m_vBBMax (ModelObject.cpp:738-744), which the roof candidate tests
+// m_vMin/m_vMax from the o3d header's m_vBBMin/m_vBBMax (ModelObject.cpp:738-744), which every query tests before the
+// mesh: support, walls, lines and the roof candidate (ModelObject.cpp:390-412; WorldIntersect.cpp:370-400, 559-569,
+// 785-795, 859-865, 1282-1297)
 typedef struct { u32 vert_first, vert_count, tri_first, tri_count; v3 lo, hi, bound_lo, bound_hi; } FfCollModel;
 typedef struct { u32 model; Transform transform; } FfCollInstance;
 
@@ -49,6 +51,29 @@ static b32 ff_coll_ray_tri(v3 v0, v3 v1, v3 v2, v3 orig, v3 dir, f32 *t) {
   f32 v = v3_dot(dir, q);
   if (v < 0 || u + v > det) return false;
   *t = v3_dot(e2, q) / det;
+  return true;
+}
+
+// CModelObject::TestIntersectionOBB_Line (ModelObject.cpp:390-412): IsTouchOBB_Line against the model's m_vMin/m_vMax
+// under the instance's world matrix, not the collision mesh's extent
+static b32 ff_coll_box_meets(u32 i, v3 from, v3 to) {
+  const Transform *tr = &ff_coll_instances[i].transform;
+  const FfCollModel *m = ff_coll_models + ff_coll_instances[i].model;
+  quat inv = quat_conjugate(tr->rotation);
+  v3 lp = quat_rotate(inv, v3_sub(from, tr->position)), ld = quat_rotate(inv, v3_sub(to, from));
+  f32 enter = 0, leave = 1;
+  for (u32 axis = 0; axis < 3; ++axis) {
+    f32 s = V3_IDX(tr->scale, axis), p = V3_IDX(lp, axis) / s, d = V3_IDX(ld, axis) / s;
+    f32 lo = V3_IDX(m->bound_lo, axis), hi = V3_IDX(m->bound_hi, axis);
+    if (d == 0) {
+      if (p < lo || p > hi) return false;
+      continue;
+    }
+    f32 a = (lo - p) / d, b = (hi - p) / d;
+    enter = m_maxf(enter, m_minf(a, b));
+    leave = m_minf(leave, m_maxf(a, b));
+    if (enter > leave) return false;
+  }
   return true;
 }
 
@@ -95,6 +120,7 @@ static i32 ff_collision_process(v3 *out, v3 pos, v3 dir, i32 count) {
   for (u32 i = 0; i < FF_COLL_INSTANCES; ++i) {
     v3 bl = ff_coll_box_lo[i], bh = ff_coll_box_hi[i];
     if (hi.x < bl.x || lo.x > bh.x || hi.y < bl.y || lo.y > bh.y || hi.z < bl.z || lo.z > bh.z) continue;
+    if (!ff_coll_box_meets(i, pos, end)) continue;
     v3 slide;
     if (!ff_coll_slide_object(ff_coll_instances + i, pos, end, &slide)) continue;
     *out = slide;
@@ -141,34 +167,11 @@ static b32 ff_collision_line(v3 from, v3 to, f32 *t) {
     v3 bl = ff_coll_box_lo[i], bh = ff_coll_box_hi[i];
     if (hi.x < bl.x || lo.x > bh.x || hi.y < bl.y || lo.y > bh.y || hi.z < bl.z || lo.z > bh.z) continue;
     f32 u;
-    if (!ff_coll_mesh_line(i, from, to, &u)) continue;
+    if (!ff_coll_box_meets(i, from, to) || !ff_coll_mesh_line(i, from, to, &u)) continue;
     if (!hit || u < *t) *t = u;
     hit = true;
   }
   return hit;
-}
-
-// CModelObject::TestIntersectionOBB_Line (ModelObject.cpp:390-412): IsTouchOBB_Line against the model's m_vMin/m_vMax
-// under the instance's world matrix, not the collision mesh's extent
-static b32 ff_coll_box_meets(u32 i, v3 from, v3 to) {
-  const Transform *tr = &ff_coll_instances[i].transform;
-  const FfCollModel *m = ff_coll_models + ff_coll_instances[i].model;
-  quat inv = quat_conjugate(tr->rotation);
-  v3 lp = quat_rotate(inv, v3_sub(from, tr->position)), ld = quat_rotate(inv, v3_sub(to, from));
-  f32 enter = 0, leave = 1;
-  for (u32 axis = 0; axis < 3; ++axis) {
-    f32 s = V3_IDX(tr->scale, axis), p = V3_IDX(lp, axis) / s, d = V3_IDX(ld, axis) / s;
-    f32 lo = V3_IDX(m->bound_lo, axis), hi = V3_IDX(m->bound_hi, axis);
-    if (d == 0) {
-      if (p < lo || p > hi) return false;
-      continue;
-    }
-    f32 a = (lo - p) / d, b = (hi - p) / d;
-    enter = m_maxf(enter, m_minf(a, b));
-    leave = m_minf(leave, m_maxf(a, b));
-    if (enter > leave) return false;
-  }
-  return true;
 }
 
 // GetOverHeightForPlayer under __BOUND_BOX_COLLISION (WorldIntersect.cpp:356-400): the candidate is the first static
@@ -200,6 +203,7 @@ static b32 ff_collision_under(v3 from, f32 *top, v3 *slide) {
   for (u32 i = 0; i < FF_COLL_INSTANCES; ++i) {
     v3 bl = ff_coll_box_lo[i], bh = ff_coll_box_hi[i];
     if (from.x < bl.x || from.x > bh.x || from.z < bl.z || from.z > bh.z || from.y < bl.y || to.y > bh.y) continue;
+    if (!ff_coll_box_meets(i, from, to)) continue;
     const FfCollInstance *inst = ff_coll_instances + i;
     const Transform *tr = &inst->transform;
     const FfCollModel *m = ff_coll_models + inst->model;
