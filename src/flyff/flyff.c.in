@@ -68,7 +68,7 @@ typedef struct {
   b32 font_reported;
   Camera camera;
   v3 focus;
-  f32 heading, yaw, pitch, distance;
+  f32 heading, yaw, pitch, distance, jump_y;
 #if FF_PLAYABLE
   FfPlay play;
   FfInteraction interact;
@@ -80,7 +80,7 @@ typedef struct {
   FfEquipment equipped;
   v3 destination;
   b32 navigating, airborne, walk_mode;
-  f32 jump_vel, jump_y;
+  f32 jump_vel;
   u32 player_seq;
   f32 report_clock, parity_clock;
   v3 parity_last;
