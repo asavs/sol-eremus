@@ -1,10 +1,10 @@
 // Route finder for the parity runner's walks: prints ground waypoints from (sx, sz) to within reach of
-// (gx, gz) that the native collision (src/flyff/collision.h) lets the player walk straight between, over cells whose
-// height attribute (src/flyff/world.h) lets the mover stand, so the runner can click the ground along them the way a
-// player who knows the streets would. Coordinates are the trace's server frame (x east, z north); the engine's frame
-// negates z.
+// (gx, gz) that the client's own mover (ff_motion_process over src/flyff/motion_world.h: the knee probe at the
+// ground's height, X then Z against the height attribute, the support and the window edge) walks straight between
+// at full speed, so the runner can click the ground along them the way a player who knows the streets would.
+// Coordinates are the trace's server frame (x east, z north); the engine's frame negates z.
 //
-// cc -std=c11 -O2 -I hz/src -I .flyff-build/project/src/flyff tools/flyff/parity/route.c -lm -o route
+// cc -std=c11 -O2 -isystem hz/src -I .flyff-build/project/src/flyff tools/flyff/parity/route.c -lm -o route
 // ./route sx sz gx gz reach
 #include "lib/hzmath.h"
 #include <stdio.h>
@@ -19,34 +19,35 @@ void ff_model_speed(EcsWorld *, FfModelInstance *, f32);
 b32 ff_model_spawn_binding(EcsWorld *, AssetSystem *, u32, u32, i32, Transform, FfModelInstance *);
 b32 ff_model_spawn_asset(EcsWorld *, AssetSystem *, CString, Transform, FfModelInstance *);
 #include "world.h"
+#include "motion_world.h"
 
 #define CELL 0.5f
 #define MARGIN 40.0f
+// the avatar's propMover fSpeed in metres a step
+#define SPEED 0.1f
 
 static f32 x0, z0, clearance;
 static int nx, nz;
 
-// NOWALK and NOMOVE cells take the step back, a DIE cell kills, and outside the prepared window reads as NOMOVE
-// (ActionMoverCollision.cpp:135-268, flyff_world_attribute)
-static b32 standable(v3 p) {
-  u32 attr = flyff_world_attribute(p.x, p.z);
-  return attr != 1 && attr != 3 && attr != 4;
+static v3 ground(f32 x, f32 z) {
+  v3 p = {x, 0, z};
+  flyff_world_height(x, z, &p.y);
+  return p;
 }
 
+// a click from a to b is clear when the mover runs every step at full speed, nothing slides or takes an axis back,
+// it never steps on a DIE cell, and it arrives
 static b32 clear_line(v3 a, v3 b) {
-  if (!standable(a) || !standable(b)) return false;
-  v3 to = v3_sub(b, a);
-  to.y = 0;
-  f32 d = v3_length(to);
-  if (d < 1e-4f) return true;
-  v3 step = v3_scale(to, 0.1f / d), p = a;
-  for (f32 t = 0; t < d; t += 0.1f) {
-    v3 s = v3_scale(ff_collision_slide((v3){p.x, p.y + 0.4f, p.z}, v3_scale(step, 6.5f)), 1 / 6.5f);
-    if (v3_length(v3_sub(s, step)) > 1e-3f) return false;
-    p = v3_add(p, s);
-    if (!standable(p)) return false;
+  FfMotion m = ff_motion_start(ground(a.x, a.z), 0);
+  ff_motion_set_dest(&m, b);
+  f32 d = v3_length((v3){b.x - a.x, 0, b.z - a.z});
+  for (i32 i = 0; m.has_dest && i < (i32)(d / SPEED) + 4; ++i) {
+    v3 last = m.pos;
+    ff_motion_process(&m, SPEED, &ff_motion_world);
+    if (m.died) return false;
+    if (m.has_dest && v3_length((v3){m.pos.x - last.x, 0, m.pos.z - last.z}) < SPEED * 0.999f) return false;
   }
-  return true;
+  return !m.has_dest;
 }
 
 // a leg is clear when the centre line and two lines clearance to either side all pass, so the route keeps off
@@ -61,7 +62,7 @@ static b32 clear(v3 a, v3 b) {
   return clear_line(v3_add(a, side), v3_add(b, side)) && clear_line(v3_sub(a, side), v3_sub(b, side));
 }
 
-static v3 cell(int c) { return (v3){x0 + (f32)(c % nx) * CELL, 100.4f, z0 + (f32)(c / nx) * CELL}; }
+static v3 cell(int c) { return ground(x0 + (f32)(c % nx) * CELL, z0 + (f32)(c / nx) * CELL); }
 
 int main(int argc, char **argv) {
   if (argc != 6) {
@@ -70,7 +71,7 @@ int main(int argc, char **argv) {
   }
   ff_collision_init();
   clearance = getenv("ROUTE_CLEARANCE") ? (f32)atof(getenv("ROUTE_CLEARANCE")) : 0.6f;
-  v3 start = {(f32)atof(argv[1]), 100.4f, -(f32)atof(argv[2])}, goal = {(f32)atof(argv[3]), 100.4f, -(f32)atof(argv[4])};
+  v3 start = ground((f32)atof(argv[1]), -(f32)atof(argv[2])), goal = ground((f32)atof(argv[3]), -(f32)atof(argv[4]));
   f32 reach = (f32)atof(argv[5]);
   x0 = m_minf(start.x, goal.x) - MARGIN, z0 = m_minf(start.z, goal.z) - MARGIN;
   nx = (int)((m_maxf(start.x, goal.x) + MARGIN - x0) / CELL) + 1;

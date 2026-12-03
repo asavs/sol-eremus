@@ -37,6 +37,9 @@ typedef struct {
   b32 (*land_slide)(void *context, f32 x, f32 z, v3 *out);
   // CWorld::IntersectObjLine2: the nearest static-object hit along from..to as a fraction of it
   b32 (*line)(void *context, v3 from, v3 to, f32 *t);
+  // the static-object half of ProcessUnderCollision: the highest object face 1.5 m below from and its slide point
+  // (zero for none)
+  b32 (*under)(void *context, v3 from, f32 *top, v3 *slide);
 } FfMotionWorld;
 
 // Elapsed time carries in whole 16 ms steps; clock holds the backlog in milliseconds. UpdateTime clamps it at
@@ -173,11 +176,22 @@ static void ff_motion_process(FfMotion *m, f32 speed, const FfMotionWorld *w) {
   // going down, a jump lands below the ground; otherwise the feet snap within 0.25 m, or the drop turns into SJUMP3
   // once it falls faster than 0.1 m a frame (ActionMoverCollision.cpp:280-360). Landing on terrain steeper than the
   // slide limit puts the feet at ProcessUnderCollision's slide point instead (l.331-338, WorldIntersect.cpp:1332-1379)
+  // ProcessUnderCollision from 1 m above the feet: a static object above the terrain is the support, a slide never
+  // ends below the terrain (WorldIntersect.cpp:1233-1385). A slide point off the prepared terrain is refused.
   if (m->vy < 0) {
-    f32 h = m->pos.y;
+    f32 h = m->pos.y, top;
     w->height(w->context, m->pos.x, m->pos.z, &h);
-    v3 slid = m->pos;
+    f32 terrain = h;
+    v3 slid = m->pos, object_slide;
     b32 slide = w->land_slide && w->land_slide(w->context, m->pos.x, m->pos.z, &slid);
+    if (w->under && w->under(w->context, (v3){m->pos.x, m->pos.y + 1, m->pos.z}, &top, &object_slide) && top >= h) {
+      h = top;
+      slide = object_slide.y != 0;
+      slid = object_slide;
+      if (slide && slid.y < terrain) slid.y = terrain;
+    }
+    f32 support;
+    if (slide && !w->height(w->context, slid.x, slid.z, &support)) slide = false;
     m->pos.y += m->vy;
     b32 land = false;
     if (m->jump == FF_JUMP_FALL) land = m->pos.y < h;
@@ -190,7 +204,16 @@ static void ff_motion_process(FfMotion *m, f32 speed, const FfMotionWorld *w) {
       m->vy = 0;
     }
   } else if (m->vy > 0) {
+    // GetOverHeightForPlayer: the first static object 1 m above the head; a head that reaches it is held 1.5 m under it
+    // and the rise stops at -0.01 (ActionMoverCollision.cpp:364-384, WorldIntersect.cpp:356-405)
+    v3 head = {m->pos.x, m->pos.y + 1.5f, m->pos.z};
+    f32 t, ceiling = 65535.0f;
+    if (w->line && w->line(w->context, head, (v3){head.x, head.y + 1, head.z}, &t)) ceiling = head.y + t;
     m->pos.y += m->vy;
+    if (m->pos.y + 1.5f > ceiling) {
+      m->pos.y = ceiling - 1.5f;
+      m->vy = -0.01f;
+    }
   }
 }
 

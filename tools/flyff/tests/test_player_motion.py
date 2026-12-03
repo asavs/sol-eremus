@@ -238,6 +238,25 @@ class PlayerMotionTests(unittest.TestCase):
         self.assertAlmostEqual(self.v["drag_pitch_max"], 80)
         self.assertEqual(self.v["drag_roty_min"], -80)
 
+    def test_static_object_platform_is_support(self):
+        # ProcessUnderCollision's object half: the highest face within 1.5 m under a point 1 m above the feet wins
+        # over lower terrain (ActionMoverCollision.cpp:290-295, WorldIntersect.cpp:1233-1322, 1376-1382)
+        self.assertEqual((self.v["platform_y"], self.v["platform_ground"]), (2, 1))
+        self.assertEqual(self.v["platform_walk_y"], 2)
+        self.assertGreater(self.v["platform_walk_x"], 0)
+        self.assertGreater(self.v["off_platform_x"], 1)
+        self.assertEqual(self.v["off_platform_y"], 0)
+
+    def test_low_roof_stops_the_jump(self):
+        # GetOverHeightForPlayer 1 m above the head: y = ceiling - 1.5 and vy = -0.01 (ActionMoverCollision.cpp:364-384)
+        self.assertAlmostEqual(self.v["roof_top"], 3 - 1.5, places=5)
+        self.assertAlmostEqual(self.v["roof_vy"], -0.01, places=6)
+        self.assertEqual(self.v["roof_landed_y"], 0)
+
+    def test_slide_off_the_prepared_terrain_is_refused(self):
+        self.assertEqual((self.v["edge_slide_x"], self.v["edge_slide_y"]), (0, 0))
+        self.assertEqual(self.v["edge_slide_ground"], 1)
+
     def test_ground_login_locks_and_a_click_turn_does_not_swing_it(self):
         # Lock sets m_fRotx = -angle and Process uses angle 0 while locked; the login update eases by the default
         # divisor 15 (WndManager.cpp:3679-3692; Camera.cpp:91-103, 243-250; Camera.h:78)

@@ -36,6 +36,7 @@ HZ_APP_API size_t app_state_size(void) { return 1; }
 #include "navigation.h"
 #include "collision.h"
 #include "player_motion.h"
+#include "motion_world.h"
 #include "effects.h"
 #include "play_equipment.h"
 #include "play_sim.h"

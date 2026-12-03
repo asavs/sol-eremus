@@ -8,8 +8,8 @@ typedef struct {
   v3 knee, probe;
   b32 slope;
   v3 slope_at;
-  b32 obstacle;
-  f32 obstacle_z;
+  b32 obstacle, roof, platform;
+  f32 obstacle_z, roof_y, platform_y, edge;
 } Flat;
 
 // a wall across +z at wall_z that the knee-height probe may not cross; records what the mover asked
@@ -27,32 +27,53 @@ static b32 land_slide(void *context, f32 x, f32 z, v3 *out) {
   return flat->slope;
 }
 
+// the prepared terrain ends at x = edge
 static b32 height(void *context, f32 x, f32 z, f32 *y) {
   *y = ((Flat *)context)->ground;
-  return true;
+  return x < ((Flat *)context)->edge;
 }
 
 static u32 attribute(void *context, f32 x, f32 z) {
   return x >= ((Flat *)context)->wall_x ? FF_ATTR_NOWALK : FF_ATTR_NONE;
 }
 
-// a static object filling the plane z = obstacle_z
+// static objects: a wall filling the plane z = obstacle_z and a roof filling y = roof_y
 static b32 line(void *context, v3 from, v3 to, f32 *t) {
   Flat *flat = context;
-  if (!flat->obstacle || to.z == from.z) return false;
-  *t = (flat->obstacle_z - from.z) / (to.z - from.z);
-  return *t >= 0 && *t < 1;
+  b32 hit = false;
+  f32 u;
+  if (flat->obstacle && to.z != from.z && (u = (flat->obstacle_z - from.z) / (to.z - from.z)) >= 0 && u < 1) {
+    *t = u;
+    hit = true;
+  }
+  if (flat->roof && to.y != from.y && (u = (flat->roof_y - from.y) / (to.y - from.y)) >= 0 && u < 1 &&
+      (!hit || u < *t)) {
+    *t = u;
+    hit = true;
+  }
+  return hit;
+}
+
+// a flat platform top at platform_y over -1 < x < 1
+static b32 under(void *context, v3 from, f32 *top, v3 *slide) {
+  Flat *flat = context;
+  if (!flat->platform || from.x <= -1 || from.x >= 1 || from.y < flat->platform_y ||
+      from.y - 1.5f >= flat->platform_y)
+    return false;
+  *top = flat->platform_y;
+  *slide = (v3){0};
+  return true;
 }
 
 static FfMotionWorld world(Flat *flat) {
   return (FfMotionWorld){.context = flat, .slide = slide, .height = height, .attribute = attribute,
-                         .land_slide = land_slide, .line = line};
+                         .land_slide = land_slide, .line = line, .under = under};
 }
 
 #define SPEED 0.1f
 
 static f32 run_for(FfMotionInput in, i32 frames) {
-  Flat flat = {.wall_x = 1e9f, .wall_z = 1e9f};
+  Flat flat = {.wall_x = 1e9f, .wall_z = 1e9f, .edge = 1e9f};
   FfMotionWorld w = world(&flat);
   FfMotion m = ff_motion_start((v3){0}, 0);
   for (i32 i = 0; i < frames; ++i) ff_motion_step(&m, in, SPEED, &w);
@@ -60,7 +81,7 @@ static f32 run_for(FfMotionInput in, i32 frames) {
 }
 
 int main(void) {
-  Flat flat = {.wall_x = 1e9f, .wall_z = 1e9f};
+  Flat flat = {.wall_x = 1e9f, .wall_z = 1e9f, .edge = 1e9f};
   FfMotionWorld w = world(&flat);
 
   FfMotion m = ff_motion_start((v3){0}, 0);
@@ -248,6 +269,43 @@ int main(void) {
   printf("flat_y %.6f\nflat_ground %d\n", m.pos.y, m.ground);
   ff_motion_step(&m, (FfMotionInput){0}, SPEED, &w);
   printf("flat_x_next %.6f\nflat_ground_next %d\n", m.pos.x, m.ground);
+
+  flat.platform = true;
+  flat.platform_y = 2;
+  m = ff_motion_start((v3){0, 5, 0}, M_PI / 2);
+  m.ground = 0;
+  for (i32 i = 0; i < 200 && m.ground != 1; ++i) ff_motion_step(&m, (FfMotionInput){0}, SPEED, &w);
+  printf("platform_y %.6f\nplatform_ground %d\n", m.pos.y, m.ground);
+  for (i32 i = 0; i < 5; ++i) ff_motion_step(&m, (FfMotionInput){.ahead = 1}, SPEED, &w);
+  printf("platform_walk_x %.6f\nplatform_walk_y %.6f\n", m.pos.x, m.pos.y);
+  for (i32 i = 0; i < 200 && (m.pos.y > 0 || m.ground != 1); ++i)
+    ff_motion_step(&m, (FfMotionInput){.ahead = 1}, SPEED, &w);
+  printf("off_platform_x %.6f\noff_platform_y %.6f\n", m.pos.x, m.pos.y);
+  flat.platform = false;
+
+  flat.roof = true;
+  flat.roof_y = 3;
+  m = ff_motion_start((v3){0}, 0);
+  f32 roof_top = 0, roof_vy = 0;
+  ff_motion_step(&m, (FfMotionInput){.jump = true}, SPEED, &w);
+  for (i32 i = 0; i < 200 && m.jump != FF_JUMP_NONE; ++i) {
+    f32 vy = m.vy;
+    ff_motion_step(&m, (FfMotionInput){0}, SPEED, &w);
+    if (m.pos.y > roof_top) roof_top = m.pos.y;
+    if (vy > 0 && m.vy < 0 && !roof_vy) roof_vy = m.vy;
+  }
+  printf("roof_top %.6f\nroof_vy %.6f\nroof_landed_y %.6f\n", roof_top, roof_vy, m.pos.y);
+  flat.roof = false;
+
+  m = ff_motion_start((v3){0, 0.1f, 0}, 0);
+  m.ground = 0;
+  flat.slope = true;
+  flat.slope_at = (v3){0.05f, -0.15f, 0.02f};
+  flat.edge = 0.02f;
+  ff_motion_step(&m, (FfMotionInput){0}, SPEED, &w);
+  printf("edge_slide_x %.6f\nedge_slide_y %.6f\nedge_slide_ground %d\n", m.pos.x, m.pos.y, m.ground);
+  flat.slope = false;
+  flat.edge = 1e9f;
 
   FfCamera c = ff_camera_start();
   printf("cam_start_distance %.6f\ncam_start_pitch %.6f\n", ff_camera_distance(&c), ff_camera_pitch(&c));

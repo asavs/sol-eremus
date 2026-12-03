@@ -1,0 +1,42 @@
+#ifndef FLYFF_MOTION_WORLD_H
+#define FLYFF_MOTION_WORLD_H
+
+// The mover's world queries over the prepared terrain (world.h) and static objects (collision.h), shared by the
+// client and the parity router so both walk the same collision
+#include "player_motion.h"
+
+static v3 ff_motion_slide(void *context, v3 knee, v3 probe) {
+  UNUSED(context);
+  return ff_collision_slide(knee, probe);
+}
+
+static b32 ff_motion_height(void *context, f32 x, f32 z, f32 *y) {
+  UNUSED(context);
+  return flyff_world_height(x, z, y);
+}
+
+static u32 ff_motion_attribute(void *context, f32 x, f32 z) {
+  UNUSED(context);
+  return flyff_world_attribute(x, z);
+}
+
+static b32 ff_motion_land_slide(void *context, f32 x, f32 z, v3 *out) {
+  UNUSED(context);
+  return flyff_world_land_slide(x, z, out);
+}
+
+static b32 ff_motion_line(void *context, v3 from, v3 to, f32 *t) {
+  UNUSED(context);
+  return ff_collision_line(from, to, t);
+}
+
+static b32 ff_motion_under(void *context, v3 from, f32 *top, v3 *slide) {
+  UNUSED(context);
+  return ff_collision_under(from, top, slide);
+}
+
+static const FfMotionWorld ff_motion_world = {.slide = ff_motion_slide, .height = ff_motion_height,
+                                              .attribute = ff_motion_attribute, .land_slide = ff_motion_land_slide,
+                                              .line = ff_motion_line, .under = ff_motion_under};
+
+#endif

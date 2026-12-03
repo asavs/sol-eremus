@@ -138,6 +138,52 @@ static b32 ff_collision_line(v3 from, v3 to, f32 *t) {
   return hit;
 }
 
+// The static-object half of CWorld::ProcessUnderCollision without __SLIDE_060502 (WorldIntersect.cpp:1233-1322):
+// the segment from 1.5 m down, per object CObject3D::SlideVectorUnder's first front face of the collision mesh with
+// 0 <= t < 1 (Object3D.cpp:1945-2027), and the highest such hit over every object. A face whose normal is more
+// than 101 degrees from straight down is stood on; a steeper one slides the feet CalcSlideVec of (0, -0.01, 0)
+// from the hit (xUtil3D.cpp:286-292). As in the source, a stand-on face leaves the slide the previous object
+// produced. Returns false when no object is hit; *slide is zero when there is no slide.
+static b32 ff_collision_under(v3 from, f32 *top, v3 *slide) {
+  if (!ff_coll_ready) ff_collision_init();
+  v3 to = {from.x, from.y - 1.5f, from.z}, out = {0};
+  b32 hit = false;
+  for (u32 i = 0; i < FF_COLL_INSTANCES; ++i) {
+    v3 bl = ff_coll_box_lo[i], bh = ff_coll_box_hi[i];
+    if (from.x < bl.x || from.x > bh.x || from.z < bl.z || from.z > bh.z || from.y < bl.y || to.y > bh.y) continue;
+    const FfCollInstance *inst = ff_coll_instances + i;
+    const Transform *tr = &inst->transform;
+    const FfCollModel *m = ff_coll_models + inst->model;
+    quat inv = quat_conjugate(tr->rotation);
+    v3 lp = quat_rotate(inv, v3_sub(from, tr->position)), ld = quat_rotate(inv, v3_sub(to, from));
+    lp = (v3){lp.x / tr->scale.x, lp.y / tr->scale.y, lp.z / tr->scale.z};
+    ld = (v3){ld.x / tr->scale.x, ld.y / tr->scale.y, ld.z / tr->scale.z};
+    const f32 *vb = ff_coll_verts + 3 * m->vert_first;
+    const u16 *ib = ff_coll_tris + 3 * m->tri_first;
+    for (u32 j = 0; j < m->tri_count; ++j, ib += 3) {
+      v3 a = {vb[3*ib[0]], vb[3*ib[0]+1], vb[3*ib[0]+2]};
+      v3 b = {vb[3*ib[1]], vb[3*ib[1]+1], vb[3*ib[1]+2]};
+      v3 c = {vb[3*ib[2]], vb[3*ib[2]+1], vb[3*ib[2]+2]};
+      f32 t;
+      if (!ff_coll_ray_tri(a, b, c, lp, ld, &t) || t < 0 || t >= 1) continue;
+      f32 y = from.y - 1.5f * t;
+      v3 n = v3_normalize(v3_cross(v3_sub(b, a), v3_sub(c, a)));
+      n = quat_rotate(tr->rotation, (v3){n.x*tr->scale.x, n.y*tr->scale.y, n.z*tr->scale.z});
+      if (n.y <= 0.19080f) {
+        v3 down = {0, -0.01f, 0};
+        out = v3_add((v3){from.x, y, from.z}, v3_sub(down, v3_scale(n, v3_dot(down, n))));
+      }
+      if (!hit || y > *top) {
+        *top = y;
+        *slide = out;
+      }
+      hit = true;
+      break;
+    }
+  }
+  return hit;
+}
+
 // the horizontal probe from knee height after colliding with static objects; the caller stretches the
 // frame's step by the retail COLL_TEST_DIR 6.5 and divides it back (ActionMoverCollision.cpp:146, 165, 218)
 static v3 ff_collision_slide(v3 knee, v3 probe) {
