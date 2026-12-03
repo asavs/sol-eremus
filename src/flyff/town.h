@@ -488,7 +488,7 @@ typedef struct {
   FfProgress progress_before;
   FfTownGround *ground;
   u32 placed_count; // ground slots this request filled, emptied again if it is refused
-  u32 placed[4];
+  u32 placed[8];
   u32 taken; // the ground slot + 1 a pickup emptied, restored if it is refused
   FfGround taken_before;
   FfFeed feed_before;
@@ -708,6 +708,32 @@ static i64 ff_town_exp_share(i32 xp, i32 hit, i32 total, i32 level, i32 mob_leve
   return MIN((i64)((f32)xp * ((f32)hit / (f32)total) * fraction), cap);
 }
 
+// CMover::DropItem's one loop (Mover.cpp:7718-7934; nloop stays 1 with no party mode or SCR_GET buff): the level
+// gate xRandom(100) < nProbability, then the generator in order. DropGold heads it (propMoverEx.inc), passes GetAt
+// always (dwProbability 0xFFFFFFFF, Project.cpp:2862) and scales by nPenyaRate; each DropItem row drops on
+// xRandom(3000000000) < dwProbability (Project.cpp:171-200) with xRandom(dwNumber) + 1 of it, and the loop ends once
+// Maxitem counted rows have dropped (:7834-7853). DropKind needs m_adwExpDropLuck and is not ported. Returns the
+// count written to out: Penya as item 0
+static u32 ff_town_loot(u64 *rng, i32 delta, const FfMobSpec *m, const FfMobDropSpec *rows, u32 row_count, i32 spec,
+                        FfGround *out) {
+  i32 chance = delta <= 1 ? 100 : delta == 2 ? 80 : delta <= 4 ? 60 : delta <= 7 ? 30 : 10;
+  i32 rate = delta <= 2 ? 100 : delta <= 4 ? 80 : delta <= 7 ? 65 : 50;
+  if ((i32)ff_town_roll(rng, 100) >= chance) return 0;
+  u32 n = 0;
+  i32 amount = m->gold_min + (m->gold_max > m->gold_min ? (i32)ff_town_roll(rng, (u32)(m->gold_max - m->gold_min)) : 0);
+  amount = amount * rate / 100;
+  if (amount > 0) out[n++] = (FfGround){.amount = amount};
+  i32 number = 0;
+  for (u32 i = 0; i < row_count; ++i) {
+    const FfMobDropSpec *d = &rows[i];
+    if (d->spec != spec || ff_town_roll(rng, 3000000000u) >= d->probability) continue;
+    out[n++] = (FfGround){.item = d->item, .amount = (i32)ff_town_roll(rng, (u32)d->count) + 1};
+    number += d->counted;
+    if (number == m->max_item) break;
+  }
+  return n;
+}
+
 // one avatar's part of a death, in AttackArbiter.cpp:786-791 order: its EXP share (SubExperience), then the drop if it is
 // the loot owner (DropItemByDied, rolled at the level the EXP left it), then the quest kill counters if it killed
 // (Mover.cpp:5288-5330)
@@ -718,13 +744,14 @@ static void ff_town_die(FfTownCtx *x, const FfTownKill *k, i32 hit, b32 loot, b3
   i64 share = ff_town_exp_share(m->xp, hit, k->total, c->level, m->level, ff_level_specs[c->level].cap);
   if (share > 0) ff_town_gain(c, x->p.progress, x->p.feed, share);
   if (loot) {
-    i32 delta = c->level - m->level;
-    i32 chance = delta <= 1 ? 100 : delta == 2 ? 80 : delta <= 4 ? 60 : delta <= 7 ? 30 : 10;
-    if ((i32)ff_town_roll(&x->p.avatar->rng, 100) < chance) {
-      i32 amount = m->gold_min + (m->gold_max > m->gold_min ? (i32)ff_town_roll(&x->p.avatar->rng, (u32)(m->gold_max - m->gold_min)) : 0);
-      amount = amount * (delta <= 2 ? 100 : delta <= 4 ? 80 : delta <= 7 ? 65 : 50) / 100;
-      if (amount > 0) ff_town_drop(x, (FfGround){.amount = amount, .owner = x->self, .pos = k->pos}, true);
+    TempAllocator ta = tctx_temp_allocator_begin(NULL);
+    FfGround *found = ALLOC_ARRAY(&ta.allocator, FfGround, FF_MOBDROP_SPEC_COUNT + 1);
+    u32 n = ff_town_loot(&x->p.avatar->rng, c->level - m->level, m, ff_mobdrop_specs, FF_MOBDROP_SPEC_COUNT, (i32)k->spec, found);
+    for (u32 i = 0; i < n; ++i) {
+      found[i].owner = x->self, found[i].pos = k->pos;
+      ff_town_drop(x, found[i], true);
     }
+    tctx_temp_allocator_end(ta);
     // the quest items go by the drop owner's quests (QuestItemGenerator, Mover.cpp:7408-7525)
     ff_quests_on_kill_items(&x->quests, m->id);
   }

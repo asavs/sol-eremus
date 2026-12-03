@@ -21,7 +21,7 @@ SCHEMA = {
         "unsigned": "id item_id",
         "const char *": "model_key name",
         "int": "level hp str sta dex hr er armor atk_min atk_max reattack_ms xp scan "
-        "npc_atk_bp pc_def_bp pc_atk_bp npc_def_bp gold_min gold_max",
+        "npc_atk_bp pc_def_bp pc_atk_bp npc_def_bp gold_min gold_max max_item",
         "float": "speed radius scale attack_range",
     },
     "Spawn": {"int": "spec count rgn_time seconds attack_count", "float": "x y z xmin zmin xmax zmax angle"},
@@ -38,6 +38,7 @@ SCHEMA = {
         "float": "range reach",
     },
     "SkillRank": {"unsigned": "skill", "int": "rank min max fp mp"},
+    "MobDrop": {"unsigned": "item probability", "int": "spec count counted"},
     "Level": {"long long": "xp cap", "int": "points"},
     "Player": {"unsigned": "id", "float": "speed radius"},
 }
@@ -340,6 +341,8 @@ def prepare_play(pack, selection):
     ranks = _table(pack, "propSkillAdd.csv", "skillRanks")
     names = _table(pack, "propMover.txt.txt", "locale")["strings"]
     rules = _table(pack, "propMoverEx.inc", "moverRules")
+    drops = pack.catalog("tables")["drops"]
+    _need(drops["probabilityDenominator"] == 3000000000, "drop probabilities are not out of xRandom(3000000000)")
     elements = _attributes(pack)
     models = pack.catalog("models")
     bindings = models["bindings"]
@@ -425,6 +428,25 @@ def prepare_play(pack, selection):
             iid["symbol"] == m["dwAtk1"] and item["dwAttackRange"] == "AR_SHORT", "unsupported monster attack item"
         )
         scan, lo, hi = _rules(rules, mid)
+        # m_DropItemGenerator (LoadPropMoverEx, Project.cpp:2807-2871): Maxitem, then its DropItem rows in file order;
+        # DropGold heads every Flaris mover's list (propMoverEx.inc), so the gold roll comes first
+        drop = drops["monsters"].get(str(mid["id"]))
+        _need(
+            drop is not None and drop["symbol"] == symbol and drop["gold"] == {"min": lo, "max": hi},
+            f"{symbol}: drop table does not match its rules block",
+        )
+        for row in drop["items"]:
+            _need(row["count"] == -1 or row["count"] >= 1, f"{symbol}: invalid drop count")
+            rows["MobDrop"].append(
+                {
+                    "spec": n,
+                    "item": _uint(row["item"]["id"]),
+                    "probability": _uint(row["probability"]),
+                    # dwNumber -1 drops one and is not counted toward Maxitem (Mover.cpp:7750-7752, 7834)
+                    "count": 1 if row["count"] == -1 else row["count"],
+                    "counted": int(row["count"] != -1),
+                }
+            )
         level = _count(m["wElementAtk"])
         _integer(m["eElementType"], 0, 5, "element")
         npc = pc = 10000
@@ -473,6 +495,7 @@ def prepare_play(pack, selection):
                 "npc_def_bp": pc,
                 "gold_min": lo,
                 "gold_max": hi,
+                "max_item": _count(drop["maxItem"]),
             }
         )
         add_clips(key, MOTIONS)

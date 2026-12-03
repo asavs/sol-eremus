@@ -310,7 +310,21 @@ class Authored:
         )
 
     def catalog(self, name):
-        return {"worlds": self.worlds, "models": self.models}[name]
+        drops = {
+            "probabilityDenominator": 3000000000,
+            "monsters": {
+                "931": {
+                    "symbol": "MI_AUTHORED",
+                    "level": 6,
+                    "maxItem": 2,
+                    "gold": {"min": 21, "max": 31},
+                    "items": [{"item": {"id": 94001, "symbol": "II_AUTHORED"}, "probability": 300000000, "level": 0, "count": -1}],
+                    "kinds": [],
+                    "questItems": [],
+                }
+            },
+        }
+        return {"worlds": self.worlds, "models": self.models, "tables": {"drops": drops}}[name]
 
     def json(self, key):
         return self.docs[key]
@@ -326,6 +340,9 @@ class PlayDataTests(unittest.TestCase):
         updated, text = prepare_play(self.pack, self.select)
         self.assertEqual(before, self.select)
         self.assertEqual(updated["focus_gltf"], [31, 7, -41])
+        # Maxitem and the DropItem rows from the drop table; dwNumber -1 is one drop that Maxitem does not count
+        self.assertIn(".max_item=2", text)
+        self.assertIn("{.item=94001u,.probability=300000000u,.spec=0,.count=1,.counted=0}", text)
         self.assertTrue(set(MOTIONS) <= set(updated["model_motions"]["47:931"]))
         self.assertEqual(updated["motions"], updated["model_motions"][self.select["player"]])
         self.assertTrue(

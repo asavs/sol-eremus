@@ -384,7 +384,7 @@ hz_internal const FfMob *ft_mob_get(EcsWorld *w, u32 slot) {
 
 hz_internal f64 ft_server_now(FtSim *s) { return (f64)net_sim_tick(ecs_resource_get(s->sw, NetSimTime), 0) / 60.0; }
 
-// what lies on the ground in a world: the slot holding that serial, the first one an avatar owns, how many
+// what lies on the ground in a world: the slot holding that serial, the first Penya an avatar owns, how many
 hz_internal const FfGround *ft_ground(EcsWorld *w, u32 serial) {
   ecs_query_foreach(ecs_query(w, EcsIn(FfGround)), it) {
     const FfGround *g = ecs_iter_get_component(&it, FfGround, 0);
@@ -398,7 +398,7 @@ hz_internal const FfGround *ft_ground_owned(EcsWorld *w, EcsEntity owner) {
   ecs_query_foreach(ecs_query(w, EcsIn(FfGround)), it) {
     const FfGround *g = ecs_iter_get_component(&it, FfGround, 0);
     for (i32 i = 0; i < it.count; i++)
-      if (g[i].serial && g[i].owner == owner) return &g[i];
+      if (g[i].serial && !g[i].item && g[i].owner == owner) return &g[i];
   }
   return NULL;
 }
@@ -457,13 +457,13 @@ hz_internal void ft_kill(FtSim *s, u32 k, i32 mob, u32 serial) {
   }
 }
 
-// main lane, setup: the mob's damage ledger as these enemies left it, and one hit point left
-hz_internal void ft_ledger(FtSim *s, i32 mob, const EcsEntity *enemy, const i32 *hit, u32 n) {
+// main lane, setup: the mob's damage ledger as two enemies left it, in that order, and one hit point left
+hz_internal void ft_ledger(FtSim *s, i32 mob, EcsEntity first, i32 first_hit, EcsEntity second, i32 second_hit) {
   EcsEntity e = ecs_resource_get(s->sw, FfTownMobs)->entity[mob];
   FfMob *m = ecs_component_get_mut(s->sw, e, FfMob);
   FfMobEnemies *l = ecs_component_get_mut(s->sw, e, FfMobEnemies);
-  *l = (FfMobEnemies){.serial = m->serial};
-  for (u32 i = 0; i < n; ++i) l->enemy[i] = enemy[i], l->hit[i] = hit[i], l->total += hit[i];
+  *l = (FfMobEnemies){.serial = m->serial, .total = first_hit + second_hit};
+  l->enemy[0] = first, l->hit[0] = first_hit, l->enemy[1] = second, l->hit[1] = second_hit;
   m->hp = 1;
 }
 
@@ -1292,7 +1292,7 @@ hz_internal void ft_pickup_at(FtSim *s, u32 k, u32 serial, f64 late) {
 // Item.cpp:553); a drop whose owner left is anyone's at once; with every ground slot taken a new one is not made
 void test_ff_town_drops(void) {
   local_shared FtSim *s;
-  local_shared u32 first, second, third, fourth;
+  local_shared u32 first, second, third, fourth, fifth, gem;
   local_shared i32 penya;
   if (is_main_thread()) {
     s = ft_create(NULL);
@@ -1352,6 +1352,15 @@ void test_ff_town_drops(void) {
   ft_ask(s, 0, FF_REQ_PICKUP, fourth, 0, 0, 0);
   if (is_main_thread()) {
     test_check_true(FT_SERVER(s, 0, FfPurse)->penya == 13);
+    gem = ff_item_id("II_GEN_GEM_GEM_TWINKLESTONE");
+    fifth = ft_drop(s, (FfGround){.item = gem, .amount = 1, .owner = ft_avatar(s, 0), .pos = FT_SERVER(s, 0, FfBody)->pos});
+  }
+  lane_sync();
+  ft_ask(s, 0, FF_REQ_PICKUP, fifth, 0, 0, 0);
+  if (is_main_thread()) {
+    // an item on the ground goes into the bag (DoLoot, MoverActEvent.cpp:2262)
+    test_check_true(ft_bag_count(FT_SERVER(s, 0, FfPurse), gem) == 1 && ft_bag_count(FT_CLIENT(s, 0, FfPurse), gem) == 1);
+    test_check_true(!ft_ground(s->sw, fifth) && FT_SERVER(s, 0, FfPurse)->penya == 13);
     // setup: every ground slot taken, then one more
     for (u32 i = 0; i < FF_TOWN_GROUND; ++i) test_check_true(ft_drop(s, (FfGround){.amount = 1, .pos = FT_SERVER(s, 0, FfBody)->pos}) != 0);
     test_check_true(ft_drop(s, (FfGround){.amount = 99, .pos = FT_SERVER(s, 0, FfBody)->pos}) == 0);
@@ -1367,9 +1376,9 @@ void test_ff_town_exp_share(void) {
   if (is_main_thread()) {
     test_check_true(ff_town_exp_share(300, 1, 3, 1, 1, 1000) == 100);
     test_check_true(ff_town_exp_share(300, 1, 3, 1, 4, 1000) == 100);
-    i32 gap[] = {1, 2, 3, 4, 5, 9};
-    i64 want[] = {70, 70, 40, 40, 10, 10};
-    for (u32 i = 0; i < ARRAY_SIZE(gap); ++i) test_check_true(ff_town_exp_share(300, 1, 3, 10 + gap[i], 10, 1000) == want[i]);
+    test_check_true(ff_town_exp_share(300, 1, 3, 11, 10, 1000) == 70 && ff_town_exp_share(300, 1, 3, 12, 10, 1000) == 70);
+    test_check_true(ff_town_exp_share(300, 1, 3, 13, 10, 1000) == 40 && ff_town_exp_share(300, 1, 3, 14, 10, 1000) == 40);
+    test_check_true(ff_town_exp_share(300, 1, 3, 15, 10, 1000) == 10 && ff_town_exp_share(300, 1, 3, 19, 10, 1000) == 10);
     test_check_true(ff_town_exp_share(300, 3, 3, 1, 1, 50) == 50);
     test_check_true(ff_town_exp_share(300, 0, 3, 1, 1, 1000) == 0 && ff_town_exp_share(300, 1, 0, 1, 1, 1000) == 0);
   }
@@ -1467,9 +1476,7 @@ void test_ff_town_kill_rewards(void) {
   for (u32 k = 0; k < 3; ++k) ft_walk(s, k, v3_add(at, (v3){0.5f * (f32)k - 0.5f, 0.0f, 1.0f}));
   if (is_main_thread()) {
     // setup: the second player, then the first, dealt 1000 each
-    EcsEntity enemy[] = {ft_avatar(s, 1), ft_avatar(s, 0)};
-    i32 hit[] = {1000, 1000};
-    ft_ledger(s, mob, enemy, hit, 2);
+    ft_ledger(s, mob, ft_avatar(s, 1), 1000, ft_avatar(s, 0), 1000);
   }
   lane_sync();
   ft_kill(s, 2, mob, serial);
@@ -1497,9 +1504,7 @@ void test_ff_town_kill_rewards(void) {
   ft_walk(s, 2, v3_add(at, (v3){-1.0f, 0.0f, 0.0f}));
   if (is_main_thread()) {
     // setup: the second player dealt 1000 and the third 10; then the second leaves
-    EcsEntity enemy[] = {ft_avatar(s, 1), ft_avatar(s, 2)};
-    i32 hit[] = {1000, 10};
-    ft_ledger(s, mob, enemy, hit, 2);
+    ft_ledger(s, mob, ft_avatar(s, 1), 1000, ft_avatar(s, 2), 10);
   }
   lane_sync();
   ft_leave(s, 1);
@@ -1530,6 +1535,51 @@ void test_ff_town_kill_rewards(void) {
     test_check_true(ft_last_refusal(FT_SERVER(s, 2, FfFeed)) == FF_TID_PRIORITY && ft_ground(s->sw, held) != NULL);
     test_check_true(ft_bag_count(FT_SERVER(s, 2, FfPurse), item) == 0);
     ft_destroy(s);
+  }
+  lane_sync();
+}
+
+// CMover::DropItem's one loop (Mover.cpp:7718-7934): the level gate xRandom(100) < 100/80/60/30/10 at a level gap of
+// at most 1/2/4/7/more, Penya min + xRandom(max - min) at 100/100/80/65/50%, each DropItem row at xRandom(3e9) <
+// dwProbability with xRandom(dwNumber) + 1 of it, and the rows stop at Maxitem counted drops; dwNumber -1 drops one
+// and is not counted
+void test_ff_town_loot(void) {
+  if (is_main_thread()) {
+    TempAllocator ta = tctx_temp_allocator_begin(NULL);
+    FfGround *out = ALLOC_ARRAY(&ta.allocator, FfGround, 8);
+    FfMobDropSpec *rows = ALLOC_ARRAY(&ta.allocator, FfMobDropSpec, 5);
+    rows[0] = (FfMobDropSpec){.item = 11, .probability = 3000000000u, .spec = 7, .count = 3, .counted = 1};
+    rows[1] = (FfMobDropSpec){.item = 12, .probability = 3000000000u, .spec = 7, .count = 1, .counted = 0};
+    rows[2] = (FfMobDropSpec){.item = 13, .probability = 3000000000u, .spec = 7, .count = 1, .counted = 1};
+    rows[3] = (FfMobDropSpec){.item = 14, .probability = 3000000000u, .spec = 7, .count = 1, .counted = 1};
+    rows[4] = (FfMobDropSpec){.item = 15, .probability = 3000000000u, .spec = 8, .count = 1, .counted = 1};
+    FfMobSpec m = ff_mob_specs[0];
+    m.max_item = 2;
+    u64 rng = 1;
+    u32 n = ff_town_loot(&rng, 0, &m, rows, 5, 7, out);
+    test_check_true(n == 4 && !out[0].item && out[0].amount >= 6 && out[0].amount <= 8);
+    test_check_true(out[1].item == 11 && out[1].amount >= 1 && out[1].amount <= 3 && out[2].item == 12 && out[3].item == 13);
+    // the Small Aibatt's own rows: Penya 6-9 every time a gate passes, a Twinklestone at 300000000 / 3e9
+    test_check_true(ff_mob_specs[0].gold_min == 6 && ff_mob_specs[0].gold_max == 9 && ff_mob_specs[0].max_item == 2);
+    for (i32 g = 0; g < 5; ++g) {
+      i32 gap = g == 0 ? 0 : g == 1 ? 2 : g == 2 ? 3 : g == 3 ? 5 : 8;
+      i32 gate = g == 0 ? 100 : g == 1 ? 80 : g == 2 ? 60 : g == 3 ? 30 : 10;
+      i32 lo = g <= 1 ? 6 : g == 2 ? 4 : 3, hi = g <= 1 ? 8 : g == 2 ? 6 : g == 3 ? 5 : 4;
+      i32 passed = 0, gems = 0;
+      b32 bounded = true;
+      for (i32 i = 0; i < 20000; ++i) {
+        u32 k = ff_town_loot(&rng, gap, &ff_mob_specs[0], ff_mobdrop_specs, FF_MOBDROP_SPEC_COUNT, 0, out);
+        passed += k > 0;
+        for (u32 j = 0; j < k; ++j) {
+          if (!out[j].item) bounded = bounded && j == 0 && out[j].amount >= lo && out[j].amount <= hi;
+          gems += out[j].item == ff_item_id("II_GEN_GEM_GEM_TWINKLESTONE");
+        }
+      }
+      test_check_true(bounded);
+      test_check_true(passed >= 200 * gate - 400 && passed <= 200 * gate + 400);
+      test_check_true(gems >= passed / 10 - 300 && gems <= passed / 10 + 300);
+    }
+    tctx_temp_allocator_end(ta);
   }
   lane_sync();
 }
