@@ -120,7 +120,6 @@ static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_ov
     ff_interact_cancel(&s->interact);
     s->hud.confirm_reset = false;
     s->queued.clear = true;
-    s->queued.click = false;
     p->target = -1;
   }
   if (in->buttons[KEY_ENTER].pressed_this_frame) {
@@ -141,7 +140,6 @@ static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_ov
     p->target = ff_play_next_target(s);
     ff_interact_cancel(&s->interact);
     s->queued.clear = true;
-    s->queued.click = false;
     if (p->target >= 0)
       log_info("Flaris: targeting % (level %)", fmt_cstr(p->mobs[p->target].name),fmt_i32(p->mobs[p->target].level));
   }
@@ -158,6 +156,7 @@ static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_ov
     ff_play_hud_interrupt(&s->hud);
     p->cmd = p->next_action = -1;
     v3 origin, dir, hit;
+    b32 ahead = in->buttons[KEY_W].is_pressed || in->buttons[KEY_S].is_pressed;
     origin = s->camera.pos;
     dir = ff_camera_pick_ray(origin, ff_camera_target(s->focus), (f32)memory->canvas_width,
                              (f32)memory->canvas_height, in->mouse_pos.x, in->mouse_pos.y);
@@ -176,8 +175,7 @@ static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_ov
                                                 (f32)memory->canvas_width,(f32)memory->canvas_height);
       // in range ShowMoverMenu calls ClearDest; out of range SetDestObj walks to the NPC
       b32 walk_to = !ff_npc_click(&s->town,&s->applets,s->ui,npc,s->focus,!p->assist,bound);
-      s->queued.click = walk_to;
-      s->queued.click_at = ff_npcs[npc].position;
+      if (walk_to) ff_play_ground_click(&s->motion,ff_npcs[npc].position,ahead);
       s->queued.clear = !walk_to;
       if (walk_to) {
         log_info("Flaris: npc click -> walk to %", fmt_cstr(ff_npcs[npc].key));
@@ -185,11 +183,10 @@ static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_ov
       goto clicked;
     }
     ff_interact_click(&s->interact,p,pick);
-    // the destination is set inside the next step's ControlGround, after its world process (WndWorldControlPlayer.cpp:299-334)
     b32 walk_to = s->interact.mode == FF_INTERACT_IDLE && ground;
     if (walk_to) {
-      s->queued.click = true;
-      s->queued.click_at = hit;
+      ff_play_ground_click(&s->motion,hit,ahead);
+      s->queued.clear = false;
     }
     if (s->interact.mode == FF_INTERACT_LOOT) {
       log_info("Flaris: coin click -> collect");
@@ -222,7 +219,6 @@ clicked:
   if (in->buttons[KEY_X].pressed_this_frame && !s->hud.confirm_reset) {
     s->walk_mode = !s->walk_mode;
     s->queued.clear = true;
-    s->queued.click = false;
     log_info("Flaris: %", fmt_cstr(s->walk_mode ? "walk" : "run"));
   }
   // A is LTURN (+4 degrees a frame) and D is RTURN; there is no strafe without __Y_INTERFACE_VER3
@@ -249,10 +245,8 @@ clicked:
              in->buttons[KEY_D].is_pressed;
   for (u32 ticks = ff_motion_ticks(&s->motion_clock, memory->dt); ticks; --ticks) {
     ff_camera_recentre(&s->cam, s->motion.angle, in->buttons[MOUSE_RIGHT].is_pressed, wasd);
-    input.click = s->queued.click;
-    input.click_at = s->queued.click_at;
     input.clear = s->queued.clear;
-    s->queued.click = s->queued.clear = false;
+    s->queued.clear = false;
     // no server in this build: a skill request is accepted before the next step, the earliest OnUseSkill could land
     ff_play_accept(p);
     ff_play_hud_step(&s->hud, p);

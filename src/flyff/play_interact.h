@@ -67,6 +67,13 @@ static void ff_interact_move_key(FfInteraction *i) {
   if (i->mode == FF_INTERACT_AUTO) ff_interact_cancel(i);
 }
 
+// A ground click is ControlPlayer run during the mouse message, between world updates (WndBase.cpp:1324-1331;
+// WndWorld.cpp:6989-6992, 7112): ControlGround drops the button under a held W or S and otherwise sets the
+// destination at once (WndWorldControlPlayer.cpp:151-155, 299-338), so the next world update already moves
+static void ff_play_ground_click(FfMotion *m, v3 at, b32 ahead) {
+  if (!ahead) ff_motion_set_dest(m, at);
+}
+
 static void ff_interact_click(FfInteraction *i, FfPlay *p, FfPick hit) {
   ff_interact_cancel(i);
   if (p->hp <= 0) return;

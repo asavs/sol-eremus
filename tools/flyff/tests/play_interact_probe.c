@@ -357,6 +357,28 @@ static void dispatch(void) {
   ff_play_destroy(&p, NULL, &assets);
 }
 
+// a ground click is delivered with its mouse message, so the first world update after it already advances the
+// mover; a held W or S drops it (WndWorld.cpp:6989-6992, 7112; WndWorldControlPlayer.cpp:151-155, 299-338)
+static void click(void) {
+  AssetSystem assets = {0};
+  FfPlay p;
+  ff_play_init(&p, &assets);
+  ff_play_population(&p);
+  for (u32 i = 0; i < p.count; i++) p.mobs[i].pos = p.mobs[i].home = (v3){400, 0, 400};
+  FfMotionWorld w = {.slide = sched_slide, .height = sched_height, .attribute = sched_attribute,
+                     .land_slide = sched_land_slide};
+  FfInteraction in = {0};
+  FfMotion m = ff_motion_start((v3){0, 0, 50}, 0);
+  p.position = m.pos;
+  ff_play_ground_click(&m, (v3){0, 0, 55}, false);
+  ff_play_step(&p, &in, &m, (FfMotionInput){0}, true, .1f, &w, NULL, &assets);
+  assert(m.pos.x == 0 && m.pos.z == 50 + .1f && m.has_dest && m.move == FF_MOVE_FORWARD);
+  FfMotion held = ff_motion_start((v3){0, 0, 50}, 0);
+  ff_play_ground_click(&held, (v3){0, 0, 55}, true);
+  assert(!held.has_dest);
+  ff_play_destroy(&p, NULL, &assets);
+}
+
 static b32 wall_between(void *context, v3 from, v3 to) { return *(b32 *)context; }
 
 static void skilled(FfPlay *p, AssetSystem *assets, FfMotion *m, FfMotionWorld *w, FfInteraction *in) {
@@ -474,6 +496,10 @@ static void consumers(void) {
 int main(int argc, char **argv) {
   if (argc > 1 && !strcmp(argv[1], "consumers")) {
     consumers();
+    return 0;
+  }
+  if (argc > 1 && !strcmp(argv[1], "click")) {
+    click();
     return 0;
   }
   if (argc > 1 && !strcmp(argv[1], "skills")) {
