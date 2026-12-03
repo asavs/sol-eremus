@@ -1195,8 +1195,7 @@ void test_ff_town_shared_kill(void) {
   ft_walk(s, 0, v3_add(at, (v3){1.0f, 0.0f, 0.0f}));
   ft_walk(s, 1, v3_add(at, (v3){-1.0f, 0.0f, 0.0f}));
   // the first player swings twice for each of the second's
-  local_shared u32 swing;
-  for (swing = 0; swing < 240; ++swing) {
+  for (u32 swing = 0; swing < 240; ++swing) {
     local_shared b32 alive;
     if (is_main_thread()) alive = ft_mob_get(s->sw, (u32)mob)->state == FF_TOWN_MOB_ALIVE;
     lane_sync();
@@ -1842,8 +1841,7 @@ void test_ff_town_skill(void) {
   }
   lane_sync();
   // the skill's swing is under way on the server and in the owner's prediction once the answer is back
-  local_shared u32 waited;
-  for (waited = 0; waited < 60; ++waited) {
+  for (u32 waited = 0; waited < 60; ++waited) {
     local_shared b32 started;
     if (is_main_thread()) started = FT_SERVER(s, 0, FfStride)->swings == 1;
     lane_sync();
@@ -1957,6 +1955,8 @@ hz_internal void ft_marker_and_refusal(FtSim *s, b32 release) {
   local_shared u32 serial, tries;
   local_shared v3 at;
   local_shared b32 met;
+  local_shared u32 mark[3], marks, aim, asked, misses;
+  local_shared i32 lat;
   if (is_main_thread()) {
     mob = ft_mob(s, 0, ff_play_start);
     test_check_true(mob >= 0);
@@ -1965,25 +1965,31 @@ hz_internal void ft_marker_and_refusal(FtSim *s, b32 release) {
     // setup: a mob that outlives the test, and level 2 so a held attack chains ATK2
     ecs_component_get_mut(s->sw, ecs_resource_get(s->sw, FfTownMobs)->entity[mob], FfMob)->hp = 1000000;
     ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfCharacter)->level = 2;
-    met = false;
+    met = false, marks = misses = 0, aim = 0, asked = 0, lat = -1;
   }
   lane_sync();
   ft_walk(s, 0, v3_add(at, (v3){1.0f, 0.0f, 0.0f}));
   if (is_main_thread()) s->c[0].keys = FF_KEY_CHAIN;
   lane_sync();
-  // the buy from across town goes at a scattered moment of each swing until its refusal lands on the marker's tick; a
-  // marker resolves its swing once, a miss included, so the mob's strike count moves where its hit count may not
-  for (tries = 0; tries < 12000 && !met; ++tries) {
+  // the buy from across town is timed to land on the next marker's tick: its delay is the last refusal's, and the next
+  // marker comes as long after the last as the one before it did after its own; a marker resolves its swing once, a
+  // miss included, so the mob's strike count moves where its hit count may not
+  // each lane counts its own turns: a shared counter would be stepped once per lane
+  for (u32 turn = 0; turn < 12000 && !met; ++turn) {
     local_shared u32 contacts, releases, strikes, ack, swings, fseq;
     local_shared i32 combo;
     local_shared FfPurse purse;
     if (is_main_thread()) {
       const FfStride *t = FT_SERVER(s, 0, FfStride);
+      tries = turn;
       contacts = t->contacts, releases = t->releases, combo = t->combo, swings = t->swings;
       strikes = ft_mob_get(s->sw, (u32)mob)->strike_seq, ack = FT_SERVER(s, 0, FfFeed)->ack, fseq = FT_SERVER(s, 0, FfFeed)->seq;
       purse = *FT_SERVER(s, 0, FfPurse);
       if (!(t->flags & FF_STRIDE_SWING) && !s->c[0].asks.count) ff_town_ask(&s->c[0].asks, FF_REQ_ATTACK, (u32)mob, serial, 0, 0);
-      else if ((tries * 2654435761u) >> 29 == 0 && !s->c[0].asks.count) ff_town_ask(&s->c[0].asks, FF_REQ_BUY, (u32)luda, (u32)stock, 0, 1);
+      else if (tries >= aim && !s->c[0].asks.count) {
+        ff_town_ask(&s->c[0].asks, FF_REQ_BUY, (u32)luda, (u32)stock, 0, 1);
+        asked = tries, aim = 0xFFFFFFFFu;
+      }
     }
     lane_sync();
     ft_run(s, 1);
@@ -1994,6 +2000,15 @@ hz_internal void ft_marker_and_refusal(FtSim *s, b32 release) {
       b32 refused = f->ack != ack && f->seq != fseq && f->kind[last] == FF_FEED_REFUSED && f->a[last] == FF_TID_RANGE &&
                     f->b[last] == FF_REQ_BUY;
       b32 marker = release ? t->releases != releases : t->contacts != contacts;
+      if (refused) lat = (i32)(tries - asked);
+      if (refused && marks < 3) aim = tries + 1;
+      if (marker) {
+        mark[0] = mark[1], mark[1] = mark[2], mark[2] = tries, ++marks;
+        // a miss tries a tick to either side next time
+        i32 skew = (i32)(misses % 3) - 1;
+        ++misses;
+        if (marks >= 3 && lat >= 0) aim = (u32)MAX((i32)tries + 1, (i32)(mark[2] + mark[1] - mark[0]) - lat + skew);
+      }
       // a release that chains starts ATK2 on that tick
       if (refused && marker && (release ? t->combo == combo + 1 : t->swings == swings)) {
         met = true;
