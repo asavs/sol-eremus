@@ -137,11 +137,15 @@ static CString ff_play_pose(const FfPlay *p, const FfMotion *m, b32 landing, b32
 // clears the command (WndWorldControlPlayer.cpp:383-402). Its messages act on the next step's process. held is the left
 // button. Returns true when the avatar walked onto a DIE cell this step; DoDie belongs to the world server, so dying
 // here is the local stand-in for its packet.
+// an accepted attack takes the mover before its next process: ATKn sends STOP_TURN and STAND, an accepted melee skill
+// clears the move state (ActionMoverMsg.cpp:640-648, 748-754), and both face the target and lock movement
 static void ff_play_face(FfPlay *p, FfMotion *m) {
   if (!p->face) return;
   p->face = false;
   m->angle = ff_motion_angle(p->facing);
   m->turn = 0;
+  m->locked = true;
+  if (m->jump == FF_JUMP_NONE) m->move = FF_MOVE_STAND;
 }
 
 static b32 ff_play_step(FfPlay *p, FfInteraction *i, FfMotion *m, FfMotionInput in, b32 held, f32 speed,
@@ -170,8 +174,10 @@ static b32 ff_play_step(FfPlay *p, FfInteraction *i, FfMotion *m, FfMotionInput 
   b32 walk_to = false, control = false;
   if (p->next_action >= 0) {
     ff_play_use(p, p->next_action);
-  } else if ((held || i->mode == FF_INTERACT_AUTO) && i->mode != FF_INTERACT_LOOT && p->cmd <= 0 &&
-             p->request_slot < 0) {
+  } else if (p->request_slot >= 0) {
+    // REQ_USESKILL outstanding: the general attack is guarded and ControlPlayer returns at once, so nothing is sent,
+    // a jump included (WndWorld.cpp:8515-8536; WndWorldControlPlayer.cpp:76; ActionMoverMsg.cpp:509-518)
+  } else if ((held || i->mode == FF_INTERACT_AUTO) && i->mode != FF_INTERACT_LOOT && p->cmd <= 0) {
     if (i->mode == FF_INTERACT_AUTO || (i->mode == FF_INTERACT_PRESSED && p->time >= i->hold_at)) {
       ff_interact_step(i, p, held, &to);
       control = i->mode == FF_INTERACT_IDLE;

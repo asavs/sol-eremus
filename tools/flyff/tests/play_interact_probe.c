@@ -446,6 +446,23 @@ static void skills(void) {
   }
   assert(ff_play_accept(&p) && p.swing.active && p.pending_slot == 1 && p.request_slot < 0 && p.motion_seq == 1);
   ff_play_destroy(&p, NULL, &assets);
+  // while the request is outstanding held Space and W send nothing and auto-attack issues no ATK1; the accepted skill
+  // takes the mover before the next process, so neither the request step nor the first accepted step moves or jumps
+  for (u32 key = 0; key < 2; ++key) {
+    skilled(&p, &assets, &m, &w, &in);
+    p.skill_timer_stop = true;
+    assert(ff_play_use(&p, 1) && p.cmd == 1);
+    FfMotionInput held = {.ahead = key == 0, .jump = key == 1};
+    v3 start = m.pos;
+    ff_play_step(&p, &in, &m, held, false, .1f, &w, NULL, &assets);
+    assert(p.request_slot == 1 && p.cmd < 0 && in.mode == FF_INTERACT_AUTO);
+    ff_play_step(&p, &in, &m, held, false, .1f, &w, NULL, &assets);
+    assert(p.request_slot == 1 && p.cmd < 0 && !p.swing.active && m.jump == FF_JUMP_NONE && m.move == FF_MOVE_STAND);
+    assert(ff_play_accept(&p) && p.swing.active);
+    ff_play_step(&p, &in, &m, held, false, .1f, &w, NULL, &assets);
+    assert(p.swing.active && m.jump == FF_JUMP_NONE && m.pos.x == start.x && m.pos.y == start.y && m.pos.z == start.z);
+    ff_play_destroy(&p, NULL, &assets);
+  }
   // with a key still held the 1 s skill timer from the mover's creation skips the skill and spends the shortcut; once
   // the timer has run, only a new shortcut requests
   skilled(&p, &assets, &m, &w, &in);
