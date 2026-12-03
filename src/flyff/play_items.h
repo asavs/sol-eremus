@@ -33,7 +33,7 @@ typedef struct { u32 seq; CString event; u32 item; i32 count; } FfItemEvent;
 typedef struct {
   FfItems items;
   char pin[8], entry[8];
-  i32 shop_npc, shop_tab, scroll;
+  i32 shop_npc, shop_tab, scroll, shop_scroll, bank_scroll;
   b32 typing;
   i32 press_src, press_index;
   f32 press_at[2];
@@ -185,11 +185,20 @@ static FfAppletRect ff_item_shop_tab(const FfApplets *a, i32 tab) {
   return (FfAppletRect){area.x + tab * w, area.y + area.h + 2, w - 2, 18};
 }
 
+static i32 ff_item_shop_count(const FfItemUi *u) {
+  i32 n = 0;
+  while (u->shop_npc >= 0 && ff_shop_find(ff_npcs[u->shop_npc].key, u->shop_tab, n) >= 0) ++n;
+  return n;
+}
+
+// CWndItemCtrl scrolls by rows (WndItemCtrl.cpp:442): the first item a scrolled grid shows
+static i32 ff_item_grid_first(FfAppletRect area, i32 scroll) { return scroll * MAX(1, area.w / FF_ITEM_CELL); }
+
 static i32 ff_item_shop_at(const FfItemUi *u, const FfApplets *a, f32 x, f32 y) {
   FfAppletRect area = ff_item_shop_area(a);
   i32 i = ff_item_grid_at(area, x, y);
   if (i < 0 || u->shop_npc < 0 || i >= MAX(1, area.w / FF_ITEM_CELL) * (area.h / FF_ITEM_CELL)) return -1;
-  return ff_shop_find(ff_npcs[u->shop_npc].key, u->shop_tab, i);
+  return ff_shop_find(ff_npcs[u->shop_npc].key, u->shop_tab, ff_item_grid_first(area, u->shop_scroll) + i);
 }
 
 static FfAppletRect ff_item_bank_area(const FfApplets *a) { return ff_item_control(a, FF_APP_BANK, "WIDC_BANK_0"); }
@@ -197,7 +206,8 @@ static FfAppletRect ff_item_bank_area(const FfApplets *a) { return ff_item_contr
 static i32 ff_item_bank_at(const FfItemUi *u, const FfApplets *a, f32 x, f32 y) {
   FfAppletRect area = ff_item_bank_area(a);
   i32 i = ff_item_grid_at(area, x, y);
-  if (i >= MAX(1, area.w / FF_ITEM_CELL) * (area.h / FF_ITEM_CELL)) return -1;
+  if (i < 0 || i >= MAX(1, area.w / FF_ITEM_CELL) * (area.h / FF_ITEM_CELL)) return -1;
+  i += ff_item_grid_first(area, u->bank_scroll);
   return i < (i32)u->items.bank[0].size ? i : -1;
 }
 
@@ -242,7 +252,7 @@ static void ff_item_ui_npc(FfItemUi *u, FfApplets *a, i32 npc, u32 command) {
   if (command == FF_MMI_TRADE) {
     if (!ff_shop_any(ff_npcs[npc].key)) return;
     u->shop_npc = npc;
-    u->shop_tab = 0;
+    u->shop_tab = 0, u->shop_scroll = 0;
     ff_applets_open(a, FF_APP_INVENTORY);
     ff_applets_open(a, FF_APP_SHOP);
     i32 w = ff_applet_windows[ff_applet_slot(FF_APP_SHOP)].w;
@@ -413,6 +423,12 @@ static b32 ff_item_ui_input(FfItemUi *u, FfApplets *a, FfPlay *p, FfPlayHud *hud
     i32 rows = ((i32)u->items.bag.size + cols - 1) / cols, shown = ff_item_bag_visible(a) / cols;
     u->scroll = (i32)m_clampf((f32)u->scroll - in->scroll_delta.y, 0, (f32)MAX(0, rows - shown));
   }
+  if ((top == FF_APP_SHOP || top == FF_APP_BANK) && in->scroll_delta.y != 0) {
+    FfAppletRect area = top == FF_APP_SHOP ? ff_item_shop_area(a) : ff_item_bank_area(a);
+    i32 cols = MAX(1, area.w / FF_ITEM_CELL), n = top == FF_APP_SHOP ? ff_item_shop_count(u) : (i32)u->items.bank[0].size;
+    i32 *scroll = top == FF_APP_SHOP ? &u->shop_scroll : &u->bank_scroll;
+    *scroll = (i32)m_clampf((f32)*scroll - in->scroll_delta.y, 0, (f32)MAX(0, (n + cols - 1) / cols - area.h / FF_ITEM_CELL));
+  }
   // a frame holding a release and the next press keeps the button down, so pressed_this_frame misses it
   if (in->buttons[MOUSE_LEFT].pressed_this_frame || presses > 0) {
     u->press_src = FF_ITEM_SRC_NONE;
@@ -421,7 +437,7 @@ static b32 ff_item_ui_input(FfItemUi *u, FfApplets *a, FfPlay *p, FfPlayHud *hud
     i32 index = -1, src = FF_ITEM_SRC_NONE;
     if (top == FF_APP_SHOP) {
       for (i32 t = 0; t < 4; ++t)
-        if (ff_applet_inside(ff_item_shop_tab(a, t), x, y)) u->shop_tab = t;
+        if (ff_applet_inside(ff_item_shop_tab(a, t), x, y)) u->shop_tab = t, u->shop_scroll = 0;
       index = ff_item_shop_at(u, a, x, y), src = FF_ITEM_SRC_SHOP;
     } else if (top == FF_APP_INVENTORY) {
       index = ff_item_bag_at(u, a, x, y), src = FF_ITEM_SRC_BAG;
@@ -528,7 +544,7 @@ static void ff_item_ui_draw(const FfItemUi *u, const FfApplets *a, f32 w, f32 h)
     FfAppletRect area = ff_item_shop_area(a);
     i32 hover = ff_item_shop_at(u, a, mx, my), cells = MAX(1, area.w / FF_ITEM_CELL) * (area.h / FF_ITEM_CELL);
     for (i32 i = 0; i < cells; ++i) {
-      i32 at = ff_shop_find(ff_npcs[u->shop_npc].key, u->shop_tab, i);
+      i32 at = ff_shop_find(ff_npcs[u->shop_npc].key, u->shop_tab, ff_item_grid_first(area, u->shop_scroll) + i);
       if (at < 0) break;
       FfItemElem e = {ff_shop_items[at].item, ff_shop_items[at].count, 0};
       ff_item_draw_elem(ff_item_cell(area, i), &e, hover == at, z);
@@ -546,10 +562,10 @@ static void ff_item_ui_draw(const FfItemUi *u, const FfApplets *a, f32 w, f32 h)
   if (ff_applet_find_open(a, FF_APP_BANK, NULL) >= 0) {
     i16 z = ff_item_window_z(a, FF_APP_BANK);
     FfAppletRect area = ff_item_bank_area(a);
-    i32 shown = MAX(1, area.w / FF_ITEM_CELL) * (area.h / FF_ITEM_CELL);
-    for (i32 i = 0; i < shown && i < (i32)u->items.bank[0].size; ++i) {
+    i32 shown = MAX(1, area.w / FF_ITEM_CELL) * (area.h / FF_ITEM_CELL), first = ff_item_grid_first(area, u->bank_scroll);
+    for (i32 i = 0; i < shown && first + i < (i32)u->items.bank[0].size; ++i) {
       FfAppletRect r = ff_item_cell(area, i);
-      ff_item_draw_elem(r, &u->items.bank[0].slots[i], ff_applet_inside(r, mx, my), z);
+      ff_item_draw_elem(r, &u->items.bank[0].slots[first + i], ff_applet_inside(r, mx, my), z);
     }
     for (i32 b = 0; b < FF_BANK_SLOTS; ++b) {
       Allocator va = FF_APPLET_ALLOC();

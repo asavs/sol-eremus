@@ -172,18 +172,18 @@ static void ff_parity_items(FlyffRuntime *s, StringBuilder *b, f32 cw, f32 ch) {
   FfAppletRect shop = ff_item_shop_area(a);
   for (i32 t = 0; t < 4 && shop.w; ++t)
     ff_par_target(b, &first, str_format(&ta, "control:APP_SHOP_.tab%", fmt_i32(t)).value, ff_item_shop_tab(a, t));
-  for (i32 i = 0, at; npc && (at = ff_shop_find(npc, u->shop_tab, i)) >= 0; ++i) {
+  for (i32 i = 0, at; npc && (at = ff_shop_find(npc, u->shop_tab, ff_item_grid_first(shop, u->shop_scroll) + i)) >= 0; ++i) {
     FfAppletRect r = ff_item_cell(shop, i);
     if (r.y + r.h > shop.y + shop.h) break;
     ff_par_target(b, &first, str_format(&ta, "shop_item:%", fmt_cstr(ff_item_prop(ff_shop_items[at].item)->symbol)).value, r);
   }
   FfAppletRect bank = ff_item_bank_area(a);
   ff_par_target(b, &first, "control:APP_COMMON_BANK.slot0", bank);
-  for (i32 i = 0; bank.w && i < (i32)u->items.bank[0].size; ++i) {
-    u32 item = u->items.bank[0].slots[i].item;
+  for (i32 i = 0, shown = ff_item_grid_first(bank, u->bank_scroll); bank.w && shown + i < (i32)u->items.bank[0].size; ++i) {
+    u32 item = u->items.bank[0].slots[shown + i].item;
     FfAppletRect r = ff_item_cell(bank, i);
     if (r.y + r.h > bank.y + bank.h) break;
-    if (item && ff_items_find(&u->items.bank[0], item) == i)
+    if (item && ff_items_find(&u->items.bank[0], item) == shown + i)
       ff_par_target(b, &first, str_format(&ta, "bank_item:%", fmt_cstr(ff_item_prop(item)->symbol)).value, r);
   }
   static const struct { i32 window; const char *app, *control; } buttons[] = {
