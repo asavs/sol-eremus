@@ -144,7 +144,8 @@ static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_ov
     origin = s->camera.pos;
     dir = ff_camera_pick_ray(origin, ff_camera_target(s->focus), (f32)memory->canvas_width,
                              (f32)memory->canvas_height, in->mouse_pos.x, in->mouse_pos.y);
-    b32 ground = flyff_world_pick(origin,dir,s->camera.far_plane,&hit);
+    // the retail far plane, not the render camera's longer draw distance (World3D.cpp:106)
+    b32 ground = flyff_ground_click(origin,dir,FF_CAMERA_FAR,&hit);
     f32 limit = ground ? v3_length(v3_sub(hit,origin)) : s->camera.far_plane;
     FfPick pick = ff_interact_pick(p,s->ecs,s->renderer,origin,dir,limit);
     // a Penya pile is a few centimetres tall, so a click on the ground beside it also takes it

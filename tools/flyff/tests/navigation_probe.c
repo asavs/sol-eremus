@@ -43,6 +43,11 @@ int main(void) {
   CHECK(close_to(hit, point(128, 0, 29)));
   CHECK(flyff_world_pick(point(255, 10, 30), V3_RIGHT, 200*m, &hit));
   CHECK(close_to(hit, point(384+19.5f, 10, 30)));
+  // a ground click finds the land only within half the far plane: the wall 148.5 cells out
+  f32 wall = 148.5f*m;
+  CHECK(flyff_ground_click(point(255, 10, 30), V3_RIGHT, 2*wall + 1, &hit) && close_to(hit, point(384+19.5f, 10, 30)));
+  CHECK(!flyff_ground_click(point(255, 10, 30), V3_RIGHT, 2*wall - 1, &hit));
+  CHECK(flyff_ground_click(point(255, 10, 30), V3_RIGHT, 512, &hit) == (wall < 256));
   v3 p = point(2.25f, -1000, 4.25f);
   CHECK(flyff_ground_step(&p, point(3.75f, -1000, 4.25f), 0.5f*m));
   CHECK(close_to(p, point(2.75f, 17.5f, 4.25f)));
