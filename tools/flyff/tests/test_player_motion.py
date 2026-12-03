@@ -425,7 +425,9 @@ class PlayerAttackTests(unittest.TestCase):
         self.assertEqual((atk2_fired, atk2_pause, atk2_frame), (0, 5, 0))
 
     def test_attack_speed_upper_buckets_follow_the_plus_value_table(self):
-        # GetAttackSpeedPlusValue's 15-17 entries 1.30, 1.38, 1.50 and the 187 cap (MoverAttack.cpp:69-85, 156-189)
+        # GetAttackSpeedPlusValue's 15-17 entries 1.30, 1.38, 1.50 and the 187 cap (MoverAttack.cpp:69-85, 156-189).
+        # Only bucket 15's literal shows in the output: 16 and 17 reach the final 2.0 clamp, so what those rows prove
+        # is the bucket index and the clamp, not their plus values
         rows = self.v["attack_speed_bucket"]
         buckets = []
         for dex, level, speed in rows:
@@ -433,6 +435,8 @@ class PlayerAttackTests(unittest.TestCase):
             buckets.append(min(17, min(a, 187) // 10))
             self.assertEqual(f32(speed), attack_speed(70, 0.85, int(dex), int(level)))
         self.assertEqual(buckets, [15, 16, 17, 17])
+        self.assertLess(rows[0][2], 2)
+        self.assertEqual([r[2] for r in rows[1:]], [2, 2, 2])
 
     def test_melee_range_keeps_the_native_expression_order_at_the_float_boundary(self):
         # pObj->IsRangeObj(this, fArrivalRange) (MoverMove.cpp:421): the target's 0.8 radius, plus (the player's 0.8
