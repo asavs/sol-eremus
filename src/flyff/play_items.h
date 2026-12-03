@@ -39,7 +39,7 @@ typedef struct {
   f32 press_at[2];
   f32 click_time;
   i32 click_src, click_index;
-  i32 buy_entry, buy_count, sell_slot, sell_count;
+  i32 buy_entry, buy_count, sell_slot, sell_count, bonus[4];
   u32 taskbar[9];
   FfItemEvent log[FF_ITEM_LOG];
   u32 log_seq;
@@ -52,6 +52,37 @@ static void ff_item_ui_logged(void *context, CString event, u32 item, i32 count)
   *e = (FfItemEvent){.seq = ++u->log_seq, .event = event, .item = item, .count = count};
   const FfItemProp *p = ff_item_prop(item);
   log_info("Flaris: item % % %", fmt_cstr(event), fmt_cstr(p ? p->symbol : "PENYA"), fmt_i32(count));
+}
+
+static FfItemsWearer ff_item_ui_wearer(FfItemUi *u, FfPlay *p) {
+  return (FfItemsWearer){.level = p->level, .job = p->assist ? FF_JOB_ASSIST : FF_JOB_VAGRANT, .sex = FF_SEX_MALE,
+                         .points = {&p->hp, &p->mp, &p->fp}, .max_points = {p->max_hp, p->max_mp, p->max_fp},
+                         .now = u->time};
+}
+
+// CMover::SetDestParamEquip / ResetDestParamEquip (MoverEquip.cpp:2135, :2216) for the stats the sim reads,
+// SumEquipDefenseAbility (MoverParam.cpp:1919) over armor, and the right hand's ability range
+static void ff_item_ui_stats(FfItemUi *u, FfPlay *p) {
+  static const i32 dst[5] = {FF_DST_STR, FF_DST_STA, FF_DST_DEX, FF_DST_INT, FF_DST_ADJDEF};
+  i32 bonus[5] = {0}, armor_min = 0, armor_max = 0;
+  for (i32 part = 0; part < FF_PARTS_MAX; ++part) {
+    const FfItemProp *e = ff_item_prop(u->items.equip[part].item);
+    if (!e) continue;
+    if (e->kind2 == FF_IK2_ARMOR || e->kind2 == FF_IK2_ARMORETC) armor_min += e->ability_min, armor_max += e->ability_max;
+    for (i32 i = 0; i < 3; ++i)
+      for (i32 k = 0; k < 5; ++k)
+        if (e->dst[i] == dst[k]) bonus[k] += e->adj[i];
+  }
+  i32 *stats[4] = {&p->strength, &p->stamina, &p->dexterity, &p->intelligence};
+  for (i32 k = 0; k < 4; ++k) *stats[k] += bonus[k] - u->bonus[k], u->bonus[k] = bonus[k];
+  p->adj_def = bonus[4];
+  p->armor_min = armor_min, p->armor_max = armor_max;
+  u32 weapon = u->items.equip[FF_PARTS_RWEAPON].item;
+  const FfItemProp *w = ff_item_prop(weapon);
+  p->weapon_id = weapon;
+  ff_play_weapon(p, w ? w->ability_min : 0, w ? w->ability_max : 0);
+  p->defense = ff_play_defense(p);
+  ff_play_pools(p, false);
 }
 
 // a new male Vagrant: BASE_VALUE_TBL g_nSex 0 (Database/1. Database.sql:2741, read by CHARACTER_STR :10358),
@@ -76,21 +107,7 @@ static void ff_item_ui_start(FfItemUi *u, FfPlay *p) {
     const FfItemProp *b = ff_item_prop(ff_item_id((CString)bag[i].symbol));
     if (b) ff_items_add(&u->items.bag, b->id, bag[i].count, (i32)b->endurance);
   }
-}
-
-static FfItemsWearer ff_item_ui_wearer(FfItemUi *u, FfPlay *p) {
-  return (FfItemsWearer){.level = p->level, .job = p->assist ? FF_JOB_ASSIST : FF_JOB_VAGRANT, .sex = FF_SEX_MALE,
-                         .points = {&p->hp, &p->mp, &p->fp}, .max_points = {p->max_hp, p->max_mp, p->max_fp},
-                         .now = u->time};
-}
-
-// CMover::SetDestParamEquip for the right hand: the weapon's dwAbilityMin/Max feed the attack range
-static void ff_item_ui_stats(FfItemUi *u, FfPlay *p) {
-  u32 weapon = u->items.equip[FF_PARTS_RWEAPON].item;
-  const FfItemProp *w = ff_item_prop(weapon);
-  if (weapon == p->weapon_id) return;
-  p->weapon_id = weapon;
-  ff_play_weapon(p, w ? w->ability_min : 0, w ? w->ability_max : 0);
+  ff_item_ui_stats(u, p);
 }
 
 // ---------- geometry ----------

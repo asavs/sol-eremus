@@ -35,7 +35,7 @@ typedef struct {
   i32 penya;
   i32 target, level, hp, mp, fp, max_hp, max_mp, max_fp, stat_points, skill_points;
   i32 strength, stamina, dexterity, intelligence;
-  i32 attack_min, attack_max, defense, weapon_min, weapon_max;
+  i32 attack_min, attack_max, defense, weapon_min, weapon_max, armor_min, armor_max, adj_def;
   i64 xp, next_xp, earned_xp;
   b32 assist, clean_hit;
   u32 weapon_id, motion_seq, kills, impacts;
@@ -53,6 +53,13 @@ typedef struct {
 static u32 ff_play_roll(FfPlay *s, u32 bound) {
   s->seed = s->seed * 1103515245u + 12345u;
   return s->seed % bound;
+}
+
+// CMover::CalcDefenseCore (MoverAttack.cpp:573) with GetDefenseByItem(FALSE): the status window's defense
+static i32 ff_play_defense(const FfPlay *s) {
+  const FfJobSpec *job = ff_job_specs + (s->assist != 0);
+  i32 core = (i32)((2*s->level+s->stamina/2)/2.8f-4+(s->stamina-14)*job->defense);
+  return core+(s->armor_min+(s->armor_max-s->armor_min)/2)/4+s->adj_def;
 }
 
 static f32 ff_play_xz(v3 a, v3 b) {
@@ -116,9 +123,8 @@ static void ff_play_preset(FfPlay *s, b32 assist) {
   s->weapon_max = ff_job_specs[assist != 0].atk_max;
   s->next_xp = s->level < ff_play_cap(s) ? ff_level_specs[s->level+1].xp : 0;
   s->pending_slot = s->target = -1;
-  const FfJobSpec *job = ff_job_specs + (s->assist != 0);
   ff_play_weapon(s, s->weapon_min, s->weapon_max);
-  s->defense = (i32)((2*s->level+s->stamina/2)/2.8f-4+(s->stamina-14)*job->defense);
+  s->defense = ff_play_defense(s);
   s->player_motion = NULL;
   s->motion_speed = 1;
   s->clean_hit = false;
@@ -181,6 +187,8 @@ static i32 ff_play_basic(FfPlay *s, const FfMobSpec *m, b32 npc) {
   if (npc && la>ld) power = (i32)(power*(1+.05f*(la-ld)));
   i32 sta = npc ? s->stamina : m->sta;
   i32 core = (i32)((2*ld+sta/2)/2.8f-4+(sta-14)*(npc ? j->defense : 1))+(npc ? 0 : m->armor/4);
+  // GetDefenseByItem(TRUE) (MoverAttack.cpp:214) rolls after the attack power, then DST_ADJDEF
+  if (npc) core += (s->armor_min+(s->armor_max>s->armor_min ? (i32)ff_play_roll(s,(u32)(s->armor_max-s->armor_min)) : 0))/4+s->adj_def;
   i32 d = MAX(0,power-ff_play_scaled(MAX(0,core),bp));
   if (d > 0) {
     i32 roll = (i32)ff_play_roll(s,npc ? 80 : 100);
@@ -403,9 +411,8 @@ static void ff_play_receive(FfPlay *s, FfPlayMob *m) {
 static void ff_play_revive(FfPlay *s) {
   if (s->hp>0) return;
   s->pending_slot = s->target = -1;
-  const FfJobSpec *job = ff_job_specs + (s->assist != 0);
   ff_play_weapon(s, s->weapon_min, s->weapon_max);
-  s->defense = (i32)((2*s->level+s->stamina/2)/2.8f-4+(s->stamina-14)*job->defense);
+  s->defense = ff_play_defense(s);
   s->player_motion = NULL;
   s->attack_ready = s->time;
   s->position = ff_play_revival;
