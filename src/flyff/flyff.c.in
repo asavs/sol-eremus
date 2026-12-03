@@ -42,6 +42,7 @@ HZ_APP_API size_t app_state_size(void) { return 1; }
 #include "play_sim.h"
 #include "play_interact.h"
 #include "play_hud.h"
+#include "play_input.h"
 #include "guide.h"
 #include <string.h>
 #include "guide_applets.h"
@@ -194,14 +195,7 @@ static void scene_step(FlyffRuntime *s, AppMemory *memory) {
   InputSystem *in = &s->input;
   input_update(in, &memory->input_events, memory->total_time);
 #if FF_PLAYABLE
-  // a drag the right button let go of this frame still orbits; the host only reports the frame's summed motion
-  if (in->buttons[MOUSE_RIGHT].is_pressed || in->buttons[MOUSE_RIGHT].released_this_frame)
-    ff_camera_drag(&s->cam, in->mouse_delta.x, in->mouse_delta.y);
-  // each wheel message in order, one notch by its sign, clamped on its own (WndWorld.cpp:7346-7387)
-  for (u32 i = 0; i < memory->input_events.len; ++i) {
-    const AppInputEvent *e = &memory->input_events.events[i];
-    if (e->type == INPUT_EVENT_SCROLL && e->scroll.delta_y != 0) ff_camera_wheel(&s->cam, e->scroll.delta_y > 0 ? 1 : -1);
-  }
+  ff_camera_messages(&s->cam, in, &memory->input_events);
 #else
   if (in->buttons[MOUSE_RIGHT].is_pressed) {
     s->yaw -= in->mouse_delta.x * 0.005f;

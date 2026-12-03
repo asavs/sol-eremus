@@ -261,6 +261,16 @@ class PlayerMotionTests(unittest.TestCase):
         self.assertAlmostEqual(self.v["updown_at_limit"], 80 - 4 * 6 - 2)
         self.assertEqual(self.v["wasd_right_apart"], 0)
 
+    def test_a_frame_of_mouse_messages_through_the_host_translation(self):
+        # an authored message batch through play_input.h: + then - at the 7 maximum ends at 6.5; a 10 px right drag let
+        # go in the same frame orbits 2 degrees and stays; with W held the right button is already up for the steps,
+        # so the recentre before each world update turns the camera behind the mover (WndBase.cpp:1153-1156,
+        # WndWorld.cpp:7346-7387, 7549-7584, 8003-8009)
+        v = run_probe("play_input_probe.c", "player_motion.h", "play_input.h")
+        self.assertEqual(v["wheel_max"][0][2], 6.5)
+        self.assertAlmostEqual(v["drag_release"][0][0], 2, places=5)
+        self.assertAlmostEqual(v["drag_release_w"][0][1], -30, places=5)
+
     def test_camera_wheel_and_key_clamps(self):
         self.assertEqual(self.v["wheel_one"], 6.5)
         self.assertEqual(self.v["wheel_max"], 7)
