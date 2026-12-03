@@ -208,6 +208,15 @@ int main(void) {
     if (m.has_dest) ++frames;
   }
   printf("arrival_frames %d\narrival_x %.6f\narrival_z %.6f\narrival_moving %d\n", frames, m.pos.x, m.pos.z, m.move);
+  m = ff_motion_start((v3){0}, 0);
+  ff_motion_set_dest(&m, (v3){10, 0, 0});
+  frames = 0;
+  while (m.has_dest && frames < 1000) {
+    ff_motion_step(&m, (FfMotionInput){0}, SPEED, &w);
+    if (m.has_dest) ++frames;
+  }
+  printf("arrival_axis_frames %d\narrival_axis_x %.6f\narrival_axis_z %.6f\narrival_axis_moving %d\n", frames, m.pos.x,
+         m.pos.z, m.move);
 
   m = ff_motion_start((v3){0, 2, 0}, 0);
   flat.ground = 2;

@@ -126,30 +126,31 @@ class PlayerMotionTests(unittest.TestCase):
 
     def test_arrival_frame_on_diagonal_click(self):
         # float steps, GetDegree's acos in whole degrees (Obj.h:287-303), and TURNMOVE void while running at the
-        # same whole degree (ActionMoverMsg.cpp:253-254)
-        dest = (f32(10.0), f32(9.8))
-        x = z = f32(0.0)
-        sx, sz = x - dest[0] > 0, z - dest[1] > 0
-        angle, frames, running = 0.0, 0, False
-        while True:
-            dx, dz = f32(x - dest[0]), f32(z - dest[1])
-            h = f32(angle * (math.pi / 180))
-            if ((dx > 0) != sx or (dz > 0) != sz) and f32(dx * math.sin(h)) + f32(dz * math.cos(h)) > 0:
-                break
-            n = f32(math.sqrt(f32(dx * dx + dz * dz)))
-            deg = f32(math.degrees(math.acos(f32(-dz / n))))
-            if f32(-dx / n) < 0:
-                deg = f32(360 - deg)
-            if not (running and int(angle) == int(deg)):
-                angle = set_angle(int(deg))
-            running = True
-            h = f32(angle * (math.pi / 180))
-            x, z = f32(x + f32(math.sin(h)) * SPEED), f32(z + f32(math.cos(h)) * SPEED)
-            frames += 1
-        self.assertEqual(self.v["arrival_frames"], frames)
-        self.assertAlmostEqual(self.v["arrival_x"], x, places=3)
-        self.assertAlmostEqual(self.v["arrival_z"], z, places=3)
-        self.assertEqual(self.v["arrival_moving"], 0)
+        # same whole degree (ActionMoverMsg.cpp:253-254); the sides are compared as v15 compares them, in native z,
+        # which is ours negated (MoverMsg.cpp:98-101; MoverMove.cpp:360-379), on a diagonal and on an exact-axis click
+        for name, dest in (("arrival", (f32(10.0), f32(9.8))), ("arrival_axis", (f32(10.0), f32(0.0)))):
+            x = z = f32(0.0)
+            sx, sz = x - dest[0] > 0, f32(dest[1] - z) > 0
+            angle, frames, running = 0.0, 0, False
+            while True:
+                dx, dz = f32(x - dest[0]), f32(z - dest[1])
+                h = f32(angle * (math.pi / 180))
+                if ((dx > 0) != sx or (f32(dest[1] - z) > 0) != sz) and f32(dx * math.sin(h)) + f32(dz * math.cos(h)) > 0:
+                    break
+                n = f32(math.sqrt(f32(dx * dx + dz * dz)))
+                deg = f32(math.degrees(math.acos(f32(-dz / n))))
+                if f32(-dx / n) < 0:
+                    deg = f32(360 - deg)
+                if not (running and int(angle) == int(deg)):
+                    angle = set_angle(int(deg))
+                running = True
+                h = f32(angle * (math.pi / 180))
+                x, z = f32(x + f32(math.sin(h)) * SPEED), f32(z + f32(math.cos(h)) * SPEED)
+                frames += 1
+            self.assertEqual(self.v[name + "_frames"], frames, name)
+            self.assertAlmostEqual(self.v[name + "_x"], x, places=3)
+            self.assertAlmostEqual(self.v[name + "_z"], z, places=3)
+            self.assertEqual(self.v[name + "_moving"], 0)
 
     def test_turnmove_at_the_running_whole_degree_is_void(self):
         # running at SetAngle(12) the angle is 11.997070; a click 2.1 m across and 10.1 m on asks GetDegree 11, the same whole
