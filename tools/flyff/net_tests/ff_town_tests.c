@@ -14,7 +14,7 @@
 
 #define FT_MAX 3
 #define FT_PACKETS 8192
-#define FT_STEP (ff_player_spec.speed * 0.95f / 60.0f) // metres a client moves an input tick, under the run speed
+#define FT_STEP (ff_player_spec.speed / FF_STEP_SECONDS * 0.95f / 60.0f) // metres a client moves an input tick, under the run speed
 
 typedef struct FtPacket {
   u64 at;
@@ -683,8 +683,7 @@ void test_ff_town_vagrant(void) {
   ft_run(s, 30);
   if (is_main_thread()) test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_TOOFAST);
   lane_sync();
-  local_shared u32 swings;
-  for (swings = 0; swings < 80; ++swings) {
+  for (u32 swings = 0; swings < 80; ++swings) {
     local_shared b32 alive;
     if (is_main_thread()) alive = ft_mob_get(s->sw, (u32)mob)->state == FF_TOWN_MOB_ALIVE;
     lane_sync();

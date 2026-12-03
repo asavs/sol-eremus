@@ -245,6 +245,28 @@ def _motion_times(doc, binary):
     return duration, min(hits, default=-1.0)
 
 
+def _motion_clock(doc, binary):
+    """A clip's CModel clock: m_fPerSlerp, m_nMaxFrame (Bone.cpp:530-535) and its MA_HIT keys with their float
+    frames (Bone.h:162-168). A clip without event metadata gets CMotion's default rate 0.5 (Bone.cpp:462), one key
+    per 30th of a second and no marker."""
+    duration, _ = _motion_times(doc, binary)
+    rig = doc.get("extras", {}).get("flyffRig")
+    if rig is None:
+        return 0.5, round(duration * 30) + 1, []
+    clip, = [row for row in rig["clips"] if row["name"] == _clip(doc)["name"]]
+    rate, frames = clip.get("sourceFramesPerTick"), clip.get("sourceFrameCount")
+    _require(type(frames) is int and frames > 0 and isinstance(rate, (int, float)) and math.isfinite(rate) and rate > 0,
+             "motion metadata lacks the clip's frame count and rate")
+    marks = []
+    for attr in clip["attributes"]:
+        if attr["flags"] & 1:
+            key, frame = attr.get("index"), attr.get("frame")
+            _require(type(key) is int and 0 <= key < frames and isinstance(frame, (int, float)) and
+                     math.isfinite(frame), "hit marker without its key and frame")
+            marks.append((key, float(frame)))
+    return float(rate), frames, sorted(marks)
+
+
 def _attach(doc, binary, rig, motion, data, alias, by_name=False):
     signature, nodes = rig
     other, targets = _rig(motion, data)
@@ -422,12 +444,18 @@ def prepare_models(pack, keys, selection):
         tables.append(f"static const {ctype} {name}[] = {{\n" + "".join("  {" + row + "},\n" for row in rows) + "  {0}\n};")
     timings = {}
     motions = []
+    marks = []
     for t, i, a, s, p, unique, ref in plan.motions:
         if ref not in timings:
-            timings[ref] = _motion_times(*_glb(pack.path(ref)))
-        duration, hit = timings[ref]
+            doc, binary = _glb(pack.path(ref))
+            rate, frames, keyed = _motion_clock(doc, binary)
+            timings[ref] = (*_motion_times(doc, binary), rate, frames, keyed,
+                            f"ff_motion_marks+{len(marks)}" if keyed else "NULL")
+            marks += [f"{key},{frame:.9e}f" for key, frame in keyed]
+        duration, hit, rate, frames, keyed, table = timings[ref]
         motions.append(f"{_str(t)},{i or 0}u,{int(i is not None)},{_str(a)},{_str(s)},{_str(p)},{int(unique)},"
-                       f"{duration:.9e}f,{hit:.9e}f")
+                       f"{duration:.9e}f,{hit:.9e}f,{rate:.9e}f,{frames},{table},{len(keyed)}u")
+    emit("FfMotionMark", "ff_motion_marks", marks)
     emit("FfMotionDef", "ff_motion_defs", motions)
     emit("FfDrawDef", "ff_draw_defs", [f"{v},{_str(s)},{_str(p)},{a}u,{n}u" for v, s, p, a, n in plan.draws])
     emit("FfBindingDef", "ff_binding_defs", [f"{t}u,{i}u,{_str(s)},{a}u,{n}u" for t, i, s, a, n in plan.bindings])

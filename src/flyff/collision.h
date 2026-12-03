@@ -5,7 +5,11 @@
 // CObject3D::SlideVectorXZ2 (Object3D.cpp) in its __VER >= 11 branch (L1747, marked __FIX_COLLISION in a comment),
 // driven from CActionMover::ProcessCollisionGround (ActionMoverCollision.cpp).
 
-typedef struct { u32 vert_first, vert_count, tri_first, tri_count; v3 lo, hi; } FfCollModel;
+// lo/hi bound the collision mesh and only cull; bound_lo/bound_hi are the model's own box, CModelObject's
+// m_vMin/m_vMax from the o3d header's m_vBBMin/m_vBBMax (ModelObject.cpp:738-744), which every query tests before the
+// mesh: support, walls, lines and the roof candidate (ModelObject.cpp:390-412; WorldIntersect.cpp:370-400, 559-569,
+// 785-795, 859-865, 1282-1297)
+typedef struct { u32 vert_first, vert_count, tri_first, tri_count; v3 lo, hi, bound_lo, bound_hi; } FfCollModel;
 typedef struct { u32 model; Transform transform; } FfCollInstance;
 
 #include "private/collision.inc"
@@ -47,6 +51,29 @@ static b32 ff_coll_ray_tri(v3 v0, v3 v1, v3 v2, v3 orig, v3 dir, f32 *t) {
   f32 v = v3_dot(dir, q);
   if (v < 0 || u + v > det) return false;
   *t = v3_dot(e2, q) / det;
+  return true;
+}
+
+// CModelObject::TestIntersectionOBB_Line (ModelObject.cpp:390-412): IsTouchOBB_Line against the model's m_vMin/m_vMax
+// under the instance's world matrix, not the collision mesh's extent
+static b32 ff_coll_box_meets(u32 i, v3 from, v3 to) {
+  const Transform *tr = &ff_coll_instances[i].transform;
+  const FfCollModel *m = ff_coll_models + ff_coll_instances[i].model;
+  quat inv = quat_conjugate(tr->rotation);
+  v3 lp = quat_rotate(inv, v3_sub(from, tr->position)), ld = quat_rotate(inv, v3_sub(to, from));
+  f32 enter = 0, leave = 1;
+  for (u32 axis = 0; axis < 3; ++axis) {
+    f32 s = V3_IDX(tr->scale, axis), p = V3_IDX(lp, axis) / s, d = V3_IDX(ld, axis) / s;
+    f32 lo = V3_IDX(m->bound_lo, axis), hi = V3_IDX(m->bound_hi, axis);
+    if (d == 0) {
+      if (p < lo || p > hi) return false;
+      continue;
+    }
+    f32 a = (lo - p) / d, b = (hi - p) / d;
+    enter = m_maxf(enter, m_minf(a, b));
+    leave = m_minf(leave, m_maxf(a, b));
+    if (enter > leave) return false;
+  }
   return true;
 }
 
@@ -93,6 +120,7 @@ static i32 ff_collision_process(v3 *out, v3 pos, v3 dir, i32 count) {
   for (u32 i = 0; i < FF_COLL_INSTANCES; ++i) {
     v3 bl = ff_coll_box_lo[i], bh = ff_coll_box_hi[i];
     if (hi.x < bl.x || lo.x > bh.x || hi.y < bl.y || lo.y > bh.y || hi.z < bl.z || lo.z > bh.z) continue;
+    if (!ff_coll_box_meets(i, pos, end)) continue;
     v3 slide;
     if (!ff_coll_slide_object(ff_coll_instances + i, pos, end, &slide)) continue;
     *out = slide;
@@ -103,15 +131,125 @@ static i32 ff_collision_process(v3 *out, v3 pos, v3 dir, i32 count) {
   return 0;
 }
 
-// the player's horizontal step after colliding with static objects at knee height;
-// the probe ray is the step stretched 30x walking or 8x running (__BS_ADJUST_COLLISION)
-static v3 ff_collision_ground_step(v3 pos, v3 step, b32 walking) {
+// FindTouchTriLine on one instance's collision mesh, which is the mesh the omitted argument selects
+// (WorldIntersect.cpp:851-864, Object3D.h:360, Object3D.cpp:2042-2054): the first front face met with 0 <= t < 1
+static b32 ff_coll_mesh_line(u32 i, v3 from, v3 to, f32 *t) {
+  const FfCollInstance *inst = ff_coll_instances + i;
+  const Transform *tr = &inst->transform;
+  const FfCollModel *m = ff_coll_models + inst->model;
+  quat inv = quat_conjugate(tr->rotation);
+  v3 lp = quat_rotate(inv, v3_sub(from, tr->position)), ld = quat_rotate(inv, v3_sub(to, from));
+  lp = (v3){lp.x / tr->scale.x, lp.y / tr->scale.y, lp.z / tr->scale.z};
+  ld = (v3){ld.x / tr->scale.x, ld.y / tr->scale.y, ld.z / tr->scale.z};
+  const f32 *vb = ff_coll_verts + 3 * m->vert_first;
+  const u16 *ib = ff_coll_tris + 3 * m->tri_first;
+  for (u32 j = 0; j < m->tri_count; ++j, ib += 3) {
+    v3 a = {vb[3*ib[0]], vb[3*ib[0]+1], vb[3*ib[0]+2]};
+    v3 b = {vb[3*ib[1]], vb[3*ib[1]+1], vb[3*ib[1]+2]};
+    v3 c = {vb[3*ib[2]], vb[3*ib[2]+1], vb[3*ib[2]+2]};
+    f32 u;
+    if (!ff_coll_ray_tri(a, b, c, lp, ld, &u) || u < 0 || u >= 1) continue;
+    *t = u;
+    return true;
+  }
+  return false;
+}
+
+// CWorld::IntersectObjLine2's __CAM_FAST_RECOVER branch: per object the first front face FindTouchTriLine meets
+// with 0 <= t < 1 (WorldIntersect.cpp:832-885). Where parity stops: the broad-phase segment is built with a normalized
+// direction (xUtil3D.cpp:296-302), and after a hit retail writes the original absolute ray end into that direction while
+// the mesh tests keep the original endpoints (l.842-847, 864, 869-882), so an object met later can fail the box test
+// and a nearer hit be missed: two narrow objects at t .8 and .1, the far one listed first, give retail .8. This keeps
+// the nearest hit on the original segment over every object instead, .1 there. Retail also skips translucent models;
+// the prepared data carries no translucency flag.
+static b32 ff_collision_line(v3 from, v3 to, f32 *t) {
   if (!ff_coll_ready) ff_collision_init();
-  f32 k = walking ? 30.0f : 8.0f;
-  v3 probe = {step.x * k, 0, step.z * k}, out;
-  if (probe.x == 0 && probe.z == 0) return step;
-  if (!ff_collision_process(&out, (v3){pos.x, pos.y + 0.4f, pos.z}, probe, 0)) return (v3){step.x, 0, step.z};
-  return (v3){out.x / k, 0, out.z / k};
+  v3 lo = {m_minf(from.x, to.x), m_minf(from.y, to.y), m_minf(from.z, to.z)};
+  v3 hi = {m_maxf(from.x, to.x), m_maxf(from.y, to.y), m_maxf(from.z, to.z)};
+  b32 hit = false;
+  for (u32 i = 0; i < FF_COLL_INSTANCES; ++i) {
+    v3 bl = ff_coll_box_lo[i], bh = ff_coll_box_hi[i];
+    if (hi.x < bl.x || lo.x > bh.x || hi.y < bl.y || lo.y > bh.y || hi.z < bl.z || lo.z > bh.z) continue;
+    f32 u;
+    if (!ff_coll_box_meets(i, from, to) || !ff_coll_mesh_line(i, from, to, &u)) continue;
+    if (!hit || u < *t) *t = u;
+    hit = true;
+  }
+  return hit;
+}
+
+// GetOverHeightForPlayer under __BOUND_BOX_COLLISION (WorldIntersect.cpp:356-400): the candidate is the first static
+// object whose box the 1 m segment meets without holding its start, else the last whose box holds it; only that
+// object's mesh is tested, so a miss there means no ceiling even when another object's mesh is crossed. The
+// prepared instance order stands in for the link map's.
+static b32 ff_collision_over(v3 from, f32 *t) {
+  if (!ff_coll_ready) ff_collision_init();
+  v3 to = {from.x, from.y + 1, from.z};
+  i32 pick = -1;
+  for (u32 i = 0; i < FF_COLL_INSTANCES; ++i) {
+    if (!ff_coll_box_meets(i, from, to)) continue;
+    pick = (i32)i;
+    if (!ff_coll_box_meets(i, from, from)) break;
+  }
+  return pick >= 0 && ff_coll_mesh_line((u32)pick, from, to, t);
+}
+
+// The static-object half of CWorld::ProcessUnderCollision without __SLIDE_060502 (WorldIntersect.cpp:1233-1322):
+// the segment from 1.5 m down, per object CObject3D::SlideVectorUnder's first front face of the collision mesh with
+// 0 <= t < 1 (Object3D.cpp:1945-2027), and the highest such hit over every object. A face whose normal is more
+// than 101 degrees from straight down is stood on; a steeper one slides the feet CalcSlideVec of (0, -0.01, 0)
+// from the hit (xUtil3D.cpp:286-292). As in the source, a stand-on face leaves the slide the previous object
+// produced. Returns false when no object is hit; *slide is zero when there is no slide.
+static b32 ff_collision_under(v3 from, f32 *top, v3 *slide) {
+  if (!ff_coll_ready) ff_collision_init();
+  v3 to = {from.x, from.y - 1.5f, from.z}, out = {0};
+  b32 hit = false;
+  for (u32 i = 0; i < FF_COLL_INSTANCES; ++i) {
+    v3 bl = ff_coll_box_lo[i], bh = ff_coll_box_hi[i];
+    if (from.x < bl.x || from.x > bh.x || from.z < bl.z || from.z > bh.z || from.y < bl.y || to.y > bh.y) continue;
+    if (!ff_coll_box_meets(i, from, to)) continue;
+    const FfCollInstance *inst = ff_coll_instances + i;
+    const Transform *tr = &inst->transform;
+    const FfCollModel *m = ff_coll_models + inst->model;
+    quat inv = quat_conjugate(tr->rotation);
+    v3 lp = quat_rotate(inv, v3_sub(from, tr->position)), ld = quat_rotate(inv, v3_sub(to, from));
+    lp = (v3){lp.x / tr->scale.x, lp.y / tr->scale.y, lp.z / tr->scale.z};
+    ld = (v3){ld.x / tr->scale.x, ld.y / tr->scale.y, ld.z / tr->scale.z};
+    const f32 *vb = ff_coll_verts + 3 * m->vert_first;
+    const u16 *ib = ff_coll_tris + 3 * m->tri_first;
+    for (u32 j = 0; j < m->tri_count; ++j, ib += 3) {
+      v3 a = {vb[3*ib[0]], vb[3*ib[0]+1], vb[3*ib[0]+2]};
+      v3 b = {vb[3*ib[1]], vb[3*ib[1]+1], vb[3*ib[1]+2]};
+      v3 c = {vb[3*ib[2]], vb[3*ib[2]+1], vb[3*ib[2]+2]};
+      f32 t;
+      if (!ff_coll_ray_tri(a, b, c, lp, ld, &t) || t < 0 || t >= 1) continue;
+      f32 y = from.y - 1.5f * t;
+      v3 n = v3_normalize(v3_cross(v3_sub(b, a), v3_sub(c, a)));
+      n = quat_rotate(tr->rotation, (v3){n.x*tr->scale.x, n.y*tr->scale.y, n.z*tr->scale.z});
+      if (n.y <= 0.19080f) {
+        v3 down = {0, -0.01f, 0};
+        out = v3_add((v3){from.x, y, from.z}, v3_sub(down, v3_scale(n, v3_dot(down, n))));
+      }
+      if (!hit || y > *top) {
+        *top = y;
+        *slide = out;
+      }
+      hit = true;
+      break;
+    }
+  }
+  return hit;
+}
+
+// the horizontal probe from knee height after colliding with static objects; the caller stretches the
+// frame's step by the retail COLL_TEST_DIR 6.5 and divides it back (ActionMoverCollision.cpp:146, 165, 218)
+static v3 ff_collision_slide(v3 knee, v3 probe) {
+  if (!ff_coll_ready) ff_collision_init();
+  v3 out;
+  probe.y = 0;
+  if (probe.x == 0 && probe.z == 0) return probe;
+  if (!ff_collision_process(&out, knee, probe, 0)) return probe;
+  return (v3){out.x, 0, out.z};
 }
 
 #endif

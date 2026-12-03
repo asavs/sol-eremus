@@ -26,7 +26,8 @@ static i32 ff_fighter_stat(const FfFighter *s, i32 stat) {
 }
 
 static b32 ff_combat_reach(v3 a, v3 b, f32 range, f32 ra, f32 rb) {
-  f32 limit = (range == 0 ? 1 : range) + .8f * (ra + rb);
+  f32 limit = rb * .8f;
+  limit += ra * .8f + (range == 0 ? 1 : range);
   return v3_distancesq(a,b) < limit*limit;
 }
 
@@ -119,12 +120,15 @@ static i32 ff_combat_skill_damage(FfFighter *s, const FfSkillSpec *skill, i32 le
   return ff_combat_final(MAX(0,power-(i32)(m->armor/7.f+1)),m->level-s->level);
 }
 
+// GetAttackSpeed and GetAttackSpeedPlusValue (MoverAttack.cpp:69-85, 156-189)
 static f32 ff_combat_attack_speed(const FfFighter *s) {
+  static const f32 plus[18] = {.08f,.16f,.24f,.32f,.40f,.48f,.56f,.64f,.72f,.80f,.88f,.96f,1.04f,1.12f,1.20f,
+                               1.30f,1.38f,1.50f};
   const FfJobSpec *j = &ff_job_specs[s->assist != 0];
-  i32 a = MIN(187,(i32)(j->speed+j->weapon_speed*(4*ff_fighter_stat(s,2)+s->level/8.f)-3));
-  i32 n = MAX(0,MIN(17,a/10));
-  f32 step = n == 17 ? 1.50f : .08f*(n+1)+(n>=15 ? .02f : 0);
-  return m_clampf(25.f/(200-a)+step,.1f,2);
+  i32 a = (i32)(j->speed+j->weapon_speed*(4.0f*(f32)ff_fighter_stat(s,2)+(f32)s->level/8.0f)-3.0f);
+  if (187.5f <= (f32)a) a = 187;
+  f32 speed = 50.0f/(200.f-(f32)a)/2.0f+plus[MAX(0,MIN(17,a/10))];
+  return m_clampf(speed,.1f,2);
 }
 
 #endif

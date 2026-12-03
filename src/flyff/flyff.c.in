@@ -36,11 +36,14 @@ HZ_APP_API size_t app_state_size(void) { return 1; }
 #include "town.h"
 #include "navigation.h"
 #include "collision.h"
+#include "player_motion.h"
+#include "motion_world.h"
 #include "effects.h"
 #include "play_equipment.h"
 #include "play_sim.h"
 #include "play_interact.h"
 #include "play_hud.h"
+#include "play_input.h"
 #include "guide.h"
 #include <string.h>
 #include "guide_applets.h"
@@ -68,9 +71,11 @@ typedef struct {
   u32 inspector;
   b32 player_live, music_reported, world_reported, browser_ready_sent;
   u32 tut_report;
+  HzHandleT(UIFontFamily) font_family;
+  b32 font_reported;
   Camera camera;
   v3 focus;
-  f32 heading, yaw, pitch, distance;
+  f32 heading, yaw, pitch, distance, jump_y;
 #if FF_PLAYABLE
   FfPlay play;
   FfInteraction interact;
@@ -84,10 +89,16 @@ typedef struct {
   FfPlayHud hud;
   FfEquipment equipped;
   FfItemUi items;
-  v3 destination;
-  b32 navigating, airborne, walk_mode;
-  f32 jump_vel, jump_y;
+  // a click or ClearDest waiting for the next step's ControlGround
+  FfMotionInput queued;
+  b32 navigating;
+  FfMotion motion;
+  FfCamera cam;
+  FfKeys keys;
+  v3 eye;
+  f32 motion_clock;
   u32 player_seq;
+  i32 landing;
   f32 report_clock, parity_clock;
   v3 parity_last;
   FfEffects effects;
@@ -105,7 +116,7 @@ typedef struct {
 } FlyffRuntime;
 
 static Transform actor_transform(const FlyffRuntime *s) {
-  return (Transform){.position = v3_add(s->focus, (v3){0, s->jump_y, 0}),
+  return (Transform){.position = s->focus,
                      .rotation = quat_rotate_y(s->heading), .scale = V3_ONE};
 }
 
@@ -188,6 +199,10 @@ HZ_APP_API void app_init(AppMemory *memory) {
   renderer_set_scene_settings(s->renderer, &(RendererSceneSettings){.ambient = {1,1,1,1}, .ambient_intensity = 16000});
   s->ui = ui_create(&(UIInitDesc){0}, s->assets);
   ui_system_attach_to_renderer(s->ui, s->renderer);
+  s->font_family = ui_load_family(s->ui, "fonts/liberation-sans/liberation-sans.hzt");
+  HzHandleT(UIFontFamily) hangul = ui_load_family(s->ui, "fonts/nanum-gothic/nanum-gothic.hzt");
+  ui_family_set_fallbacks(s->ui, s->font_family, &hangul, 1);
+  ui_font_push_default(s->ui, s->font_family, (UIFontStyleTag){UI_FONT_REGULAR, 0, UI_FONT_WIDTH_NORMAL});
   flyff_world_init(s->ecs, &s->allocator, &s->field);
   s->focus = flyff_world_spawn();
   s->distance = 12;
@@ -217,6 +232,9 @@ HZ_APP_API void app_init(AppMemory *memory) {
                                                     .dev = args.dev, .alloc = &s->allocator});
     if (s->net && s->server) ecs_resource_get_mut(s->server, FfTownSide)->srv = netcode_server(s->net);
   }
+  s->camera.fov = FF_CAMERA_FOV;
+  s->camera.near_plane = FF_CAMERA_NEAR;
+  s->camera.far_plane = FF_CAMERA_FAR;
   ff_play_start_session(s, false);
   // nothing here may change a character without the server: a process whose netcode did not start ends
   if (!s->net) {
@@ -230,12 +248,17 @@ HZ_APP_API void app_init(AppMemory *memory) {
 static void scene_step(FlyffRuntime *s, AppMemory *memory) {
   InputSystem *in = &s->input;
   input_update(in, &memory->input_events, memory->total_time);
+#if FF_PLAYABLE
+  ff_keys_update(&s->keys, &memory->input_events);
+  ff_camera_messages(&s->cam, in, &memory->input_events, &s->keys);
+#else
   if (in->buttons[MOUSE_RIGHT].is_pressed) {
     s->yaw -= in->mouse_delta.x * 0.005f;
     s->pitch = m_clampf(s->pitch + in->mouse_delta.y * 0.004f, -0.2f, 1.25f);
   }
   s->distance = m_clampf(s->distance - in->scroll_delta.y +
                          0.6f * ((f32)in->buttons[KEY_PAGE_DOWN].is_pressed - (f32)in->buttons[KEY_PAGE_UP].is_pressed), 2, 45);
+#endif
 #if FF_PLAYABLE
   f32 cw = (f32)memory->canvas_width, ch = (f32)memory->canvas_height;
   s->hud.hidden = (ff_applet_find_open(&s->applets, 577, NULL) < 0 ? 1u : 0u) |
@@ -445,12 +468,20 @@ static void scene_step(FlyffRuntime *s, AppMemory *memory) {
     }
   }
 #endif
+#if FF_PLAYABLE
+  s->yaw = ff_camera_yaw(&s->cam, s->motion.angle);
+  s->pitch = ff_camera_pitch(&s->cam) * (M_PI / 180.0f);
+  s->distance = ff_camera_distance(&s->cam);
+  v3 at = ff_camera_target(s->focus);
+  s->camera.pos = s->eye;
+#else
   v3 at = v3_add(s->focus, (v3){0,1.5f,0});
   v3 back = {-m_sinf(s->yaw)*m_cosf(s->pitch), m_sinf(s->pitch), -m_cosf(s->yaw)*m_cosf(s->pitch)};
   s->camera.pos = v3_add(at, v3_scale(back,s->distance));
   f32 ground_y;
   if (flyff_world_height(s->camera.pos.x,s->camera.pos.z,&ground_y))
     s->camera.pos.y = m_maxf(ground_y + 0.4f,s->camera.pos.y);
+#endif
   camera_look_at(&s->camera, at);
   camera_update(&s->camera, memory->canvas_width, memory->canvas_height);
 #if FF_PLAYABLE
@@ -517,6 +548,11 @@ HZ_APP_API void app_update_and_render(AppMemory *memory) {
   if (is_main_thread()) {
     ui_set_screen(s->ui, memory->canvas_width, memory->canvas_height, memory->dpr);
     ui_begin_frame(s->ui, &s->input, memory->dt);
+    if (!s->font_reported && ui_family_fonts_ready(s->ui, s->font_family,
+                                                   (UIFontStyleTag){UI_FONT_REGULAR, 0, UI_FONT_WIDTH_NORMAL})) {
+      s->font_reported = true;
+      log_info("FlyFF local: default font family Liberation Sans ready, Hangul fallback Nanum Gothic");
+    }
 #if FF_PLAYABLE
     ff_media_draw(&s->media, &s->input, s->hud.hidden);
 #else

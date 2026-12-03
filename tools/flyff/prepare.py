@@ -12,6 +12,7 @@ import sys
 import tempfile
 from urllib.parse import unquote
 
+from .fonts import stage_fonts
 from .media_runtime import prepare_media
 from .models import prepare_models, stage_models
 from .pack import Pack, relative_ref
@@ -79,6 +80,7 @@ def write_project(pack, selection, project):
     shutil.copyfile(HERE / "hzproject.hzt", project / "hzproject.hzt")
     shutil.copytree(HERE / "shaders", project / "shaders")
     shutil.copytree(HERE / "net_tests", project / "tests")
+    stage_fonts(project / "assets")
     shutil.copyfile(src / "flyff.c.in", private.parent / "flyff.c")
     headers = ["world.h", "models.h", "media.h", "browser_ready.h", "town_net.h"]
     playable = "gameplay" in selection
@@ -94,8 +96,8 @@ def write_project(pack, selection, project):
         from .tutorial_data import prepare_tutorial
         from .items import prepare_items, prepare_shops
         from .quests import prepare_quests
-        headers.extend(["town.h", "npc_data.h", "play_data.h", "combat.h", "items.h", "play_items.h", "navigation.h", "collision.h", "play_interact.h", "play_sim.h", "play_hud.h", "play_equipment.h",
-                        "play_controls.h", "tutorial.h", "guide.h", "guide_applets.h",
+        headers.extend(["town.h", "npc_data.h", "play_data.h", "combat.h", "items.h", "play_items.h", "navigation.h", "collision.h", "player_motion.h", "motion_world.h", "play_interact.h", "play_sim.h", "play_hud.h", "play_equipment.h",
+                        "play_input.h", "play_controls.h", "tutorial.h", "guide.h", "guide_applets.h",
                         "guide_npcs.h", "quests.h", "npcs.h", "effects.h", "parity.h",
                         "build_rules.h", "stats.h", "skills.h", "buffs.h", "build_ui.h"])
         selection, tables["play.inc"] = prepare_play(pack, selection)

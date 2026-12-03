@@ -13,6 +13,7 @@
 #include "npc_data.h"
 #include "build_rules.h"
 #include "combat.h"
+#include "player_motion.h"
 
 _Static_assert(FF_TOWN_BAG == FF_INVENTORY_MAX && FF_TOWN_PARTS == FF_PARTS_MAX, "town bag and parts");
 _Static_assert(FF_TOWN_BANK == FF_BANK_SLOTS * FF_BANK_MAX && FF_TOWN_BANKS == FF_BANK_SLOTS, "town bank");
@@ -913,7 +914,7 @@ static b32 ff_town_inside(v3 p) {
 // the reported position, moved at most the run speed the ticks since the last one allow, height included; a
 // position outside the world (or not a number) is ignored
 static void ff_town_move(FfBody *body, FfAvatar *a, const FfInput *in) {
-  a->budget = MIN(a->budget + ff_player_spec.speed * FF_TOWN_MOVE_SLACK / 60.0f, FF_TOWN_MOVE_BUDGET);
+  a->budget = MIN(a->budget + ff_player_spec.speed / FF_STEP_SECONDS * FF_TOWN_MOVE_SLACK / 60.0f, FF_TOWN_MOVE_BUDGET);
   if ((in->pos.x == 0 && in->pos.z == 0) || !ff_town_inside(in->pos) || !(in->yaw == in->yaw)) return;
   if (a->replaced && v3_distancesq(in->pos, body->pos) > FF_TOWN_MOVE_BUDGET * FF_TOWN_MOVE_BUDGET) return;
   a->replaced = false;

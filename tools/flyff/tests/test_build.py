@@ -113,7 +113,7 @@ class BuildProbeTests(unittest.TestCase):
             (root / "private").mkdir()
             (root / "private/play.inc").write_text(_emit(rows, [(12, 0, -49), (14, 0, -53)]))
             (root / "private/build.inc").write_text(prepare_build(BuildPack()))
-            for name in ("play_data.h", "combat.h", "play_sim.h", "build_rules.h", "stats.h", "skills.h", "buffs.h"):
+            for name in ("play_data.h", "combat.h", "play_sim.h", "player_motion.h", "build_rules.h", "stats.h", "skills.h", "buffs.h"):
                 shutil.copyfile(ROOT / "src/flyff" / name, root / name)
             subprocess.run(["cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter",
                             "-Wno-unused-function", "-isystem", str(ROOT / "hz/src"), "-I", str(root),

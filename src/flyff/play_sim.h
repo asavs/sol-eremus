@@ -2,6 +2,7 @@
 #define FLYFF_PLAY_SIM_H
 
 #include "combat.h"
+#include "player_motion.h"
 
 enum { FF_CUE_ATTACK, FF_CUE_HIT, FF_CUE_DIE, FF_CUE_LEVEL };
 enum { FF_MOB_EMPTY, FF_MOB_IDLE, FF_MOB_CHASE, FF_MOB_RETURN, FF_MOB_CORPSE };
@@ -57,9 +58,32 @@ typedef struct {
   u32 weapon_id, motion_seq, kills, impacts;
   v3 position;
   CString player_motion;
-  f32 motion_speed, motion_end, attack_ready, impact_at, time, recovery_at, safe_until;
+  f32 motion_speed, motion_end, time, recovery_at, safe_until;
+  // the swing's frame clock; chain is the held button or auto-attack the end of a basic swing reads, and combo the
+  // ATK1..ATK4 in the chain (ActionMoverState.cpp:802-831)
+  FfSwing swing;
+  b32 chain;
+  i32 combo;
+  // next_action is m_dwNextSkill, a shortcut slot reserved while an attack plays (-1 none), and cmd the command
+  // ProcessMove runs on reaching cmd_target (SetCmd: -1 none, 0 melee, 1-2 skill slots). cmd_target is the destination
+  // object m_idDest (-1 none), which outlives a spent command; dest_slot picks its arrival range
+  i32 next_action, cmd, cmd_target, dest_slot;
+  u32 cmd_serial;
   i32 pending_slot, pending_target;
   u32 pending_serial;
+  // facing is the SetAngle(GetDegree) an accepted attack or chained ATKn made toward its target, for the mover to
+  // take once (face); it is not re-aimed while the swing plays (ActionMoverMsg.cpp:645-648, 682-687)
+  f32 facing;
+  b32 face;
+  // jumping is IsActJump as the last step left it; request_* is the skill a REQ_USESKILL request asked for, which
+  // starts only when accepted (OnUseSkill, DPClient.cpp:3843-3860); skill_timer_at is m_SkillTimer's 1 s pacing
+  // (Mover.cpp:509), which a key release stops (skill_timer_stop, WndWorld.cpp:7734, 7756); line_blocked is
+  // IntersectObjLine between the actors at +0.5 m, given cue_context
+  b32 jumping, skill_timer_stop;
+  f32 skill_timer_at;
+  i32 request_slot, request_target;
+  u32 request_serial;
+  b32 (*line_blocked)(void *context, v3 from, v3 to);
   f32 cooldowns[2], region_due[FF_SPAWN_SPEC_COUNT];
   b32 half_wave[FF_SPAWN_SPEC_COUNT];
   void (*on_cue)(void *context, u32 mover_id, i32 cue, CString motion, u32 attacker);
@@ -176,25 +200,62 @@ static i32 ff_play_basic(FfPlay *s, const FfMobSpec *m, b32 npc) { return ff_com
 static i32 ff_play_skill_damage(FfPlay *s, const FfSkillSpec *k, const FfMobSpec *m) {
   return ff_combat_skill_damage(&s->fighter, k, k->rank, m);
 }
+
 static f32 ff_play_attack_speed(const FfPlay *s) { return ff_combat_attack_speed(&s->fighter); }
 
-static b32 ff_play_in_range(const FfPlay *s, i32 slot, v3 player) {
-  if (slot < 0 || slot > 2 || s->target < 0 || (u32)s->target >= s->count) return false;
-  const FfPlayMob *m = &s->mobs[s->target];
-  return ff_play_targetable(m) && ff_play_reach(player,m->pos,
+// CModel::FrameMove adds m_fPerSlerp 0.5 times m_fAniSpeed a client frame, so the clip's seconds count 30 motion
+// frames and its last key is frame m_nFrameMax-1 (Model.cpp:13-55, Bone.cpp:462, ActionMoverMsg.cpp:660-661)
+static void ff_play_swing_start(FfPlay *s, const FfMotionDef *clip, f32 speed, i32 slot) {
+  s->swing = ff_swing_start(clip->marks,clip->mark_count,clip->frames,clip->rate,speed,slot!=0);
+}
+
+static CString ff_play_attack_motion(const FfPlay *s) {
+  const FfJobSpec *j = &ff_job_specs[s->assist != 0];
+  const char *combo[4] = {j->attack_motion,j->attack2_motion,j->attack3_motion,j->attack4_motion};
+  return (CString)combo[s->combo];
+}
+
+static b32 ff_play_reaches(const FfPlay *s, i32 slot, i32 target, v3 player) {
+  if (slot < 0 || slot > 2 || target < 0 || (u32)target >= s->count) return false;
+  const FfPlayMob *m = &s->mobs[target];
+  return ff_play_reach(player,m->pos,
       slot ? ff_skill_specs[slot-1].reach : ff_job_specs[s->assist != 0].reach,ff_player_spec.radius,m->spec->radius);
 }
 
-static b32 ff_play_movement_locked(const FfPlay *s) {
-  return s->hp <= 0 || s->attack_ready > s->time;
+static b32 ff_play_in_range(const FfPlay *s, i32 slot, v3 player) {
+  return s->target >= 0 && (u32)s->target < s->count && ff_play_targetable(&s->mobs[s->target]) &&
+         ff_play_reaches(s,slot,s->target,player);
 }
 
-static b32 ff_play_action(FfPlay *s, i32 slot) {
-  if (ff_play_movement_locked(s) || !ff_play_in_range(s,slot,s->position)) return false;
+static b32 ff_play_movement_locked(const FfPlay *s) {
+  return s->hp <= 0 || s->swing.active;
+}
+
+// the shortcut is known: level, job, a learnable Clean Hit and its clip (GetSkill, WndManager.cpp:6813)
+static b32 ff_play_known(const FfPlay *s, i32 slot) {
+  if (slot < 0 || slot > 2) return false;
   const FfSkillSpec *k = slot ? &ff_skill_specs[slot-1] : NULL;
-  if (k && (s->level<k->level || (slot==2 && !s->assist) || (slot==1 && s->assist) ||
-            s->fp<MAX(0,k->fp) || s->mp<MAX(0,k->mp) || s->cooldowns[slot-1]>s->time)) return false;
-  CString token = (CString)(k ? k->motion : ff_job_specs[s->assist != 0].attack_motion);
+  if (k && (s->level<k->level || (slot==2 && !s->assist) || (slot==1 && s->assist))) return false;
+  if (slot==1 && !s->clean_hit && s->skill_points<1) return false;
+  CString token = k ? (CString)k->motion : (CString)ff_job_specs[s->assist != 0].attack_motion;
+  const FfMotionDef *clip = ff_model_motion_def(ff_player_type,ff_player_spec.id,token);
+  return clip && clip->duration>0 && clip->hit_time>=0;
+}
+
+// known, with the resources and cooldown to use it now
+static b32 ff_play_ready(const FfPlay *s, i32 slot) {
+  if (!ff_play_known(s,slot)) return false;
+  const FfSkillSpec *k = slot ? &ff_skill_specs[slot-1] : NULL;
+  return !k || (s->fp>=MAX(0,k->fp) && s->mp>=MAX(0,k->mp) && s->cooldowns[slot-1]<=s->time);
+}
+
+// starts the action on target; facing and contact keep that accepted target whatever is selected later
+static b32 ff_play_begin(FfPlay *s, i32 slot, i32 target) {
+  if (ff_play_movement_locked(s) || target < 0 || (u32)target >= s->count || s->mobs[target].hp <= 0 ||
+      !ff_play_ready(s,slot)) return false;
+  const FfSkillSpec *k = slot ? &ff_skill_specs[slot-1] : NULL;
+  if (!k) s->combo = 0;
+  CString token = k ? (CString)k->motion : ff_play_attack_motion(s);
   const FfMotionDef *clip = ff_model_motion_def(ff_player_type,ff_player_spec.id,token);
   if (!clip || clip->duration<=0 || clip->hit_time<0) return false;
   if (slot==1 && !s->clean_hit) return false;
@@ -205,14 +266,100 @@ static b32 ff_play_action(FfPlay *s, i32 slot) {
   }
   s->player_motion = token;
   s->motion_speed = k ? 1 : ff_play_attack_speed(s);
-  s->attack_ready = s->motion_end = s->time + clip->duration/s->motion_speed;
-  s->impact_at = s->time + clip->hit_time/s->motion_speed;
+  ff_play_swing_start(s,clip,s->motion_speed,slot);
   s->pending_slot = slot;
-  s->pending_target = s->target;
-  s->pending_serial = s->mobs[s->target].serial;
+  s->pending_target = target;
+  s->pending_serial = s->mobs[target].serial;
+  s->facing = ff_motion_degree(s->position,s->mobs[target].pos);
+  s->face = true;
   ++s->motion_seq;
   ff_play_emit(s,ff_player_spec.id,FF_CUE_ATTACK,token,ff_player_spec.id);
   return true;
+}
+
+// DoAttackMelee in reach: the basic attack starts on arrival, without a request (MoverMove.cpp:186-204)
+static b32 ff_play_attack(FfPlay *s, i32 slot, i32 target) {
+  return target >= 0 && (u32)target < s->count && ff_play_reaches(s,slot,target,s->position) &&
+         ff_play_begin(s,slot,target);
+}
+
+// the local stand-in for OnUseSkill: the requested skill starts when its request is accepted, never on arrival
+// (DPClient.cpp:3843-3860); a vanished target or a skill no longer usable starts nothing. Returns true if it started.
+static b32 ff_play_accept(FfPlay *s) {
+  i32 slot = s->request_slot, target = s->request_target;
+  if (slot < 0) return false;
+  s->request_slot = -1;
+  return (u32)target < s->count && s->mobs[target].serial == s->request_serial && ff_play_begin(s,slot,target);
+}
+
+// SetDestObj and SetCmd on the selected target: the command runs when a later world update finds it in reach
+// (MoverMsg.cpp:427-445)
+static void ff_play_command(FfPlay *s, i32 slot) {
+  if (s->target < 0 || (u32)s->target >= s->count) return;
+  s->cmd = s->dest_slot = slot;
+  s->cmd_target = s->target;
+  s->cmd_serial = s->mobs[s->target].serial;
+}
+
+// UseSkillShortCut over CMD_SetUseSkill (WndManager.cpp:6809-6846; MoverMsg.cpp:172-182): a known skill with no focus
+// or a monster in focus; an attack in progress refuses the command before anything else is checked, which reserves
+// the skill as the next one, tried again after each world update (WndWorld.cpp:8503-8517), focus or not; a jump or
+// death refuses it; otherwise it needs a live target and becomes the command. FP, MP and the cooldown are not checked
+// here (MoverMsg.cpp:172-206): the approach and the request go ahead and acceptance denies them (MoverSkill.cpp:707-746).
+// Returns false when refused.
+static b32 ff_play_use(FfPlay *s, i32 slot) {
+  s->next_action = -1;
+  if (!ff_play_known(s,slot)) return false;
+  if (s->swing.active) {
+    s->next_action = slot;
+    return true;
+  }
+  if (s->jumping || s->hp <= 0 || s->target < 0 || (u32)s->target >= s->count ||
+      !ff_play_targetable(&s->mobs[s->target])) return false;
+  ff_play_command(s,slot);
+  return true;
+}
+
+// ProcessMove with a destination object: a vanished target drops it and stops; out of reach it is followed; in reach
+// ProcessMoveArrival runs in place of any movement message (MoverMove.cpp:400-425; Mover.cpp:3792-3795). A basic attack
+// starts there (l.186-204). A skill is skipped while m_SkillTimer runs (unless a key release stopped it), gives up the
+// reservation when an object blocks the line between the actors 0.5 m up, and otherwise sends one request, clears the
+// destination and stops (l.80-99, 168-182); with no command the destination is cleared and the mover stops
+// (l.250-254). The common SetCmd(OBJACT_NONE) spends the command whatever happened (l.256-262), so a rejected skill
+// keeps its destination object: the move state runs on without a TURNMOVE that step, the next update in reach stops,
+// and a target that has left reach is followed without a new request.
+enum { FF_ARRIVE_NONE, FF_ARRIVE_STOP, FF_ARRIVE_HOLD };
+static i32 ff_play_arrive(FfPlay *s, v3 player) {
+  i32 slot = s->cmd, target = s->cmd_target;
+  if (target < 0) return FF_ARRIVE_NONE;
+  if ((u32)target >= s->count || s->mobs[target].serial != s->cmd_serial || s->hp <= 0 ||
+      !ff_play_targetable(&s->mobs[target])) {
+    s->cmd = s->cmd_target = -1;
+    return FF_ARRIVE_STOP;
+  }
+  if (!ff_play_reaches(s,s->dest_slot,target,player)) return FF_ARRIVE_NONE;
+  s->position = player;
+  s->cmd = -1;
+  if (slot <= 0) {
+    s->cmd_target = -1;
+    if (!slot) ff_play_attack(s,slot,target);
+    return FF_ARRIVE_STOP;
+  }
+  if (!s->skill_timer_stop && s->time < s->skill_timer_at) return FF_ARRIVE_HOLD;
+  v3 from = {player.x, player.y + .5f, player.z}, to = s->mobs[target].pos;
+  to.y += .5f;
+  if (s->line_blocked && s->line_blocked(s->cue_context, from, to)) {
+    s->next_action = -1;
+    return FF_ARRIVE_HOLD;
+  }
+  if (s->request_slot < 0) {
+    s->request_slot = slot;
+    s->request_target = target;
+    s->request_serial = s->cmd_serial;
+  }
+  if (!s->skill_timer_stop) s->skill_timer_at = s->time + 1;
+  s->cmd_target = -1;
+  return FF_ARRIVE_STOP;
 }
 
 static void ff_play_mob_motion(FfPlay *s, FfPlayMob *m, CString token) {
@@ -316,18 +463,23 @@ static void ff_play_strike(FfPlay *s, FfPlayMob *m, const FfSkillSpec *k) {
   ++s->kills;
 }
 
-static void ff_play_impact(FfPlay *s) {
+// true on contact: the client's OnDamageMsgC answers 1 for any valid live target whatever the server's damage roll
+// turns out to be (ActionMoverDmg.cpp:54-60, 118-121), and that answer is OnAttackMelee's success
+// (MoverActEvent.cpp:1542-1547, 1587, 1655-1658)
+static b32 ff_play_impact(FfPlay *s) {
   i32 slot = s->pending_slot;
-  s->pending_slot = -1;
+  // the accepted target, valid and alive, whatever is selected now or whether it is walking home
+  // (ActionMoverState.cpp:1080-1088, ActionMoverDmg.cpp:54-60)
+  if (slot < 0 || (u32)s->pending_target >= s->count) return false;
   FfPlayMob *target = &s->mobs[s->pending_target];
-  if (target->serial!=s->pending_serial || !ff_play_targetable(target)) return;
+  if (target->serial!=s->pending_serial || target->hp<=0) return false;
   if (s->on_strike) {
     s->on_strike(s->cue_context, s->pending_target, target->serial, slot);
-    return;
+    return true;
   }
   if (slot!=2) {
     ff_play_strike(s,target,slot ? &ff_skill_specs[slot-1] : NULL);
-    return;
+    return true;
   }
   const FfSkillSpec *k = &ff_skill_specs[slot-1];
   v3 anchor = target->pos;
@@ -336,6 +488,50 @@ static void ff_play_impact(FfPlay *s) {
     if (ff_play_targetable(m) && ff_play_reach(anchor,m->pos,k->range,target->spec->radius,m->spec->radius))
       ff_play_strike(s,m,k);
   }
+  return true;
+}
+
+
+static b32 ff_play_contact(void *context) {
+  return ff_play_impact(context);
+}
+
+// The swing for one step. When a basic swing ends while the button is held or auto-attack is on, a player of the
+// required level chains ATK2 (level 2), ATK3 (8) and ATK4 (12) at the same live target on the end step itself, and
+// FrameMove advances the new motion in that step (ActionMoverState.cpp:802-831, Mover.cpp:3862).
+static void ff_play_swing(FfPlay *s) {
+  if (s->hp<=0) s->swing.active = false;
+  if (ff_swing_step(&s->swing,ff_play_contact,s)!=FF_SWING_RELEASED) return;
+  b32 basic = !s->swing.skill;
+  static const i32 chain_level[3] = {2, 8, 12};
+  const FfPlayMob *m = &s->mobs[s->pending_target];
+  // a reserved shortcut ends the chain (l.827-831); without a chain the reset state still checks the marker the
+  // last advance crossed (l.953-954, 1080-1088)
+  if (!basic || !s->chain || s->next_action>=0 || s->combo>=3 || s->level<chain_level[s->combo] ||
+      (u32)s->pending_target>=s->count || m->serial!=s->pending_serial || m->hp<=0) {
+    if (basic) ff_swing_hit(&s->swing,ff_play_contact,s);
+    s->pending_slot = -1;
+    s->player_motion = NULL;
+    return;
+  }
+  s->pending_slot = -1;
+  s->player_motion = NULL;
+  ++s->combo;
+  CString token = ff_play_attack_motion(s);
+  const FfMotionDef *clip = ff_model_motion_def(ff_player_type,ff_player_spec.id,token);
+  if (!clip || clip->duration<=0 || clip->hit_time<0) return;
+  s->player_motion = token;
+  s->motion_speed = ff_play_attack_speed(s);
+  ff_play_swing_start(s,clip,s->motion_speed,0);
+  s->pending_slot = 0;
+  s->facing = ff_motion_degree(s->position,m->pos);
+  s->face = true;
+  ++s->motion_seq;
+  ff_play_emit(s,ff_player_spec.id,FF_CUE_ATTACK,token,ff_player_spec.id);
+  // the new ATKn is installed in the old end-frame branch with old/current at -1/0, and its own marker is read before
+  // its first FrameMove (l.827-849, 953-954, 1080-1088; Mover.cpp:3819, 3862)
+  ff_swing_hit(&s->swing,ff_play_contact,s);
+  ff_swing_advance(&s->swing);
 }
 
 static void ff_play_receive(FfPlay *s, FfPlayMob *m) {
@@ -352,8 +548,8 @@ static void ff_play_receive(FfPlay *s, FfPlayMob *m) {
     ff_play_player_reaction(s,"MTI_DIE1");
     ff_play_emit(s,ff_player_spec.id,FF_CUE_DIE,s->player_motion,m->spec->id);
   } else {
-    if (s->attack_ready<=s->time) ff_play_player_reaction(s,"MTI_DMG1");
-    ff_play_emit(s,ff_player_spec.id,FF_CUE_HIT,s->attack_ready<=s->time ? s->player_motion : NULL,m->spec->id);
+    if (!s->swing.active) ff_play_player_reaction(s,"MTI_DMG1");
+    ff_play_emit(s,ff_player_spec.id,FF_CUE_HIT,!s->swing.active ? s->player_motion : NULL,m->spec->id);
   }
 }
 
@@ -361,7 +557,7 @@ static void ff_play_receive(FfPlay *s, FfPlayMob *m) {
 static void ff_play_revived(FfPlay *s) {
   s->pending_slot = s->target = -1;
   s->player_motion = NULL;
-  s->attack_ready = s->time;
+  s->swing.active = false;
 }
 
 static void ff_play_revive(FfPlay *s) {
@@ -379,7 +575,8 @@ static void ff_play_revive(FfPlay *s) {
 
 static void ff_play_init(FfPlay *s, AssetSystem *assets) {
   *s = (FfPlay){.allocator=&assets->allocator,.count=FF_SPAWN_POPULATION,.seed=1,
-                .position=ff_play_start,.recovery_at=3};
+                .position=ff_play_start,.recovery_at=3,.next_action=-1,.cmd=-1,.cmd_target=-1,.request_slot=-1,
+                .skill_timer_at=1};
   s->mobs = ALLOC_ARRAY(&assets->allocator,FfPlayMob,s->count);
   u32 base=0;
   for (i32 k=0;k<FF_SPAWN_SPEC_COUNT;k++) {
@@ -425,9 +622,10 @@ static void ff_play_population(FfPlay *s) {
   }
 }
 
+// propMover fSpeed is metres a 16 ms step, so dt seconds cover dt / FF_STEP_SECONDS steps
 static void ff_play_walk(FfPlayMob *m, v3 to, f32 factor, f32 dt) {
   f32 dx=to.x-m->pos.x, dz=to.z-m->pos.z;
-  m->moving = flyff_ground_step(&m->pos,to,m->spec->speed*factor*dt);
+  m->moving = flyff_ground_step(&m->pos,to,m->spec->speed*factor*dt/FF_STEP_SECONDS);
   if (m->moving) m->heading = m_atan2f(dx,dz);
 }
 
@@ -512,8 +710,8 @@ static void ff_play_tick(FfPlay *s,EcsWorld *w,AssetSystem *assets,v3 player,f32
   dt=m_clampf(dt,0,.10f);
   s->time+=dt;
   if (!s->remote) ff_play_population(s);
-  if (s->pending_slot>=0 && s->time>=s->impact_at) ff_play_impact(s);
-  if (s->player_motion && s->hp>0 && s->time>=s->motion_end) s->player_motion=NULL;
+  ff_play_swing(s);
+  if (s->player_motion && s->hp>0 && !s->swing.active && s->time>=s->motion_end) s->player_motion=NULL;
   for (u32 i=0;i<s->count;i++) {
     if (!s->remote) ff_play_brain(s,&s->mobs[i],dt);
     ff_play_display(s,&s->mobs[i],w,assets);

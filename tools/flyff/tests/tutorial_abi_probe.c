@@ -45,6 +45,12 @@ f32 ui_measure_text_width(UISystem *ui, HzHandleT(UIFontData) font, const char *
   return (f32)length * 5.4f * (size / 13.0f);
 }
 
+HzHandleT(UIFontData) ui_family_resolve(UISystem *ui, HzHandleT(UIFontFamily) family, UIFontStyleTag want) {
+  (void)family;
+  (void)want;
+  return ui->default_font;
+}
+
 #include "tutorial.h"
 #include <assert.h>
 #include <string.h>

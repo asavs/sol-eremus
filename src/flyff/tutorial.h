@@ -78,7 +78,11 @@ static b32 ff_tut_contains(const char *haystack, const char *needle) {
 }
 
 static f32 ff_tut_width(UISystem *ui, const char *s, u32 n, f32 size) {
-  return n ? ui_measure_text_width(ui, ui->default_font, s, n, size) : 0;
+  u32 top = ui->default_family_stack.len;
+  HzHandleT(UIFontData) font = top ? ui_family_resolve(ui, ui->default_family_stack.items[top - 1],
+                                                       ui->default_style_stack.items[top - 1])
+                                   : ui->default_font;
+  return n ? ui_measure_text_width(ui, font, s, n, size) : 0;
 }
 
 static b32 ff_tut_hex(const char *p, u32 n, u32 *out) {

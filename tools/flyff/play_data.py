@@ -15,7 +15,9 @@ from .models import typed_key
 from .world import CELLS, MAX_RADIUS, _coord, _cstring, _float, _integer, _vector
 
 MOTIONS = ("MTI_STAND", "MTI_WALK", "MTI_RUN", "MTI_ATK1", "MTI_DMG1", "MTI_DIE1")
-PLAYER_MOTIONS = MOTIONS + ("MTI_JUMP2", "MTI_JUMP3")
+# the avatar also backs with MTI_BACK and jumps through MTI_JUMP1..4 (ActionMoverState.cpp:254-262, 370-409;
+# ActionMoverMsg.cpp:516-519)
+PLAYER_MOTIONS = MOTIONS + ("MTI_BACK", "MTI_JUMP1", "MTI_JUMP2", "MTI_JUMP3", "MTI_JUMP4")
 SCHEMA = {
     "Mob": {
         "unsigned": "id item_id",
@@ -27,7 +29,7 @@ SCHEMA = {
     "Spawn": {"int": "spec count rgn_time seconds attack_count", "float": "x y z xmin zmin xmax zmax angle"},
     "Job": {
         "unsigned": "id item_id",
-        "const char *": "attack_motion",
+        "const char *": "attack_motion attack2_motion attack3_motion attack4_motion",
         "float": "hp mp fp defense block critical weapon reach speed weapon_speed hp_recovery mp_recovery fp_recovery",
         "int": "atk_min atk_max add_skill_min add_skill_max",
     },
@@ -372,7 +374,7 @@ def prepare_play(pack, selection):
     rows["Player"].append(
         {
             "id": player_id,
-            "speed": 60 * _num(p["fSpeed"]),
+            "speed": _num(p["fSpeed"]),
             "radius": _radius(pack, models, parts, _num(player["scale"])),
         }
     )
@@ -485,7 +487,8 @@ def prepare_play(pack, selection):
                 "reattack_ms": m["dwReAttackDelay"],
                 "xp": m["dwExpValue"],
                 "scan": scan,
-                "speed": 60 * _num(m["fSpeed"]),
+                # CreateObj halves an AII_MONSTER's fSpeed once (CreateObj.cpp:637-652); metres a 16 ms step
+                "speed": _num(m["fSpeed"]) / 2,
                 "radius": _radius(pack, models, [binding], scale),
                 "scale": scale,
                 "attack_range": 2.0,
@@ -500,8 +503,7 @@ def prepare_play(pack, selection):
         )
         add_clips(key, MOTIONS)
 
-    available = bindings[player_key]["motions"]
-    add_clips(player_key, [t for t in PLAYER_MOTIONS if t in available])
+    add_clips(player_key, PLAYER_MOTIONS)
     for job, slot, kind, offset, skill, region in (
         ("JOB_VAGRANT", "sword", "IK3_SWD", 200, "SI_VAG_ONE_CLEANHIT", "SRO_DIRECT"),
         ("JOB_ASSIST", "knuckle", "IK3_KNUCKLEHAMMER", 700, "SI_ASS_KNU_BURSTCRACK", "SRO_REGION"),
@@ -519,10 +521,15 @@ def prepare_play(pack, selection):
             and (slot != "sword" or weapon["dwHanded"] == "HD_ONE"),
             "incompatible player weapon",
         )
-        attack_id = _motion(player, "MTI_ATK1") + offset
-        attack = _one(
-            (k for k, v in player["motions"].items() if v["id"] == attack_id), f"{job} combat attack slot"
-        )
+        # CMover::SetMotion moves MTI_ATK1..MTI_ATK4 to the weapon's combat slots (Mover.cpp:4864-4898)
+        combo = [
+            _one(
+                (k for k, v in player["motions"].items() if v["id"] == _motion(player, f"MTI_ATK{n}") + offset),
+                f"{job} combat attack {n} slot",
+            )
+            for n in range(1, 5)
+        ]
+        attack = combo[0]
         rows["Job"].append(
             {
                 "id": j["job"]["id"],
@@ -534,7 +541,7 @@ def prepare_play(pack, selection):
                 "block": j["block"],
                 "critical": j["critical"],
                 "weapon": j[slot],
-                "reach": 2.0,
+                "reach": 0.0,
                 "atk_min": weapon["dwAbilityMin"],
                 "atk_max": weapon["dwAbilityMax"],
                 "speed": j["attackSpeed"],
@@ -545,6 +552,9 @@ def prepare_play(pack, selection):
                 "add_skill_min": _optional_count(weapon["dwAddSkillMin"]),
                 "add_skill_max": _optional_count(weapon["dwAddSkillMax"]),
                 "attack_motion": attack,
+                "attack2_motion": combo[1],
+                "attack3_motion": combo[2],
+                "attack4_motion": combo[3],
             }
         )
         s, srefs, sid = _row(skill_sheet, "skill", skill)
@@ -620,7 +630,7 @@ def prepare_play(pack, selection):
             level_row, _, _ = _row(ranks, "skillRank", next_id)
             if level_row["dwName"] != skill or level_row["dwSkillLvl"] != rows["SkillRank"][-1]["rank"] + 1:
                 break
-        add_clips(player_key, [attack, motion])
+        add_clips(player_key, [*combo, motion])
     exp = _table(pack, "expTable.inc", "experience")
     _need(
         exp["levelColumns"] == ["entryExp", "pxp", "statPoints", "limitExp"]
