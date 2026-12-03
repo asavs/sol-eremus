@@ -6,8 +6,9 @@
 enum {
   FF_APP_CONFIRM_SELL = 114, FF_APP_CONFIRM_BANK = 256, FF_APP_SHOP = 280, FF_APP_CONFIRM_BUY = 306,
   FF_APP_BANK = 396, FF_APP_INVENTORY = 1003, FF_ITEM_LOG = 32, FF_ITEM_CELL = 32,
+  FF_APP_TRADE_GOLD = 116, // ResData.h:21
 };
-enum { FF_ITEM_SRC_NONE, FF_ITEM_SRC_BAG, FF_ITEM_SRC_SHOP, FF_ITEM_SRC_BANK, FF_ITEM_SRC_EQUIP };
+enum { FF_ITEM_SRC_NONE, FF_ITEM_SRC_BAG, FF_ITEM_SRC_SHOP, FF_ITEM_SRC_BANK, FF_ITEM_SRC_EQUIP, FF_ITEM_SRC_GOLD, FF_ITEM_SRC_BANK_GOLD };
 
 // MAX_BUY_ITEMCOUNT (WndShop.cpp:422); charms and arrows take 9999
 #define FF_MAX_BUY_ITEMCOUNT 99
@@ -32,7 +33,12 @@ typedef struct { u32 seq; CString event; u32 item; i32 count; } FfItemEvent;
 
 typedef struct {
   FfItems items;
-  char pin[8], entry[8];
+  char entry[8], gold[12]; // what the PIN and the Penya prompts hold
+  i32 bank_npc;            // the banker the PIN prompt answers
+  u32 bank_open;           // FfBank.open: the server's bank session, banker npc + 1
+  b32 bank_locked;         // FfBank.locked: opening asks for the PIN
+  b32 bank_shown;          // the bank window was open last frame
+  b32 gold_deposit;        // the Penya prompt puts into the bank, else takes out
   i32 shop_npc, shop_tab, scroll, shop_scroll, bank_scroll;
   b32 typing;
   i32 press_src, press_index;
@@ -74,12 +80,10 @@ static void ff_item_ui_stats(FfItemUi *u, FfPlay *p) {
   ff_play_pools(p, false);
 }
 
-// the panels before the server's first snapshot: an empty bag; the character arrives from ff_town_join.
-// The PIN is the session's character PIN, 1234 in every reference run (trace-schema.md character.pin)
+// the panels before the server's first snapshot: an empty bag; the character arrives from ff_town_join
 static void ff_item_ui_start(FfItemUi *u, FfTownAsks *asks) {
-  *u = (FfItemUi){.shop_npc = -1, .buy_entry = -1, .sell_slot = -1, .click_src = FF_ITEM_SRC_NONE, .asks = asks};
+  *u = (FfItemUi){.shop_npc = -1, .buy_entry = -1, .sell_slot = -1, .bank_npc = -1, .click_src = FF_ITEM_SRC_NONE, .asks = asks};
   ff_items_init(&u->items);
-  cstr_copy_bounded(u->pin, sizeof u->pin, "1234", 4);
 }
 
 // CNpcChecker::IsCloseNpc (WORLDSERVER/npchecker.cpp:56): the server rechecks for an NPC with that menu
@@ -219,7 +223,8 @@ static void ff_item_open_bank(FfApplets *a) {
 }
 
 // MMI_TRADE (CDPSrvr::OnOpenShopWnd) opens the shop with the inventory beside it; MMI_BANKING
-// (CDPSrvr::OnOpenBankWnd, DPSrvr.cpp:3198) asks for the PIN unless it is still 0000
+// (CDPSrvr::OnOpenBankWnd, DPSrvr.cpp:3198) asks for the PIN unless the server says it is still 0000. The bank window
+// opens only once the server holds the session (ff_item_ui_bank)
 static void ff_item_ui_npc(FfItemUi *u, FfApplets *a, i32 npc, u32 command) {
   if (command == FF_MMI_TRADE) {
     if (!ff_shop_any(ff_npcs[npc].key)) return;
@@ -233,23 +238,45 @@ static void ff_item_ui_npc(FfItemUi *u, FfApplets *a, i32 npc, u32 command) {
   }
   if (command != FF_MMI_BANKING) return;
   u->entry[0] = 0;
-  if (cstr_equal(u->pin, "0000")) {
-    ff_item_open_bank(a);
+  u->bank_npc = npc;
+  if (!u->bank_locked) {
+    ff_town_ask(u->asks, FF_REQ_BANK_OPEN, (u32)npc, 0, 0, 0);
     return;
   }
   ff_item_open_centered(a, FF_APP_CONFIRM_BANK);
   u->typing = true;
 }
 
-// CWndConfirmBank OK -> CDPSrvr::OnConfirmBank (DPSrvr.cpp:3989): a matching PIN opens the bank and the inventory
-static void ff_item_ui_confirm_bank(FfItemUi *u, FfApplets *a, FfPlayHud *hud, const FfPlay *p) {
+// CWndConfirmBank OK -> CDPSrvr::OnConfirmBank (DPSrvr.cpp:3989): the server compares the PIN; anything but four
+// digits cannot match
+static void ff_item_ui_confirm_bank(FfItemUi *u, FfApplets *a) {
   u->typing = false;
   ff_applets_close(a, FF_APP_CONFIRM_BANK);
-  if (!cstr_equal(u->entry, u->pin)) {
-    ff_hud_message(hud, p, "The bank password does not match.");
-    return;
-  }
-  ff_item_open_bank(a);
+  u32 pin = cstr_len(u->entry) == 4 ? 0 : 10000;
+  for (u32 i = 0; i < 4 && u->entry[i]; ++i) pin = pin * 10 + (u32)(u->entry[i] - '0');
+  if (u->bank_npc >= 0) ff_town_ask(u->asks, FF_REQ_BANK_OPEN, (u32)u->bank_npc, pin, 0, 0);
+}
+
+// the server's bank session: its window opens when the session does and closes with it; the player closing the window
+// is CDPSrvr::OnCloseBankWnd
+static void ff_item_ui_bank(FfItemUi *u, FfApplets *a, u32 open, b32 locked) {
+  u->bank_locked = locked;
+  if (open && !u->bank_open) ff_item_open_bank(a);
+  if (!open && u->bank_open) ff_applets_close(a, FF_APP_BANK), ff_applets_close(a, FF_APP_TRADE_GOLD);
+  u->bank_open = open;
+}
+
+// CWndTradeGold::OnChildNotify (WndField.cpp:8451-8462, 8502-8510, 8592-8603): at least 1, no more than the purse
+// or the bank slot holds, then SendPutGoldBank or SendGetGoldBank
+static void ff_item_ui_gold_ok(FfItemUi *u, FfApplets *a) {
+  u->typing = false;
+  ff_applets_close(a, FF_APP_TRADE_GOLD);
+  i64 n = 0;
+  for (u32 i = 0; u->gold[i]; ++i) n = n * 10 + (u->gold[i] - '0');
+  n = MAX(1, n);
+  n = MIN(n, u->gold_deposit ? (i64)u->items.penya : (i64)u->items.bank_penya[0]);
+  if (n > 0 && u->bank_open)
+    ff_town_ask(u->asks, FF_REQ_BANK_PENYA, u->bank_open - 1, 0, (u32)(i32)(u->gold_deposit ? n : -n), 0);
 }
 
 static i32 ff_item_ui_buy_max(const FfItemProp *p) {
@@ -295,15 +322,24 @@ static void ff_item_ui_drop(FfItemUi *u, FfApplets *a, FfPlay *p, f32 x, f32 y, 
     return;
   }
   if (src == FF_ITEM_SRC_BAG && target == FF_APP_BANK && ff_item_bank_at(u, a, x, y) >= 0) {
-    i32 npc = ff_item_ui_close_npc(FF_MMI_BANKING, p->position), count = u->items.bag.slots[index].count;
-    if (npc >= 0 && count > 0)
-      ff_town_ask(u->asks, FF_REQ_BANK_PUT, (u32)npc, 0, (u32)index, (u32)count);
+    i32 count = u->items.bag.slots[index].count;
+    if (u->bank_open && count > 0) ff_town_ask(u->asks, FF_REQ_BANK_PUT, u->bank_open - 1, 0, (u32)index, (u32)count);
     return;
   }
   if (src == FF_ITEM_SRC_BANK && target == FF_APP_INVENTORY) {
-    i32 npc = ff_item_ui_close_npc(FF_MMI_BANKING, p->position), count = u->items.bank[0].slots[index].count;
-    if (npc >= 0 && count > 0)
-      ff_town_ask(u->asks, FF_REQ_BANK_GET, (u32)npc, 0, (u32)index, (u32)count);
+    i32 count = u->items.bank[0].slots[index].count;
+    if (u->bank_open && count > 0) ff_town_ask(u->asks, FF_REQ_BANK_GET, u->bank_open - 1, 0, (u32)index, (u32)count);
+    return;
+  }
+  // the purse's Penya dropped on the bank, or the bank's on the inventory, asks how much (CWndTradeGold, prefilled
+  // with all of it: OnInitialUpdate, WndField.cpp:8417-8431)
+  if ((src == FF_ITEM_SRC_GOLD && target == FF_APP_BANK) || (src == FF_ITEM_SRC_BANK_GOLD && target == FF_APP_INVENTORY)) {
+    u->gold_deposit = src == FF_ITEM_SRC_GOLD;
+    Allocator va = FF_APPLET_ALLOC();
+    String all = str_format(&va, "%", fmt_i32(u->gold_deposit ? u->items.penya : u->items.bank_penya[0]));
+    cstr_copy_bounded(u->gold, sizeof u->gold, all.value, all.len);
+    ff_item_open_centered(a, FF_APP_TRADE_GOLD);
+    u->typing = true;
     return;
   }
   if (src == FF_ITEM_SRC_EQUIP && target == FF_APP_INVENTORY && ff_item_bag_at(u, a, x, y) >= 0) {
@@ -354,7 +390,16 @@ static b32 ff_item_ui_click_confirm(FfItemUi *u, FfApplets *a, FfPlay *p, FfPlay
   }
   if (top == FF_APP_CONFIRM_BANK) {
     if (ff_item_hit(a, top, "WIDC_EDIT1", x, y)) u->typing = true;
-    else if (ff_item_hit(a, top, "WIDC_OK", x, y)) ff_item_ui_confirm_bank(u, a, hud, p);
+    else if (ff_item_hit(a, top, "WIDC_OK", x, y)) ff_item_ui_confirm_bank(u, a);
+    else if (ff_item_hit(a, top, "WIDC_CANCEL", x, y)) {
+      u->typing = false;
+      ff_applets_close(a, top);
+    }
+    return true;
+  }
+  if (top == FF_APP_TRADE_GOLD) {
+    if (ff_item_hit(a, top, "WIDC_EDIT", x, y)) u->typing = true;
+    else if (ff_item_hit(a, top, "WIDC_OK", x, y)) ff_item_ui_gold_ok(u, a);
     else if (ff_item_hit(a, top, "WIDC_CANCEL", x, y)) {
       u->typing = false;
       ff_applets_close(a, top);
@@ -393,17 +438,23 @@ static b32 ff_item_ui_input(FfItemUi *u, FfApplets *a, FfPlay *p, FfPlayHud *hud
     ff_applets_close(a, FF_APP_CONFIRM_BUY);
     ff_applets_close(a, FF_APP_CONFIRM_SELL);
   }
-  if (ff_applet_find_open(a, FF_APP_CONFIRM_BANK, NULL) < 0) u->typing = false;
+  b32 shown = ff_applet_find_open(a, FF_APP_BANK, NULL) >= 0;
+  if (u->bank_shown && !shown && u->bank_open) ff_town_ask(u->asks, FF_REQ_BANK_CLOSE, 0, 0, 0, 0);
+  u->bank_shown = shown;
+  b32 pin = ff_applet_find_open(a, FF_APP_CONFIRM_BANK, NULL) >= 0;
+  i32 prompt = pin ? FF_APP_CONFIRM_BANK : FF_APP_TRADE_GOLD;
+  if (!pin && ff_applet_find_open(a, FF_APP_TRADE_GOLD, NULL) < 0) u->typing = false;
   if (u->typing) {
-    i32 n = (i32)cstr_len(u->entry);
+    char *text = pin ? u->entry : u->gold;
+    i32 n = (i32)cstr_len(text), cap = pin ? 4 : 10;
     for (u32 i = 0; i < in->chars_len; ++i)
-      if (in->chars[i] >= '0' && in->chars[i] <= '9' && n < 4) u->entry[n++] = (char)in->chars[i];
+      if (in->chars[i] >= '0' && in->chars[i] <= '9' && n < cap) text[n++] = (char)in->chars[i];
     if (in->buttons[KEY_BACKSPACE].pressed_this_frame && n > 0) --n;
-    u->entry[n] = 0;
-    if (in->buttons[KEY_ENTER].pressed_this_frame) ff_item_ui_confirm_bank(u, a, hud, p);
+    text[n] = 0;
+    if (in->buttons[KEY_ENTER].pressed_this_frame) pin ? ff_item_ui_confirm_bank(u, a) : ff_item_ui_gold_ok(u, a);
     else if (in->buttons[KEY_ESCAPE].pressed_this_frame) {
       u->typing = false;
-      ff_applets_close(a, FF_APP_CONFIRM_BANK);
+      ff_applets_close(a, prompt);
     }
   }
   f32 x = in->mouse_pos.x, y = in->mouse_pos.y;
@@ -440,6 +491,10 @@ static b32 ff_item_ui_input(FfItemUi *u, FfApplets *a, FfPlay *p, FfPlayHud *hud
       index = ff_item_bank_at(u, a, x, y), src = FF_ITEM_SRC_BANK;
       if (index >= 0 && !u->items.bank[0].slots[index].item) index = -1;
     }
+    if (index < 0 && top == FF_APP_INVENTORY && ff_item_hit(a, top, "WIDC_GOLD", x, y) && u->items.penya > 0)
+      index = 0, src = FF_ITEM_SRC_GOLD;
+    if (index < 0 && top == FF_APP_BANK && ff_item_hit(a, top, "WIDC_BANKGOLD_0", x, y) && u->items.bank_penya[0] > 0)
+      index = 0, src = FF_ITEM_SRC_BANK_GOLD;
     if (index < 0) return top >= 0;
     b32 twice = presses >= 2 || (u->click_src == src && u->click_index == index && u->time - u->click_time < 0.5f);
     u->click_src = twice ? FF_ITEM_SRC_NONE : src;
@@ -599,6 +654,15 @@ static void ff_item_ui_draw(const FfItemUi *u, const FfApplets *a, f32 w, f32 h)
                     (i16)(z + 1));
     ff_item_button(a, FF_APP_CONFIRM_BANK, "WIDC_OK", "OK", z);
     ff_item_button(a, FF_APP_CONFIRM_BANK, "WIDC_CANCEL", "Cancel", z);
+  }
+  if (ff_applet_find_open(a, FF_APP_TRADE_GOLD, NULL) >= 0) {
+    i16 z = ff_item_window_z(a, FF_APP_TRADE_GOLD);
+    FfAppletRect edit = ff_item_control(a, FF_APP_TRADE_GOLD, "WIDC_EDIT");
+    ff_item_box(edit, u->typing ? (HzUIColor){40,40,60,230} : (HzUIColor){24,22,30,200}, z);
+    ff_applet_label((FfAppletRect){edit.x + 4, edit.y, edit.w - 6, edit.h},
+                    str_format(&ta, "%%", fmt_cstr(u->gold), fmt_cstr(u->typing ? "_" : "")), 12, text, (i16)(z + 1));
+    ff_item_button(a, FF_APP_TRADE_GOLD, "WIDC_OK", "OK", z);
+    ff_item_button(a, FF_APP_TRADE_GOLD, "WIDC_CANCEL", "Cancel", z);
   }
   for (i32 i = 0; i < 9; ++i) {
     if (!u->taskbar[i]) continue;

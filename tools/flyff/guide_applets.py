@@ -29,6 +29,7 @@ APPLETS = [
     ("APP_CONFIRM_BUYEX", None),
     ("APP_CONFIRM_SELL", None),
     ("APP_CONFIRM_BANK", None),
+    ("APP_TRADE_GOLD", None),
     ("APP_COMMUNICATION_CHAT", None),
     ("APP_SKILL3", "K"),
     ("APP_STATE_CONFIRM", None),

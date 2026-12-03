@@ -1106,3 +1106,81 @@ void test_ff_town_character(void) {
   }
   lane_sync();
 }
+
+// the npc that offers the bank (MMI_BANKING)
+hz_internal i32 ft_banker(void) {
+  for (i32 i = 0; i < FF_NPC_COUNT; ++i)
+    for (u32 m = 0; m < ff_npcs[i].menu_count; ++m)
+      if (ff_npc_menus[ff_npcs[i].first_menu + m].id == FF_MMI_BANKING) return i;
+  return -1;
+}
+
+// the bank opens only as a server session: a bank op with none is refused, a wrong PIN is refused, 0000 opens it
+// (OnOpenBankWnd/OnConfirmBank), a put and a Penya deposit inside it land, and after walking out of the banker's reach
+// or closing it every op is refused with both sides unchanged
+void test_ff_town_bank(void) {
+  local_shared FtSim *s;
+  local_shared i32 banker, lollipop;
+  local_shared FfPurse purse;
+  local_shared FfBank bank;
+  if (is_main_thread()) {
+    s = ft_create(NULL);
+    ft_client_open(s, 0, 4101u, 0x9e3779b97f4a7c15ull * 4101u);
+    banker = ft_banker();
+    test_check_true(banker >= 0);
+  }
+  lane_sync();
+  ft_run(s, 60);
+  ft_tutorial_quests(s, 0);
+  ft_walk(s, 0, ft_at_npc(banker));
+  if (is_main_thread()) {
+    lollipop = ft_bag_slot(FT_SERVER(s, 0, FfPurse), ff_item_id("II_GEN_FOO_INS_LOLLIPOP"));
+    purse = *FT_SERVER(s, 0, FfPurse), bank = *FT_SERVER(s, 0, FfBank);
+    test_check_true(lollipop >= 0 && purse.penya == 1600 && !bank.open && !bank.locked);
+  }
+  lane_sync();
+  ft_ask(s, 0, FF_REQ_BANK_PUT, (u32)banker, 0, (u32)lollipop, 1);
+  ft_ask(s, 0, FF_REQ_BANK_OPEN, (u32)banker, 1234, 0, 0);
+  if (is_main_thread()) {
+    test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_BANK_PIN);
+    test_check_true(!memcmp(FT_SERVER(s, 0, FfPurse), &purse, sizeof purse) && !memcmp(FT_SERVER(s, 0, FfBank), &bank, sizeof bank));
+    test_check_true(!memcmp(FT_CLIENT(s, 0, FfPurse), &purse, sizeof purse) && !memcmp(FT_CLIENT(s, 0, FfBank), &bank, sizeof bank));
+  }
+  lane_sync();
+  ft_ask(s, 0, FF_REQ_BANK_OPEN, (u32)banker, 0, 0, 0);
+  ft_ask(s, 0, FF_REQ_BANK_PUT, (u32)banker, 0, (u32)lollipop, 1);
+  ft_ask(s, 0, FF_REQ_BANK_PENYA, (u32)banker, 0, 100, 0);
+  if (is_main_thread()) {
+    const FfBank *b = FT_CLIENT(s, 0, FfBank);
+    test_check_true(b->open == (u32)banker + 1 && FT_SERVER(s, 0, FfBank)->open == (u32)banker + 1);
+    test_check_true(b->penya[0] == 100 && FT_CLIENT(s, 0, FfPurse)->penya == 1500 && FT_SERVER(s, 0, FfPurse)->penya == 1500);
+    test_check_true(b->item[0] == ff_item_id("II_GEN_FOO_INS_LOLLIPOP") && b->count[0] == 1);
+    test_check_true(ft_bag_count(FT_SERVER(s, 0, FfPurse), ff_item_id("II_GEN_FOO_INS_LOLLIPOP")) == 2);
+  }
+  lane_sync();
+  // forty metres east: past MAX_LEN_MOVER_MENU's 32
+  ft_walk(s, 0, v3_add(ft_at_npc(banker), (v3){40.0f, 0.0f, 0.0f}));
+  if (is_main_thread()) {
+    purse = *FT_SERVER(s, 0, FfPurse), bank = *FT_SERVER(s, 0, FfBank);
+    test_check_true(!bank.open && !FT_CLIENT(s, 0, FfBank)->open);
+  }
+  lane_sync();
+  ft_walk(s, 0, ft_at_npc(banker));
+  ft_ask(s, 0, FF_REQ_BANK_GET, (u32)banker, 0, 0, 1);
+  ft_ask(s, 0, FF_REQ_BANK_PENYA, (u32)banker, 0, (u32)-50, 0);
+  if (is_main_thread()) {
+    test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_BANK_CLOSED);
+    test_check_true(!memcmp(FT_SERVER(s, 0, FfPurse), &purse, sizeof purse) && !memcmp(FT_SERVER(s, 0, FfBank), &bank, sizeof bank));
+    test_check_true(!memcmp(FT_CLIENT(s, 0, FfPurse), &purse, sizeof purse) && !memcmp(FT_CLIENT(s, 0, FfBank), &bank, sizeof bank));
+  }
+  lane_sync();
+  ft_ask(s, 0, FF_REQ_BANK_OPEN, (u32)banker, 0, 0, 0);
+  ft_ask(s, 0, FF_REQ_BANK_CLOSE, 0, 0, 0, 0);
+  ft_ask(s, 0, FF_REQ_BANK_GET, (u32)banker, 0, 0, 1);
+  if (is_main_thread()) {
+    test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_BANK_CLOSED);
+    test_check_true(!memcmp(FT_SERVER(s, 0, FfBank), &bank, sizeof bank) && !memcmp(FT_CLIENT(s, 0, FfPurse), &purse, sizeof purse));
+    ft_destroy(s);
+  }
+  lane_sync();
+}
