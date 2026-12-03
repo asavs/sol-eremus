@@ -37,6 +37,7 @@ SCHEMA = {
         "int": "level rank min max fp mp cooldown_ms cast_ms refer",
         "float": "range reach",
     },
+    "SkillRank": {"unsigned": "skill", "int": "rank min max fp mp"},
     "Level": {"long long": "xp cap", "int": "points"},
     "Player": {"unsigned": "id", "float": "speed radius"},
 }
@@ -550,7 +551,7 @@ def prepare_play(pack, selection):
             _ref(s, srefs, motion_field, "motionSlot") == _motion(player, motion), "skill motion slot ID mismatch"
         )
         rank_key = _count(s["dwSubDefine"])
-        rank, rrefs, _ = _row(ranks, "skillRank", rank_key + 5 if rank_key < 5 else rank_key)
+        rank, rrefs, rident = _row(ranks, "skillRank", rank_key + 5 if rank_key < 5 else rank_key)
         _need(
             rank["dwSkillLvl"] == 1
             and rank["dwName"] == skill
@@ -575,6 +576,27 @@ def prepare_play(pack, selection):
             }
         )
         _need(region == "SRO_DIRECT" or rows["Skill"][-1]["range"] > 0, "missing area skill radius")
+        # every learned level's row (AddSkillProp by dwSubDefine and level, MoverAttack.cpp:1474): the rows after
+        # the first that name the same skill at the next level
+        level_row, ids = rank, {r["key"].get("id") for r in ranks["records"]}
+        next_id = _uint(rident["id"])
+        while True:
+            rows["SkillRank"].append(
+                {
+                    "skill": sid["id"],
+                    "rank": level_row["dwSkillLvl"],
+                    "min": level_row["dwAbilityMin"],
+                    "max": level_row["dwAtkAbilityMax"],
+                    "fp": _optional_count(level_row["dwRepFp"]),
+                    "mp": _optional_count(level_row["dwReqMp"]),
+                }
+            )
+            next_id += 1
+            if next_id not in ids:
+                break
+            level_row, _, _ = _row(ranks, "skillRank", next_id)
+            if level_row["dwName"] != skill or level_row["dwSkillLvl"] != rows["SkillRank"][-1]["rank"] + 1:
+                break
         add_clips(player_key, [attack, motion])
     exp = _table(pack, "expTable.inc", "experience")
     _need(

@@ -35,6 +35,7 @@ class PlaySimTests(unittest.TestCase):
         levels = [authored("Level", xp=30+i, cap=25, points=3) for i in range(61)]
         rows = dict(Mob=[mob], Spawn=groups, Job=[job, dict(job, id=33, item_id=404)],
                     Skill=[skill,dict(skill, id=253, level=28)], Level=levels,
+                    SkillRank=[authored("SkillRank", skill=251, rank=1, min=16, max=21, fp=8, mp=1)],
                     Player=[authored("Player", id=55, radius=.5, speed=6)])
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

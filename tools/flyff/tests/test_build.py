@@ -105,6 +105,7 @@ class BuildProbeTests(unittest.TestCase):
                     Spawn=[authored("Spawn", spec=0, count=1, seconds=2)],
                     Job=[job, dict(job, id=33, item_id=404)],
                     Skill=[authored("Skill", id=1, level=3, motion="fixture-skill", reach=2)],
+                    SkillRank=[authored("SkillRank", skill=1, rank=1)],
                     Level=[authored("Level", xp=30 + i, cap=25, points=2) for i in range(61)],
                     Player=[authored("Player", id=55, radius=.5, speed=6)])
         with tempfile.TemporaryDirectory() as tmp:
