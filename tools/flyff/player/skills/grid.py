@@ -1,8 +1,8 @@
 """The walkability grid the travel reflex paths over, and the script that builds it from a private pack.
 
-  python3 tools/flyff/player/grid.py build PACK SELECTION.json OUT.grid [--scenarios S.json] [--cell 1.0]
-  python3 tools/flyff/player/grid.py route OUT.grid SX SZ GX GZ [--level N]
-  python3 tools/flyff/player/grid.py check OUT.grid POINTS.json [--level N]
+  python3 tools/flyff/player/skills/grid.py build PACK SELECTION.json OUT.grid [--scenarios S.json] [--cell 1.0]
+  python3 tools/flyff/player/skills/grid.py route OUT.grid SX SZ GX GZ [--level N]
+  python3 tools/flyff/player/skills/grid.py check OUT.grid POINTS.json [--level N]
 
 The grid is derived game data: build it on a machine that holds the pack, keep it out of Git and Drive, and move it
 by private transfer. Coordinates are the trace's server frame (x east, z north) on both sides.
@@ -278,7 +278,7 @@ def quat_rotate(q, v):
 
 def build(pack_root, selection_path, out, cell=1.0, max_slope_deg=None, wade_m=0.9, water_blocks=False):
     """Bake the grid for the selected tiles from the pack: attributes, collision, slope cost, water, spawn regions."""
-    root = Path(__file__).resolve().parents[3]
+    root = Path(__file__).resolve().parents[4]
     sys.path.insert(0, str(root))
     from tools.flyff.collision import _triangles
     from tools.flyff.pack import Pack

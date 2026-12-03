@@ -7,9 +7,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from grid import BLOCKED, Grid  # noqa: E402
-from layers import LAYERS, ScriptedProvider, subgoal  # noqa: E402
+from goals import subgoal  # noqa: E402
 from interface import FeedSide, State  # noqa: E402
+from skills.grid import BLOCKED, Grid  # noqa: E402
 from player import Engine  # noqa: E402
 from policy import RunDir  # noqa: E402
 
@@ -113,58 +113,55 @@ class Clock:
 class Travel(unittest.TestCase):
     def engine(self, feed, grid, to=(30.5, 90.5)):
         run = RunDir(tempfile.mkdtemp())
-        side, prov, clock = FeedSide(feed), ScriptedProvider(), Clock()
-        eng = Engine(side, run, {l: prov for l in LAYERS}, {}, clock=clock, grid=grid)
-        eng.queue.load({"subgoals": [subgoal("go", "travel", {"near": [to[0], to[1], 3]}, x=to[0], z=to[1])]}, State(feed[0]))
-        eng.last["planner"] = 0.0
-        return eng, side, prov, clock
+        side, clock = FeedSide(feed), Clock()
+        eng = Engine(side, run, {}, clock=clock, grid=grid)
+        run.bump("plan.json", {"subgoals": [subgoal("go", "travel", {"near": [to[0], to[1], 3]}, x=to[0], z=to[1])]}, "test")
+        return eng, side, run, clock
 
     def test_travel_follows_the_path_with_no_model_call(self):
         g = terrain()
-        eng, side, prov, clock = self.engine([snap(30.5, 10.5)] + [snap(71.5, 30.5)] * 2, g)
+        eng, side, run, clock = self.engine([snap(30.5, 10.5)] + [snap(71.5, 30.5)] * 2, g)
         eng.tick()
         first = side.sent[0]
         self.assertEqual(first[0], "walkto")
         self.assertTrue(g.clear((30.5, 10.5), (float(first[1][0]), float(first[1][1]))))
-        self.assertEqual(prov.calls["sight"], [])
-        self.assertEqual([t["reason"] for t in prov.calls["decision"]], ["subgoal_start"])
+        self.assertEqual(run.lines("needs.jsonl"), [])
 
     def test_a_stalled_waypoint_is_learned_and_the_path_replanned(self):
         g = terrain()
-        eng, side, prov, clock = self.engine([snap(30.5, 10.5)] * 6, g)
+        eng, side, run, clock = self.engine([snap(30.5, 10.5)] * 6, g)
         while not side.done:
             eng.tick()
             clock.t += 1
-        self.assertGreaterEqual(eng.stats["reflex"]["route:stall_replan"], 1)
+        self.assertGreaterEqual(eng.stats["skills"]["route:stall_replan"], 1)
         self.assertTrue(g.learned)
-        self.assertEqual(prov.calls["sight"], [])
+        self.assertEqual(run.lines("needs.jsonl"), [])
 
     def test_sight_only_when_no_path_exists(self):
         cost = bytearray([1]) * 10000
         for i in range(100):
             cost[50 * 100 + i] = BLOCKED
-        eng, side, prov, clock = self.engine([snap(10.5, 10.5)] * 2, Grid(0.0, 0.0, 1.0, 100, 100, cost), to=(10.5, 90.5))
+        eng, side, run, clock = self.engine([snap(10.5, 10.5)] * 2, Grid(0.0, 0.0, 1.0, 100, 100, cost), to=(10.5, 90.5))
         eng.tick()
-        self.assertEqual([t["reason"] for t in prov.calls["sight"]], ["no_path"])
+        self.assertEqual([n["reason"] for n in run.lines("needs.jsonl")], ["no_path"])
 
     def test_an_unreachable_goal_goes_back_to_the_planner_not_sight(self):
         cost = bytearray([BLOCKED]) * 10000
         for j in range(20):
             for i in range(20):
                 cost[j * 100 + i] = 1
-        eng, side, prov, clock = self.engine([snap(5.5, 5.5)] * 2, Grid(0.0, 0.0, 1.0, 100, 100, cost), to=(90.5, 90.5))
+        eng, side, run, clock = self.engine([snap(5.5, 5.5)] * 2, Grid(0.0, 0.0, 1.0, 100, 100, cost), to=(90.5, 90.5))
         eng.tick()
-        self.assertEqual(prov.calls["sight"], [])
-        self.assertIn("subgoal_failed", [t["reason"] for t in prov.calls["planner"]])
+        self.assertEqual([n["reason"] for n in run.lines("needs.jsonl")], ["unreachable_goal"])
 
     def test_a_hostile_entering_the_corridor_replans(self):
         g = Grid(0.0, 0.0, 1.0, 100, 100, bytearray([1]) * 10000)
         wolf = {"key": "MI_LAWOLF4", "level": 17, "pos": {"x": 20, "z": 50}, "targeting": False}
-        eng, side, prov, clock = self.engine([snap(10.5, 50.5), snap(10.5, 50.5, [wolf])], g, to=(90.5, 50.5))
+        eng, side, run, clock = self.engine([snap(10.5, 50.5), snap(10.5, 50.5, [wolf])], g, to=(90.5, 50.5))
         eng.tick()
         clock.t += 1
         eng.tick()
-        self.assertEqual(eng.stats["reflex"]["route:hostile_replan"], 1)
+        self.assertEqual(eng.stats["skills"]["route:hostile_replan"], 1)
 
 
 if __name__ == "__main__":

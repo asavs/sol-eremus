@@ -1,4 +1,4 @@
-"""The policy record the reflex code runs against, and the run directory the layers share."""
+"""The policy record the skills read, and the run directory the loop and the brain share."""
 
 import json
 import os
@@ -13,7 +13,6 @@ DEFAULT_POLICY = {
     "swarm_flee": 3,
     "food": "II_GEN_FOO_INS_BREAD",
     "food_key": None,
-    "escalate": False,
     "aid": None,
     "rebuff_below_ms": 120000,
     "restock_below": 3,
@@ -53,7 +52,7 @@ def avoided(policy, mover, level):
 
 
 class RunDir:
-    """Files the engine and the agent layers share. Writes are atomic renames; appends are single lines."""
+    """Files the loop and the brain share. Writes are atomic renames; appends are single lines."""
 
     def __init__(self, path):
         self.path = Path(path)
@@ -81,7 +80,8 @@ class RunDir:
 
     def lines(self, name):
         try:
-            return [json.loads(l) for l in open(self.p(name)) if l.strip()]
+            with open(self.p(name)) as f:
+                return [json.loads(l) for l in f if l.strip()]
         except OSError:
             return []
 
