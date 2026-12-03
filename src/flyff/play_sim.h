@@ -216,7 +216,7 @@ static f32 ff_play_attack_speed(const FfPlay *s) {
 // CModel::FrameMove adds m_fPerSlerp 0.5 times m_fAniSpeed a client frame, so the clip's seconds count 30 motion
 // frames and its last key is frame m_nFrameMax-1 (Model.cpp:13-55, Bone.cpp:462, ActionMoverMsg.cpp:660-661)
 static void ff_play_swing_start(FfPlay *s, const FfMotionDef *clip, f32 speed, i32 slot) {
-  s->swing = ff_swing_start(m_roundf(clip->hit_time*30),m_roundf(clip->duration*30),speed,slot!=0);
+  s->swing = ff_swing_start(clip->marks,clip->mark_count,clip->frames,clip->rate,speed,slot!=0);
 }
 
 static CString ff_play_attack_motion(const FfPlay *s) {
@@ -436,9 +436,11 @@ static void ff_play_strike(FfPlay *s, FfPlayMob *m, const FfSkillSpec *k) {
 // (MoverActEvent.cpp:1542-1547, 1587, 1655-1658)
 static b32 ff_play_impact(FfPlay *s) {
   i32 slot = s->pending_slot;
-  s->pending_slot = -1;
+  // the accepted target, valid and alive, whatever is selected now or whether it is walking home
+  // (ActionMoverState.cpp:1080-1088, ActionMoverDmg.cpp:54-60)
+  if (slot < 0 || (u32)s->pending_target >= s->count) return false;
   FfPlayMob *target = &s->mobs[s->pending_target];
-  if (target->serial!=s->pending_serial || !ff_play_targetable(target)) return false;
+  if (target->serial!=s->pending_serial || target->hp<=0) return false;
   if (slot!=2) {
     ff_play_strike(s,target,slot ? &ff_skill_specs[slot-1] : NULL);
     return true;
@@ -465,13 +467,19 @@ static void ff_play_swing(FfPlay *s) {
   if (s->hp<=0) s->swing.active = false;
   if (ff_swing_step(&s->swing,ff_play_contact,s)!=FF_SWING_RELEASED) return;
   b32 basic = !s->swing.skill;
-  s->pending_slot = -1;
-  s->player_motion = NULL;
   static const i32 chain_level[3] = {2, 8, 12};
   const FfPlayMob *m = &s->mobs[s->pending_target];
-  // a reserved shortcut ends the chain (l.822-823)
+  // a reserved shortcut ends the chain (l.822-823); without a chain the reset state still checks the marker the
+  // last advance crossed (l.953-954, 1080-1088)
   if (!basic || !s->chain || s->next_action>=0 || s->combo>=3 || s->level<chain_level[s->combo] ||
-      (u32)s->pending_target>=s->count || m->serial!=s->pending_serial || m->hp<=0) return;
+      (u32)s->pending_target>=s->count || m->serial!=s->pending_serial || m->hp<=0) {
+    if (basic) ff_swing_hit(&s->swing,ff_play_contact,s);
+    s->pending_slot = -1;
+    s->player_motion = NULL;
+    return;
+  }
+  s->pending_slot = -1;
+  s->player_motion = NULL;
   ++s->combo;
   CString token = ff_play_attack_motion(s);
   const FfMotionDef *clip = ff_model_motion_def(ff_player_type,ff_player_spec.id,token);

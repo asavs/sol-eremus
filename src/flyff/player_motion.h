@@ -261,20 +261,33 @@ static void ff_motion_step(FfMotion *m, FfMotionInput in, f32 speed, const FfMot
   ff_motion_command(m, in);
 }
 
-// The swing's CModel frame clock: m_fFrameOld and m_fFrameCurrent, the hit marker and last key in motion frames,
-// the per-step advance m_fPerSlerp 0.5 times m_fAniSpeed, m_nPause and m_bEndFrame (Model.h:125-134, Model.cpp:13-55)
+#ifndef FF_MOTION_MARK
+#define FF_MOTION_MARK
+// a hit marker: the motion key that carries MA_HIT and that key's float frame m_fFrame (Bone.h:162-168)
+typedef struct FfMotionMark {
+  i32 key;
+  f32 frame;
+} FfMotionMark;
+#endif
+
+// The swing's CModel frame clock: m_fFrameOld and m_fFrameCurrent, the last key m_nFrameMax - 1, the per-step advance
+// m_fPerSlerp times m_fAniSpeed, m_nPause and m_bEndFrame (Model.h:125-134, Model.cpp:13-55), and the clip's hit
+// markers; fired is the key whose marker last called contact
 typedef struct {
-  b32 active, end, skill, pending;
-  f32 old, frame, hit, last, step;
-  i32 pause;
+  b32 active, end, skill;
+  f32 old, frame, last, step;
+  i32 pause, fired;
+  const FfMotionMark *marks;
+  u32 mark_count;
 } FfSwing;
 
 enum { FF_SWING_IDLE, FF_SWING_RUNNING, FF_SWING_RELEASED };
 
-// InitAnimate starts the old frame at -1, so a marker on frame 0 is crossed by the first check (Model.h:125-134)
-static FfSwing ff_swing_start(f32 hit, f32 last, f32 speed, b32 skill) {
-  return (FfSwing){.active = true, .skill = skill, .pending = true, .old = -1, .hit = hit, .last = last,
-                   .step = .5f * speed};
+// CModel::SetMotion keeps the clip's rate to three decimals (ModelObject.cpp:579-582) and InitAnimate starts the old
+// frame at -1 (Model.h:125-134)
+static FfSwing ff_swing_start(const FfMotionMark *marks, u32 mark_count, i32 frames, f32 rate, f32 speed, b32 skill) {
+  return (FfSwing){.active = true, .skill = skill, .old = -1, .fired = -1, .last = (f32)(frames - 1),
+                   .step = (f32)(i32)(rate * 1000.0f) / 1000.0f * speed, .marks = marks, .mark_count = mark_count};
 }
 
 // CModel::FrameMove: no advance while paused; a one-play clip stops on its last key with the end flag set
@@ -288,13 +301,26 @@ static void ff_swing_advance(FfSwing *w) {
   }
 }
 
-// One step of the swing before FrameMove (Mover.cpp:3819, 3862):
-// - a basic swing lets go on the end flag the last advance left (ActionMoverState.cpp:809-814); a melee skill lets
-//   go once the frame reaches 65% of the frame count (ProcessStateMeleeSkill, l.614-619). Either returns
-//   FF_SWING_RELEASED without advancing, so a chained swing can be started and advanced in the same step;
-// - otherwise the hit-stop counts down, or a marker the last advance crossed calls contact (Bone.h:162-168). A
-//   basic swing that made contact holds the frame 5 steps (l.1080-1088, MoverActEvent.cpp:1693-1696) and a skill
-//   blow 4 (l.632-657).
+// IsAttrHit: only the key under the current frame is read, and its marker hits when the last advance crossed it
+// (Bone.h:162-168). Contact holds a basic swing 5 steps and a skill 4 (ActionMoverState.cpp:632-657, 1080-1088,
+// MoverActEvent.cpp:1693-1696); a key calls contact once, so the held frame does not hit again.
+static void ff_swing_hit(FfSwing *w, b32 (*contact)(void *context), void *context) {
+  i32 key = (i32)w->frame;
+  for (u32 i = 0; i < w->mark_count; ++i) {
+    const FfMotionMark *k = &w->marks[i];
+    if (k->key != key || key == w->fired || !(w->old < k->frame && k->frame <= w->frame)) continue;
+    w->fired = key;
+    b32 touched = contact(context);
+    w->pause = w->skill ? 4 : touched ? 5 : 0;
+    return;
+  }
+}
+
+// One step of the swing before FrameMove (Mover.cpp:3819, 3862): a melee skill lets go once the frame reaches 65% of
+// the frame count, before its marker check (ProcessStateMeleeSkill, l.614-619); a basic swing lets go on the end
+// flag the last advance left (l.809-814), and its caller checks that advance's marker afterwards unless it chains
+// (l.953-954, 1080-1088). Either returns FF_SWING_RELEASED without advancing, so a chained swing can be started and
+// advanced in the same step; otherwise the hit-stop counts down or the marker is checked, then the frame advances.
 static i32 ff_swing_step(FfSwing *w, b32 (*contact)(void *context), void *context) {
   if (!w->active) return FF_SWING_IDLE;
   if (w->skill ? w->frame >= (w->last + 1) * 0.65f : w->end) {
@@ -302,11 +328,7 @@ static i32 ff_swing_step(FfSwing *w, b32 (*contact)(void *context), void *contex
     return FF_SWING_RELEASED;
   }
   if (w->pause > 0) --w->pause;
-  else if (w->pending && w->old < w->hit && w->hit <= w->frame) {
-    w->pending = false;
-    b32 touched = contact(context);
-    w->pause = w->skill ? 4 : touched ? 5 : 0;
-  }
+  else ff_swing_hit(w, contact, context);
   ff_swing_advance(w);
   return FF_SWING_RUNNING;
 }

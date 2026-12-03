@@ -212,12 +212,24 @@ class ModelCookTests(unittest.TestCase):
     def test_selected_clip_duration_and_earliest_actual_hit_marker(self):
         doc, data = rig.scene("motion")
         self.assertEqual(models._motion_times(doc, data), (1.0, -1.0))
-        row = {"name": doc["animations"][0]["name"], "durationSeconds": 1.0, "attributes": [
-            {"flags": 2, "seconds": 0.1}, {"flags": 3, "seconds": 0.625}, {"flags": 1, "seconds": 0.45}]}
+        row = {"name": doc["animations"][0]["name"], "durationSeconds": 1.0, "sourceFrameCount": 31,
+               "sourceFramesPerTick": 0.4567, "attributes": [
+            {"flags": 2, "seconds": 0.1, "index": 3, "frame": 3.0}, {"flags": 3, "seconds": 0.625, "index": 18,
+            "frame": 18.75}, {"flags": 1, "seconds": 0.45, "index": 13, "frame": 13.5}]}
         doc["extras"] = {"flyffRig": {"schema": "flyff-rig-events-v1", "clips": [row]}}
         self.replace(rig.MOTION, smoke.glb(doc, data))
         c, _ = models.prepare_models(self.pack, (), self.selection)
         self.assertEqual(c.count("1.000000000e+00f,4.500000000e-01f"), 2)
+        # the runtime clock: the clip's own rate and frame count, and every hit key with its float frame in key order
+        self.assertEqual(c.count("4.567000000e-01f,31,ff_motion_marks+0,2u"), 2)
+        self.assertIn("{13,1.350000000e+01f},\n  {18,1.875000000e+01f},", c)
+        del row["attributes"][2]["frame"]
+        with self.assertRaisesRegex(ValueError, "without its key"):
+            models._motion_clock(doc, data)
+        del row["sourceFrameCount"]
+        with self.assertRaisesRegex(ValueError, "frame count and rate"):
+            models._motion_clock(doc, data)
+        row["sourceFrameCount"] = 31
         row["attributes"] = [{"flags": 2, "seconds": 0.25}]
         self.assertEqual(models._motion_times(doc, data), (1.0, -1.0))
         row["attributes"] = [{"flags": 1, "seconds": 1.1}]

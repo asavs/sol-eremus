@@ -149,9 +149,11 @@ static b32 ff_play_step(FfPlay *p, FfInteraction *i, FfMotion *m, FfMotionInput 
   if (walk_to && (!m->has_dest || m->dest.x != to.x || m->dest.z != to.z)) ff_motion_set_dest(m, to);
   in.locked = in.locked || ff_play_movement_locked(p);
   ff_motion_command(m, in);
-  // a swinging mover faces its target
-  if (p->target >= 0 && (u32)p->target < p->count && p->hp > 0 && p->swing.active) {
-    v3 delta = v3_sub(p->mobs[p->target].pos, m->pos);
+  // a swinging mover faces the target its attack was accepted on, not the current selection
+  // (ActionMoverMsg.cpp:618-628, 682-687)
+  if (p->hp > 0 && p->swing.active && (u32)p->pending_target < p->count &&
+      p->mobs[p->pending_target].serial == p->pending_serial) {
+    v3 delta = v3_sub(p->mobs[p->pending_target].pos, m->pos);
     m->angle = ff_motion_angle(m_atan2f(delta.x, delta.z) * (180.0f / M_PI));
   }
   return died;

@@ -339,37 +339,81 @@ class PlayerAttackTests(unittest.TestCase):
         self.assertEqual(self.v["attack_started"], 1)
         self.assertEqual(self.v["attack_out_of_range"], 0)
 
+    @staticmethod
+    def parse(row):
+        speed, rate, frames, slot, contact, damaged, end, n = row[:8]
+        hits = [int(v) for v in row[8:8 + int(n)]]
+        count = int(row[8 + int(n)])
+        flat = row[9 + int(n):]
+        marks = [(int(flat[2 * i]), flat[2 * i + 1]) for i in range(count)]
+        return dict(speed=speed, rate=rate, frames=int(frames), slot=int(slot), contact=int(contact),
+                    damaged=int(damaged), end=int(end), hits=hits, marks=marks)
+
+    def cases(self, **match):
+        def same(a, b):
+            return math.isclose(a, b, rel_tol=1e-6) if isinstance(b, float) else a == b
+        rows = [self.parse(r) for r in self.v["swing"]]
+        return [r for r in rows if all(same(r[k], v) for k, v in match.items())]
+
     def test_swings_match_the_client_frame_trace(self):
-        cases = self.v["swing"]
-        self.assertEqual(len(cases), 38)
-        for speed, hit, last, slot, contact, damaged, hit_tick, end_tick in cases:
-            with self.subTest(speed=speed, hit=hit, last=last, slot=slot, contact=contact, damaged=damaged):
-                self.assertEqual((hit_tick, end_tick), swing_trace(speed, hit, last, contact, skill=slot > 0))
+        rows = self.cases()
+        self.assertEqual(len(rows), 56)
+        for r in rows:
+            with self.subTest(**{k: r[k] for k in ("speed", "rate", "frames", "slot", "contact", "marks")}):
+                self.assertEqual((r["hits"], r["end"]),
+                                 swing_trace(r["speed"], r["marks"], r["frames"], r["contact"], r["slot"] > 0, r["rate"]))
 
     def test_sword_marker_at_speed_one_lands_on_tick_25(self):
         # 24 advances of 0.5 reach frame 12; the tick after the crossing advance consumes the marker
-        self.assertEqual(swing_trace(1.0, 12, 21, True), (25, 25 + 5 + (21 * 2 - 24) + 1))
+        self.assertEqual(swing_trace(1.0, [(12, 12)], 22, True), ([25], 25 + 5 + (21 * 2 - 24) + 1))
 
     def test_contact_pauses_whatever_the_damage_roll(self):
         # OnDamageMsgC answers 1 for a valid live target (ActionMoverDmg.cpp:54-60, 118-121), so a missed roll still
         # holds the frame; with no target at the marker nothing pauses
-        rows = {(c[4], c[5]): c[6:] for c in self.v["swing"] if c[:4] == [1.0, 12, 21, 0]}
-        self.assertEqual(rows[(1, 1)], [25, 49])
-        self.assertEqual(rows[(1, 0)], [25, 49])
-        self.assertEqual(rows[(0, 0)], [25, 44])
+        rows = {(r["contact"], r["damaged"]): (r["hits"], r["end"])
+                for r in self.cases(speed=1.0, frames=22, slot=0, rate=0.5, marks=[(12, 12.0)])}
+        self.assertEqual(rows[(1, 1)], ([25], 49))
+        self.assertEqual(rows[(1, 0)], ([25], 49))
+        self.assertEqual(rows[(0, 0)], ([25], 44))
 
     def test_melee_skill_lets_go_at_65_percent_after_a_four_tick_pause(self):
         # ProcessStateMeleeSkill: release once m_fFrameCurrent >= 0.65 m_nFrameMax, pause 4 on the blow
         # (ActionMoverState.cpp:614-619, 632-657); 22 frames make the bound 14.3, first reached by advance 29
-        rows = {(c[1], c[4]): c[6:] for c in self.v["swing"] if c[3] == 1 and c[0] == 1.0}
-        self.assertEqual(rows[(9, 1)], [19, 29 + 4 + 1])
-        self.assertEqual(rows[(9, 0)], [19, 29 + 4 + 1])
+        rows = {(r["marks"][0][0], r["contact"]): (r["hits"], r["end"]) for r in self.cases(slot=1, speed=1.0)}
+        self.assertEqual(rows[(9, 1)], ([19], 29 + 4 + 1))
+        self.assertEqual(rows[(9, 0)], ([19], 29 + 4 + 1))
         # a marker past the release point is never consumed
-        self.assertEqual(rows[(15, 1)], [0, 29 + 1])
+        self.assertEqual(rows[(15, 1)], ([], 29 + 1))
 
     def test_marker_on_frame_zero_hits_on_the_first_check(self):
         # InitAnimate sets m_fFrameOld -1 (Model.h:125-134)
-        self.assertIn([1.0, 0, 21, 0, 1, 1, 1, 1 + 5 + 43], self.v["swing"])
+        r, = self.cases(marks=[(0, 0.0)])
+        self.assertEqual((r["hits"], r["end"]), ([1], 1 + 5 + 43))
+
+    def test_fractional_marker_waits_for_the_advance_that_crosses_it(self):
+        # m_fFrame 12.25 on key 12: frame 12.0 has not crossed it, 12.5 has, so the marker is read one tick later
+        # than a marker rounded to 12 would be
+        r, = self.cases(marks=[(12, 12.25)])
+        self.assertEqual(r["hits"], [26])
+
+    def test_marker_on_the_last_key_hits_on_the_end_step_of_an_overshooting_swing(self):
+        # at speed 1.37 the advance from 20.55 overshoots to the last key 21 and sets the end flag; the end step
+        # releases and the reset state still reads key 21's marker (ActionMoverState.cpp:809-849, 953-954, 1080-1088)
+        r, = self.cases(speed=f32(1.37), marks=[(21, 21.0)], contact=1, damaged=1)
+        self.assertEqual(r["hits"], [r["end"]])
+        self.assertEqual(r["damaged"], 1)
+
+    def test_every_marker_of_a_clip_hits(self):
+        r, = self.cases(marks=[(6, 6.0), (14, 14.5)])
+        self.assertEqual(len(r["hits"]), 2)
+        self.assertEqual(r["hits"][0], 13)
+
+    def test_a_clip_rate_other_than_one_half_sets_the_advance(self):
+        # m_fPerSlerp 0.3337 keeps 0.333 (ModelObject.cpp:579-582): 37 advances cross 12, read on tick 38; at 0.75
+        # 16 advances cross it, read on tick 17
+        slow, = self.cases(rate=f32(0.3337))
+        fast, = self.cases(rate=0.75)
+        self.assertEqual((slow["hits"], fast["hits"]), ([38], [17]))
 
     def test_float32_adds_at_speed_point_eight_reach_the_marker_on_advance_31(self):
         frame, advances = f32(0), 0
@@ -377,12 +421,12 @@ class PlayerAttackTests(unittest.TestCase):
             frame, advances = f32(frame + f32(0.5 * f32(0.8))), advances + 1
         self.assertEqual(advances, 31)
         self.assertEqual(math.ceil(0.4 * 30 * 60 / 0.8 / 30 - 1e-4), 30)
-        self.assertEqual(swing_trace(f32(0.8), 12, 21, False)[0], 32)
+        self.assertEqual(swing_trace(f32(0.8), [(12, 12)], 22, False)[0], [32])
 
     def test_knuckle_marker_ten_and_the_hit_stop(self):
-        hit, end = swing_trace(1.0, 10, 18, True)
-        self.assertEqual(hit, 21)
-        self.assertEqual(end - swing_trace(1.0, 10, 18, False)[1], 5)
+        hit, end = swing_trace(1.0, [(10, 10)], 19, True)
+        self.assertEqual(hit, [21])
+        self.assertEqual(end - swing_trace(1.0, [(10, 10)], 19, False)[1], 5)
 
     def test_player_swing_speed_comes_from_the_authored_stats(self):
         # GetAttackSpeed (MoverAttack.cpp:156-189) sets m_fAniSpeed for the swing (ActionMoverMsg.cpp:660-661)
@@ -390,10 +434,11 @@ class PlayerAttackTests(unittest.TestCase):
         speed = attack_speed(70, 0.85, int(dex), int(level))
         actions = self.v["action"]
         self.assertEqual(len(actions), 2)
-        for got, hit, last, slot, contact, damaged, hit_tick, end_tick in actions:
-            with self.subTest(damaged=damaged):
-                self.assertEqual(f32(got), speed)
-                self.assertEqual((hit_tick, end_tick), swing_trace(speed, hit, last, contact))
+        for row in actions:
+            r = self.parse(row)
+            with self.subTest(damaged=r["damaged"]):
+                self.assertEqual(f32(r["speed"]), speed)
+                self.assertEqual((r["hits"], r["end"]), swing_trace(speed, r["marks"], r["frames"], r["contact"]))
 
 
 def attack_speed(job_speed, weapon_speed, dex, level):
@@ -408,26 +453,43 @@ def attack_speed(job_speed, weapon_speed, dex, level):
     return min(max(speed, f32(0.1)), 2.0)
 
 
-def swing_trace(speed, hit, last, contact, skill=False):
+def swing_trace(speed, marks, frames, contact, skill=False, rate=0.5):
     """The active mover's attack, one client frame at a time: _ProcessStateAttack checks the end flag (a melee skill
-    the 65% bound), then counts the hit-stop down or consumes a marker the last advance crossed, before
-    CModel::FrameMove adds 0.5 * speed (ActionMoverState.cpp:614-619, 632-657, 809-814, 953-1031, 1080-1088;
-    Mover.cpp:3819, 3862; Bone.h:162-168; Model.cpp:13-55; Model.h:125-134). A basic contact sets m_nPause 5
-    (MoverActEvent.cpp:1693-1696), a skill blow 4. Returns (hit tick, release tick)."""
-    step, old, frame, pause, end, pending, hit_tick = f32(0.5 * f32(speed)), f32(-1), f32(0), 0, False, True, 0
+    the 65% bound), then counts the hit-stop down or checks the marker of the key under the frame against the last
+    advance, before CModel::FrameMove adds rate * speed, the rate truncated to three decimals; a basic swing that ends
+    without chaining still checks that marker on its end step (ActionMoverState.cpp:614-619, 632-657, 809-849, 953-1031,
+    1080-1088; Mover.cpp:3819, 3862; Bone.h:162-168; Model.cpp:13-55; Model.h:125-134; ModelObject.cpp:579-582). A
+    basic contact sets m_nPause 5 (MoverActEvent.cpp:1693-1696), a skill blow 4. Returns (hit ticks, release tick).
+    marks are (key, frame); a key calls contact once."""
+    step = f32(f32(f32(int(f32(f32(rate) * 1000))) / 1000) * f32(speed))
+    last = f32(frames - 1)
+    state = dict(old=f32(-1), frame=f32(0), pause=0, fired=-1)
+    hits = []
+
+    def hit(tick):
+        key = int(state["frame"])
+        for k, f in marks:
+            if k == key and key != state["fired"] and state["old"] < f32(f) <= state["frame"]:
+                state["fired"] = key
+                hits.append(tick)
+                state["pause"] = 4 if skill else 5 if contact else 0
+                return
+
+    end = False
     for tick in range(1, 1000):
-        if (frame >= f32(f32(last + 1) * f32(0.65))) if skill else end:
-            return hit_tick, tick
-        if pause > 0:
-            pause -= 1
-        elif pending and old < hit <= frame:
-            pending, hit_tick = False, tick
-            pause = 4 if skill else 5 if contact else 0
-        if pause:
+        if (state["frame"] >= f32(f32(last + 1) * f32(0.65))) if skill else end:
+            if not skill:
+                hit(tick)
+            return hits, tick
+        if state["pause"] > 0:
+            state["pause"] -= 1
+        else:
+            hit(tick)
+        if state["pause"]:
             continue
-        old, frame = frame, f32(frame + step)
-        if frame > last:
-            end, frame = True, f32(last)
+        state["old"], state["frame"] = state["frame"], f32(state["frame"] + step)
+        if state["frame"] > last:
+            end, state["frame"] = True, last
     raise AssertionError("swing never ended")
 
 

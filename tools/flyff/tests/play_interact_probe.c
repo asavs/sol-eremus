@@ -5,7 +5,14 @@
 
 typedef struct { u32 entity; } FfDrawRef;
 typedef struct { u32 count; FfDrawRef *draws; } FfModelInstance;
-typedef struct { f32 duration, hit_time; } FfMotionDef;
+#define FF_MOTION_MARK
+typedef struct FfMotionMark { i32 key; f32 frame; } FfMotionMark;
+typedef struct {
+  f32 duration, hit_time, rate;
+  i32 frames;
+  const FfMotionMark *marks;
+  u32 mark_count;
+} FfMotionDef;
 typedef int EcsWorld;
 typedef int RendererState;
 typedef struct { Allocator allocator; } AssetSystem;
@@ -31,7 +38,9 @@ static b32 ff_equipment_gold_spawn(EcsWorld *w, AssetSystem *a, u32 amount, Tran
   return true;
 }
 static const FfMotionDef *ff_model_motion_def(u32 type, u32 id, CString token) {
-  static const FfMotionDef clip = {.duration = .7f, .hit_time = .3f};
+  static const FfMotionMark marks[] = {{9, 9}};
+  static const FfMotionDef clip = {.duration = .7f, .hit_time = .3f, .rate = .5f, .frames = 22, .marks = marks,
+                                   .mark_count = 1};
   return token ? &clip : NULL;
 }
 static b32 flyff_world_height(f32 x, f32 z, f32 *h) { *h = 0; return true; }
@@ -272,6 +281,36 @@ static void attacks(void) {
   assert(n >= 1 && press == 0 && !strcmp(s[0].token, "fixture-skill") && s[0].start == 0);
 }
 
+// an attack keeps the target it was accepted on: selecting another mob and the struck mob turning for home between
+// the start and the marker change neither the facing nor the contact (ActionMoverState.cpp:1080-1088,
+// ActionMoverMsg.cpp:618-628, 682-687, ActionMoverDmg.cpp:54-60)
+static void target(void) {
+  AssetSystem assets = {0};
+  FfPlay p;
+  FfMotion m;
+  FfMotionWorld w;
+  FfInteraction in;
+  arena(&p, &assets, &m, &w, &in);
+  FfPlayMob *struck = p.mobs+1, *other = p.mobs+2;
+  other->pos = other->home = (v3){6, 0, -3.5f};
+  bind(&other->model, other->pos, .8f);
+  u32 step = 0;
+  while (!p.swing.active && step < 10) ff_play_step(&p, &in, &m, (FfMotionInput){0}, false, .1f, &w, NULL, &assets), ++step;
+  assert(p.swing.active && p.pending_target == 1);
+  p.target = 2;
+  struck->state = FF_MOB_RETURN;
+  struck->home = (v3){0, 0, -60};
+  while (p.swing.fired < 0 && step < 100) {
+    assert(struck->state == FF_MOB_RETURN);
+    ff_play_step(&p, &in, &m, (FfMotionInput){0}, false, .1f, &w, NULL, &assets);
+    ++step;
+    v3 to = v3_sub(struck->pos, m.pos);
+    assert(m.angle == ff_motion_angle(m_atan2f(to.x, to.z) * (180.0f / M_PI)));
+  }
+  assert(p.swing.fired >= 0 && p.swing.pause == 5);
+  ff_play_destroy(&p, NULL, &assets);
+}
+
 // the same command stream (a first W press, Space while running, release, a ground click, Space while following)
 // through the public motion step and the playable step: every step's mover state matches
 static FfMotionInput stream(u32 step) {
@@ -309,6 +348,10 @@ static void consumers(void) {
 int main(int argc, char **argv) {
   if (argc > 1 && !strcmp(argv[1], "consumers")) {
     consumers();
+    return 0;
+  }
+  if (argc > 1 && !strcmp(argv[1], "target")) {
+    target();
     return 0;
   }
   if (argc > 1 && !strcmp(argv[1], "attacks")) {

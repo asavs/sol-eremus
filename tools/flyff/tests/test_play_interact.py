@@ -39,6 +39,10 @@ class PlayInteractTests(unittest.TestCase):
         # 160 ms draws (ActionMoverState.cpp:802-839, WndManager.cpp:6831-6846, MoverMsg.cpp:427-445)
         self.run_probe("attacks")
 
+    def test_an_attack_keeps_its_accepted_target_for_facing_and_contact(self):
+        # retarget and the struck mob entering return between start and marker: facing and contact stay on it
+        self.run_probe("target")
+
     def test_public_and_playable_steps_take_the_same_command_stream(self):
         # one canonical order, the world process then ControlGround (WndWorld.cpp:8500, 8530-8557): a first W press,
         # a stop, a jump and a ground click give the same mover state on every step through both consumers

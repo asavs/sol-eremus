@@ -3,7 +3,14 @@
 #include <assert.h>
 
 typedef struct { u32 count; } FfModelInstance;
-typedef struct { f32 duration, hit_time; } FfMotionDef;
+#define FF_MOTION_MARK
+typedef struct FfMotionMark { i32 key; f32 frame; } FfMotionMark;
+typedef struct {
+  f32 duration, hit_time, rate;
+  i32 frames;
+  const FfMotionMark *marks;
+  u32 mark_count;
+} FfMotionDef;
 typedef int EcsWorld;
 typedef struct { Allocator allocator; } AssetSystem;
 static const unsigned ff_player_type = 37;
@@ -30,7 +37,9 @@ static b32 ff_equipment_gold_spawn(EcsWorld *w,AssetSystem *a,u32 amount,Transfo
   return true;
 }
 static const FfMotionDef *ff_model_motion_def(u32 type,u32 id,CString token) {
-  static const FfMotionDef clip = {.duration=.7f,.hit_time=.3f};
+  static const FfMotionMark marks[] = {{9, 9}};
+  static const FfMotionDef clip = {.duration = .7f, .hit_time = .3f, .rate = .5f, .frames = 22, .marks = marks,
+                                   .mark_count = 1};
   return token ? &clip : NULL;
 }
 static b32 flyff_world_height(f32 x,f32 z,f32 *h) { *h=0; return true; }
@@ -75,7 +84,7 @@ int main(void) {
   assert(ff_play_attack(&p,1,p.target) && p.skill_points==3 && p.clean_hit);
   assert(!ff_play_attack(&p,1,p.target) && m->hp==100 && ff_play_movement_locked(&p));
   i32 ticks=0;
-  while (p.pending_slot>=0) ff_play_swing(&p), ++ticks;
+  while (p.swing.fired<0) ff_play_swing(&p), ++ticks;
   assert(ticks==19 && m->hp<100 && m->state==FF_MOB_CHASE);
   m->pos=m->home=(v3){0,0,0};
   m->damage_anchor=(v3){-120,200,0};

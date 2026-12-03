@@ -3,13 +3,27 @@
 
 #include "ecs/renderer/ecs_renderer.h"
 
+#ifndef FF_MOTION_MARK
+#define FF_MOTION_MARK
+// a hit marker: the motion key that carries MA_HIT and that key's float frame m_fFrame (Bone.h:162-168)
+typedef struct FfMotionMark {
+  i32 key;
+  f32 frame;
+} FfMotionMark;
+#endif
+
+// duration and hit_time (the earliest hit marker) are seconds at 30 keys a second; rate is the clip's m_fPerSlerp,
+// frames m_nMaxFrame and marks its MA_HIT keys (Bone.cpp:530-535)
 typedef struct FfMotionDef {
   CString token;
   u32 id;
   b32 has_id;
   CString alias, source, clip;
   b32 unique_id;
-  f32 duration, hit_time;
+  f32 duration, hit_time, rate;
+  i32 frames;
+  const FfMotionMark *marks;
+  u32 mark_count;
 } FfMotionDef;
 
 typedef struct FfDrawDef {
