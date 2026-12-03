@@ -68,16 +68,15 @@ static u32 flyff_world_attribute(f32 x, f32 z) {
   return 3;
 }
 
-// the height-map vertex at native grid (gx, gz), whose native position is (gx, h, gz) times MPU
-static b32 flyff_world_vertex(i32 gx, i32 gz, f32 *y) {
+// the land owning native cell (gx, gz); its 129-vertex rows hold all four corners, so the cell reads every corner,
+// shared borders included, from that one land as GetLandTri2's single pLand does (World.cpp:1192-1212, 1313-1328)
+static const FlyffTile *flyff_world_land(i32 gx, i32 gz) {
   for (u32 n = 0; n < ARRAY_SIZE(ff_world_tiles); n++) {
     const FlyffTile *tile = &ff_world_tiles[n];
     i32 i = gx - tile->x * 128, j = gz - tile->z * 128;
-    if (i < 0 || i > 128 || j < 0 || j > 128) continue;
-    *y = tile->height[j * 129 + i];
-    return true;
+    if (i >= 0 && i < 128 && j >= 0 && j < 128) return tile;
   }
-  return false;
+  return NULL;
 }
 
 // CWorld::GetLandTri2 on the client: both triangles of the cell holding native (x, z), the one under the point
@@ -93,10 +92,12 @@ static b32 flyff_world_cell_tris(f32 x, f32 z, v3 *tri) {
   f32 fx = u - gx, fz = v - gz;
   u32 odd = (u32)(gx + gz) & 1u;
   const u8 (*o)[2] = order[odd * 2 + (odd ? !(fx + fz < 1.0f) : !(fx > fz))];
+  const FlyffTile *land = flyff_world_land(gx, gz);
+  if (!land) return false;
   for (u32 k = 0; k < 6; k++) {
-    f32 h;
-    if (!flyff_world_vertex(gx + o[k][0], gz + o[k][1], &h)) return false;
-    tri[k] = (v3){(f32)((gx + o[k][0]) * ff_world_mpu), h, (f32)((gz + o[k][1]) * ff_world_mpu)};
+    i32 i = gx + o[k][0], j = gz + o[k][1];
+    f32 h = land->height[(j - land->z * 128) * 129 + i - land->x * 128];
+    tri[k] = (v3){(f32)(i * ff_world_mpu), h, (f32)(j * ff_world_mpu)};
   }
   return true;
 }

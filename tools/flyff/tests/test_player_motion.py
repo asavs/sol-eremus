@@ -498,6 +498,28 @@ class TerrainSlideTests(unittest.TestCase):
         self.assertLess(sx, x)
 
 
+    def test_a_cell_reads_its_corners_from_the_land_that_owns_it(self):
+        # two flat lands, 0 m and 100 m, whose duplicated border vertices disagree: a cell takes every corner from
+        # its own land (World.cpp:1192-1212, 1313-1328), so a point 1 m inside either side neither slides nor lifts,
+        # whichever land the table lists first
+        low = "static const f32 ff_ground_low[129 * 129] = {" + ",".join(["0.0f"] * 129 * 129) + "};"
+        high = "static const f32 ff_ground_high[129 * 129] = {" + ",".join(["400.0f"] * 129 * 129) + "};"
+        tiles = ['{0, 0, "low", ff_ground_low, NULL, 0, NULL}', '{1, 0, "high", ff_ground_high, NULL, 0, NULL}']
+        for order in (tiles, tiles[::-1]):
+            world = "\n".join(["#define FF_OT_MOVER 5u", "static const i32 ff_world_mpu = 4;",
+                               "static const v3 ff_world_start = {0, 0, 0};", low, high,
+                               "static const FlyffTile ff_world_tiles[] = {" + ", ".join(order) + "};", ""])
+            with tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                (root / "private").mkdir()
+                (root / "private/world.inc").write_text(world)
+                shutil.copyfile(ROOT / "src/flyff/world.h", root / "world.h")
+                (root / "probe.c").write_text(SEAM_PROBE)
+                subprocess.run([*CC, "-I", str(root), str(root / "probe.c"), "-lm", "-o", str(root / "probe")], check=True)
+                out = subprocess.run([root / "probe"], check=True, capture_output=True, text=True).stdout.split()
+            self.assertEqual([float(v) for v in out], [0, 0, 400, 0], order)
+
+
 SLIDE_PROBE = r"""
 #include <stdio.h>
 #include "lib/hzmath.h"
@@ -514,6 +536,31 @@ int main(void) {
   b32 steep = flyff_world_land_slide(40.3f, -100.7f, &a);
   b32 gentle = flyff_world_land_slide(40.3f, -400.7f, &b);
   printf("%d %.6f %.6f %.6f %d\n", steep, a.x, a.y, a.z, gentle);
+  return 0;
+}
+"""
+
+
+SEAM_PROBE = r"""
+#include <stdio.h>
+#include "lib/hzmath.h"
+typedef int EcsWorld, AssetSystem, FfModelInstance;
+void ff_model_release(EcsWorld *, AssetSystem *, FfModelInstance *);
+i32 ff_model_motion_id(EcsWorld *, AssetSystem *, FfModelInstance *, u32);
+i32 ff_model_play(EcsWorld *, AssetSystem *, FfModelInstance *, const char *, b32, b32);
+void ff_model_speed(EcsWorld *, FfModelInstance *, f32);
+b32 ff_model_spawn_binding(EcsWorld *, AssetSystem *, u32, u32, i32, Transform, FfModelInstance *);
+b32 ff_model_spawn_asset(EcsWorld *, AssetSystem *, CString, Transform, FfModelInstance *);
+#include "world.h"
+int main(void) {
+  // the border is x = 512; one metre inside each land: its height, then whether the slide fires there
+  f32 xs[2] = {511, 513};
+  for (u32 k = 0; k < 2; ++k) {
+    f32 h = -1;
+    v3 slid = {0};
+    flyff_world_height(xs[k], -100.7f, &h);
+    printf("%.3f %d ", h, flyff_world_land_slide(xs[k], -100.7f, &slid));
+  }
   return 0;
 }
 """
