@@ -331,8 +331,9 @@ static void ff_play_command(FfPlay *s, i32 slot) {
 // UseSkillShortCut over CMD_SetUseSkill (WndManager.cpp:6809-6846; MoverMsg.cpp:172-182): a known skill with no focus
 // or a monster in focus; an attack in progress refuses the command before anything else is checked, which reserves
 // the skill as the next one, tried again after each world update (WndWorld.cpp:8503-8517), focus or not; a jump or
-// death refuses it; otherwise it needs a target and the means to use it, and becomes the command. Returns false when
-// refused.
+// death refuses it; otherwise it needs a live target and becomes the command. FP, MP and the cooldown are not checked
+// here (MoverMsg.cpp:172-206): the approach and the request go ahead and acceptance denies them (MoverSkill.cpp:707-746).
+// Returns false when refused.
 static b32 ff_play_use(FfPlay *s, i32 slot) {
   s->next_action = -1;
   if (!ff_play_known(s,slot)) return false;
@@ -341,7 +342,7 @@ static b32 ff_play_use(FfPlay *s, i32 slot) {
     return true;
   }
   if (s->jumping || s->hp <= 0 || s->target < 0 || (u32)s->target >= s->count ||
-      !ff_play_targetable(&s->mobs[s->target]) || !ff_play_ready(s,slot)) return false;
+      !ff_play_targetable(&s->mobs[s->target])) return false;
   ff_play_command(s,slot);
   return true;
 }

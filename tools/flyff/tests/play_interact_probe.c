@@ -460,6 +460,21 @@ static void skills(void) {
   ff_play_step(&p, &in, &m, (FfMotionInput){0}, false, .1f, &w, NULL, &assets);
   assert(m.pos.z < z && m.has_dest && p.cmd == 1);
   ff_play_destroy(&p, NULL, &assets);
+  // with no FP the shortcut still walks to the target out of reach and sends its request there; acceptance denies it
+  // with no swing, animation or spend (MoverMsg.cpp:172-206; MoverSkill.cpp:707-746)
+  skilled(&p, &assets, &m, &w, &in);
+  ff_interact_move_key(&in);
+  p.skill_timer_stop = true;
+  p.fp = 0;
+  p.mobs[1].pos = p.mobs[1].home = (v3){0, 0, -15};
+  z = m.pos.z;
+  assert(ff_play_use(&p, 1) && p.cmd == 1);
+  for (u32 i = 0; i < 200 && p.cmd == 1; ++i) ff_play_step(&p, &in, &m, (FfMotionInput){0}, false, .1f, &w, NULL, &assets);
+  assert(m.pos.z < z - 5 && p.request_slot == 1);
+  f32 mp = p.mp;
+  assert(!ff_play_accept(&p) && !p.swing.active && p.motion_seq == 0 && p.fp == 0 && p.mp == mp && p.request_slot < 0);
+  assert(p.cooldowns[0] <= p.time);
+  ff_play_destroy(&p, NULL, &assets);
   // in reach: a wall on the line between the actors 0.5 m up spends the shortcut, which does not come back when the
   // wall goes; a new shortcut sends one request and nothing swings until it is accepted
   skilled(&p, &assets, &m, &w, &in);
