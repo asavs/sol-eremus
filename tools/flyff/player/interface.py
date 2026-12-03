@@ -237,9 +237,10 @@ def kaigen_state(r, names=None):
                "screen": None if list(m.get("screen") or [-1, -1]) == [-1, -1] else m.get("screen")}
               for m in r.get("movers") or []]
     kills = {key(k): v for k, v in (r.get("kills") or {}).items()} if isinstance(r.get("kills"), dict) else {}
+    tb = r.get("taskbar") or {}
     q = r.get("quests") or {}
     state = {"player": p, "target": target, "kills": kills, "inventory": {"bag": (r.get("inventory") or {}).get("bag", r.get("inventory")) if isinstance(r.get("inventory"), dict) else {}},
-             "taskbar": r.get("taskbar") or {}, "windows": r.get("windows") or {}, "dialog": r.get("dialog") or {},
+             "taskbar": tb if "slots" in tb else {"slots": tb}, "windows": r.get("windows") or {}, "dialog": r.get("dialog") or {},
              "quests.active": q.get("active") or sorted(q.get("quests") or {}), "quests.completed": q.get("completed") or [],
              "skills": r.get("skills"), "npcs": r.get("npcs") or []}
     return {"state": state, "movers": movers, "events": r.get("events") or []}
@@ -251,9 +252,19 @@ class KaigenSide(HttpSide):
     def __init__(self, port, names=None, aids=("walkto", "attack", "replay"), **kw):
         super().__init__(port, aids=aids, **kw)
         self.mover_names = names or {}
+        self.kills, self.last_target = {}, None
 
     def state(self):
         r = self.call("state")
-        if "player" in r:
-            return State(kaigen_state(r, self.mover_names))
-        return State(hud_state(r["hud"]) if "hud" in r else r)
+        if "player" not in r:
+            return State(hud_state(r["hud"]) if "hud" in r else r)
+        out = kaigen_state(r, self.mover_names)
+        if not isinstance(r.get("kills"), dict):
+            for e in out["events"]:
+                if e.get("event") == "kill" and self.last_target:
+                    self.kills[self.last_target] = self.kills.get(self.last_target, 0) + int(e.get("count") or 1)
+            out["state"]["kills"] = dict(self.kills)
+        tk = out["state"]["target"].get("key")
+        if tk:
+            self.last_target = tk
+        return State(out)

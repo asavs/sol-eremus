@@ -8,7 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from interface import FeedSide, State, kaigen_state  # noqa: E402
+from interface import FeedSide, KaigenSide, State, kaigen_state  # noqa: E402
 from layers import LAYERS, ScriptedProvider, TypeSafeProvider, subgoal  # noqa: E402
 from player import Engine, RecordingSide, places_from  # noqa: E402
 from policy import RunDir  # noqa: E402
@@ -226,6 +226,15 @@ class Adapters(unittest.TestCase):
         self.assertTrue(s.movers[0]["targeting"])
         self.assertEqual(s.kills, {"MI_AIBATT1": 2})
         self.assertAlmostEqual(s.hp_frac, 0.5)
+
+    def test_kaigen_side_credits_total_kills_to_the_last_target(self):
+        side = KaigenSide(0, names={"20": "MI_AIBATT1"})
+        replies = [{"player": {"pos": {"x": 0, "z": 0}}, "target": {"kind": "mover", "i": 4, "id": 20, "hp_pct": 10},
+                    "kills": 0, "taskbar": {"F2": "item:II_B"}, "events": []},
+                   {"player": {"pos": {"x": 0, "z": 0}}, "target": None, "kills": 1, "events": [{"event": "kill", "count": 1}]}]
+        side.send = lambda cmd, args: replies.pop(0)
+        self.assertEqual(side.state().taskbar, {"F2": "item:II_B"})
+        self.assertEqual(side.state().kills, {"MI_AIBATT1": 1})
 
     def test_typesafe_answers_assemble_into_a_valid_policy(self):
         answers = {"eat_hp": {"choice": "0.65"}, "target": {"choice": "MI_A"}, "avoid:MI_B": {"noul": 0.9},
