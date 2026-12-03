@@ -3,13 +3,27 @@
 
 #include "ecs/renderer/ecs_renderer.h"
 
+#ifndef FF_MOTION_MARK
+#define FF_MOTION_MARK
+// a hit marker: the motion key that carries MA_HIT and that key's float frame m_fFrame (Bone.h:162-168)
+typedef struct FfMotionMark {
+  i32 key;
+  f32 frame;
+} FfMotionMark;
+#endif
+
+// duration and hit_time (the earliest hit marker) are seconds at 30 keys a second; rate is the clip's m_fPerSlerp,
+// frames m_nMaxFrame and marks its MA_HIT keys (Bone.cpp:530-535)
 typedef struct FfMotionDef {
   CString token;
   u32 id;
   b32 has_id;
   CString alias, source, clip;
   b32 unique_id;
-  f32 duration, hit_time;
+  f32 duration, hit_time, rate;
+  i32 frames;
+  const FfMotionMark *marks;
+  u32 mark_count;
 } FfMotionDef;
 
 typedef struct FfDrawDef {
@@ -205,6 +219,16 @@ static void ff_model_speed(EcsWorld *w, FfModelInstance *instance, f32 speed) {
     if (al) animation_layer_set_speed(&al->layer, speed);
   }
   instance->playing_speed = speed;
+}
+
+// pins the playing clip to a time the caller's own clock computed; pair with speed 0 so playback does not run on
+static void ff_model_seek(EcsWorld *w, FfModelInstance *instance, f32 seconds) {
+  if (!instance->playing || !m_isfinitef(seconds)) return;
+  for (u32 i = 0; i < instance->count; ++i) {
+    EcsAnimationLayer *al = ecs_component_get_mut(w, instance->draws[i].entity, EcsAnimationLayer);
+    if (al && al->layer.current_index < al->layer.states.len)
+      al->layer.states.items[al->layer.current_index].time = seconds;
+  }
 }
 
 static b32 ff_model_motion(EcsWorld *w, AssetSystem *assets, FfModelInstance *instance, CString token) {

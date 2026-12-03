@@ -32,13 +32,20 @@ def _triangles(pack, ref):
 
 
 def prepare_collision(pack, selection):
-    world = compile_world(pack, selection)
+    return bake_collision(pack, compile_world(pack, selection))
+
+
+def bake_collision(pack, world):
+    """The collision table for a compiled world. A model's box is its o3d header bound (m_vBBMin/m_vBBMax, which
+    CModelObject::InitDeviceObjects copies into m_vMin/m_vMax, ModelObject.cpp:738-744), as recorded on the mesh's
+    geometry descriptor; that box picks the roof candidate (ModelObject.cpp:390-412), the collision mesh's own extent
+    only culls."""
     catalog = pack.catalog("models")
     bindings = catalog["bindings"]
     meshes = {key.lower(): value for key, value in catalog["meshes"].items()}
     models, instances, verts, tris = {}, [], [], []
     rows = []
-    unbaked = {"null": 0, "unresolved": 0}
+    unbaked = {"null": 0, "unresolved": 0, "unbounded": 0}
     for _, tile in sorted(world.tiles.items()):
         for p in tile.placements:
             if p.type_id != 0:
@@ -56,14 +63,22 @@ def prepare_collision(pack, selection):
                 local_verts, local_tris = _triangles(pack, ref)
                 lo = [min(v[i] for v in local_verts) for i in range(3)]
                 hi = [max(v[i] for v in local_verts) for i in range(3)]
+                if mesh.get("geometry"):
+                    bounds = list(map(float, pack.json(mesh["geometry"])["bounds"]))
+                    _require(len(bounds) == 6 and all(bounds[i] <= bounds[i + 3] for i in range(3)),
+                             f"{source}: bad model bounds")
+                else:
+                    unbaked["unbounded"] += 1
+                    bounds = lo + hi
                 models[ref] = len(rows)
-                rows.append((len(verts), len(local_verts), len(tris), len(local_tris), lo, hi))
+                rows.append((len(verts), len(local_verts), len(tris), len(local_tris), lo, hi, bounds[:3], bounds[3:]))
                 verts.extend(local_verts)
                 tris.extend(local_tris)
             instances.append((models[ref], p))
     vec = lambda v: "{" + ",".join(map(_float, v)) + "}"
     lines = [f"// {len(instances)} static placements bake their native collision mesh; "
-             f"{unbaked['null']} have none and do not block, {unbaked['unresolved']} have no model record",
+             f"{unbaked['null']} have none and do not block, {unbaked['unresolved']} have no model record; "
+             f"{unbaked['unbounded']} models have no geometry record and take their mesh's extent as their box",
              f"enum {{ FF_COLL_MODELS = {len(rows)}, FF_COLL_INSTANCES = {len(instances)} }};",
              "static const f32 ff_coll_verts[] = {"]
     for i in range(0, len(verts), 8):
@@ -74,8 +89,8 @@ def prepare_collision(pack, selection):
         lines.append(",".join(str(c) for t in tris[i:i + 16] for c in t) + ",")
     lines.append("};")
     lines.append("static const FfCollModel ff_coll_models[] = {")
-    for vf, vc, tf, tc, lo, hi in rows:
-        lines.append(f"  {{{vf}u, {vc}u, {tf}u, {tc}u, {vec(lo)}, {vec(hi)}}},")
+    for vf, vc, tf, tc, lo, hi, blo, bhi in rows:
+        lines.append(f"  {{{vf}u, {vc}u, {tf}u, {tc}u, {vec(lo)}, {vec(hi)}, {vec(blo)}, {vec(bhi)}}},")
     lines.append("};")
     lines.append("static const FfCollInstance ff_coll_instances[] = {")
     for model, p in instances:

@@ -56,6 +56,12 @@ static b32 flyff_world_pick(v3 origin, v3 unit_ray, f32 max_t, v3 *hit) {
   return found;
 }
 
+// ControlGround's click on the land: ClientPointToVector marches the visible terrain only to half the far plane on the
+// client (World3D.cpp:2337-2369, 2421-2447; WndWorldControlPlayer.cpp:313-334)
+static b32 flyff_ground_click(v3 origin, v3 unit_ray, f32 far_plane, v3 *hit) {
+  return flyff_world_pick(origin, unit_ray, far_plane * 0.5f, hit);
+}
+
 static b32 ff_nav_has_tile(i32 x, i32 z) {
   for (u32 k = 0; k < ARRAY_SIZE(ff_world_tiles); k++)
     if (ff_world_tiles[k].x == x && ff_world_tiles[k].z == z) return true;

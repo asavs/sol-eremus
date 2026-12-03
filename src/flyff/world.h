@@ -14,6 +14,7 @@ typedef struct FlyffTile {
   const f32 *height;
   const FlyffPlacement *placements;
   u32 count;
+  const u8 *flags;
 } FlyffTile;
 
 #include "private/world.inc"
@@ -51,6 +52,131 @@ static b32 flyff_world_height(f32 x, f32 z, f32 *out_y) {
     return true;
   }
   return false;
+}
+
+// CWorld::GetLandHeight over CLandscape::GetHeight: the owning land's four cell corners blended bilinearly, in the
+// native order (World.cpp:1033-1042; lod.cpp:1205-1224). The camera's CheckBound samples this; the mover stands on
+// the cell's triangle (flyff_world_height).
+static b32 flyff_world_land_height(f32 x, f32 z, f32 *out_y) {
+  for (u32 n = 0; n < ARRAY_SIZE(ff_world_tiles); n++) {
+    const FlyffTile *tile = &ff_world_tiles[n];
+    f32 u = x / ff_world_mpu - tile->x * 128;
+    f32 v = -z / ff_world_mpu - tile->z * 128;
+    if (!(u >= 0 && u < 128 && v >= 0 && v < 128))
+      continue;
+    i32 px = (i32)u, pz = (i32)v;
+    f32 dx = u - px, dz = v - pz;
+    const f32 *h = tile->height + pz * 129 + px;
+    f32 dy1 = h[0] * (1 - dx) * (1 - dz), dy2 = h[1] * dx * (1 - dz);
+    f32 dy3 = h[129] * (1 - dx) * dz, dy4 = h[130] * dx * dz;
+    *out_y = dy1 + dy2 + dy3 + dy4;
+    return true;
+  }
+  return false;
+}
+
+// CWorld::ClipX and ClipZ: a moving mover stays WLD_EXTRA_WIDTH 10 m inside the world's edges (World.h:34,
+// 761-782). axis 0 is x, 2 is our z, the native z negated.
+static f32 flyff_world_clip(u32 axis, f32 v) {
+  f32 native = axis ? -v : v, top = ff_world_extent[axis != 0] - 10.0f;
+  if (native < 10.0f) native = 10.0f;
+  else if (native > top) native = top;
+  return axis ? -native : native;
+}
+
+// CWorld::GetHeightAttribute reads the vertex at the truncated cell (World.cpp:1717-1734, lod.cpp:1633-1648);
+// outside the prepared window counts as NOMOVE so the mover stays on loaded ground
+static u32 flyff_world_attribute(f32 x, f32 z) {
+  for (u32 n = 0; n < ARRAY_SIZE(ff_world_tiles); n++) {
+    const FlyffTile *tile = &ff_world_tiles[n];
+    f32 u = x / ff_world_mpu - tile->x * 128;
+    f32 v = -z / ff_world_mpu - tile->z * 128;
+    if (!(u >= 0 && u < 128 && v >= 0 && v < 128))
+      continue;
+    return tile->flags ? tile->flags[(u32)v * 129 + (u32)u] : 0;
+  }
+  return 3;
+}
+
+// the land owning native cell (gx, gz); its 129-vertex rows hold all four corners, so the cell reads every corner,
+// shared borders included, from that one land as GetLandTri2's single pLand does (World.cpp:1192-1212, 1313-1328)
+static const FlyffTile *flyff_world_land(i32 gx, i32 gz) {
+  for (u32 n = 0; n < ARRAY_SIZE(ff_world_tiles); n++) {
+    const FlyffTile *tile = &ff_world_tiles[n];
+    i32 i = gx - tile->x * 128, j = gz - tile->z * 128;
+    if (i >= 0 && i < 128 && j >= 0 && j < 128) return tile;
+  }
+  return NULL;
+}
+
+// CWorld::GetLandTri2 on the client: both triangles of the cell holding native (x, z), the one under the point
+// first, in the source's vertex order (World.cpp:1192-1246)
+static b32 flyff_world_cell_tris(f32 x, f32 z, v3 *tri) {
+  static const u8 order[4][6][2] = {{{0, 0}, {1, 1}, {1, 0}, {0, 0}, {0, 1}, {1, 1}},
+                                    {{0, 0}, {0, 1}, {1, 1}, {0, 0}, {1, 1}, {1, 0}},
+                                    {{0, 0}, {0, 1}, {1, 0}, {1, 0}, {0, 1}, {1, 1}},
+                                    {{1, 0}, {0, 1}, {1, 1}, {0, 0}, {0, 1}, {1, 0}}};
+  f32 u = x / ff_world_mpu, v = z / ff_world_mpu;
+  if (!(u >= 0 && v >= 0)) return false;
+  i32 gx = (i32)u, gz = (i32)v;
+  f32 fx = u - gx, fz = v - gz;
+  u32 odd = (u32)(gx + gz) & 1u;
+  const u8 (*o)[2] = order[odd * 2 + (odd ? !(fx + fz < 1.0f) : !(fx > fz))];
+  const FlyffTile *land = flyff_world_land(gx, gz);
+  if (!land) return false;
+  for (u32 k = 0; k < 6; k++) {
+    i32 i = gx + o[k][0], j = gz + o[k][1];
+    f32 h = land->height[(j - land->z * 128) * 129 + i - land->x * 128];
+    tri[k] = (v3){(f32)(i * ff_world_mpu), h, (f32)(j * ff_world_mpu)};
+  }
+  return true;
+}
+
+// IsTouchRayTri: front faces only, distance in units of dir (xUtil3D.cpp:230-279)
+static b32 flyff_world_ray_tri(const v3 *t, v3 origin, v3 dir, f32 *dist) {
+  v3 e1 = v3_sub(t[1], t[0]), e2 = v3_sub(t[2], t[0]);
+  v3 pv = v3_cross(dir, e2);
+  f32 det = v3_dot(e1, pv);
+  if (det < 0.0001f) return false;
+  v3 tv = v3_sub(origin, t[0]);
+  f32 u = v3_dot(tv, pv);
+  if (u < 0 || u > det) return false;
+  v3 qv = v3_cross(tv, e1);
+  f32 v = v3_dot(dir, qv);
+  if (v < 0 || u + v > det) return false;
+  *dist = v3_dot(e2, qv) * (1.0f / det);
+  return true;
+}
+
+// The terrain half of CWorld::ProcessUnderCollision without __SLIDE_060502, which only the internal and test server
+// builds define (WorldIntersect.cpp:1233, 1332-1379; VersionCommon.h:262, 405, 465): under a face whose normal is
+// within 112 degrees of straight down (tilted past about 68 degrees), the feet move along the 0.2 m down vector
+// projected onto the face, stopped at the first neighbouring face in that direction. x and z are ours; the grid and the
+// result's z are negated to and from native.
+static b32 flyff_world_land_slide(f32 x, f32 z, v3 *out) {
+  v3 tris[54];
+  if (!flyff_world_cell_tris(x, -z, tris)) return false;
+  v3 n = v3_normalize(v3_cross(v3_sub(tris[1], tris[0]), v3_sub(tris[2], tris[0])));
+  if (!(v3_dot(n, (v3){0, -1, 0}) > -0.37864f)) return false;
+  f32 dist = 0;
+  flyff_world_ray_tri(tris, (v3){x, 0, -z}, (v3){0, -1.5f, 0}, &dist);
+  v3 at = {x, dist * -1.5f, -z}, down = {0, -0.2f, 0}, inv = v3_scale(n, -1);
+  v3 slide = v3_sub(down, v3_scale(inv, v3_dot(down, inv)));
+  static const i8 cells[9][2] = {{0, 0}, {-1, -1}, {0, -1}, {1, -1}, {-1, 0}, {1, 0}, {-1, 1}, {0, 1}, {1, 1}};
+  u32 count = 0;
+  for (u32 c = 0; c < 9; c++)
+    if (flyff_world_cell_tris(x + cells[c][0] * ff_world_mpu, -z + cells[c][1] * ff_world_mpu, tris + count))
+      count += 6;
+  f32 scale = 1;
+  for (u32 t = 0; t < count; t += 3) {
+    if (flyff_world_ray_tri(tris + t, at, slide, &dist) && dist >= 0) {
+      scale = dist;
+      break;
+    }
+  }
+  v3 p = v3_add(at, v3_scale(slide, scale));
+  *out = (v3){p.x, p.y, -p.z};
+  return true;
 }
 
 static v3 flyff_world_spawn(void) {

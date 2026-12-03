@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from tools.flyff.play_data import MOTIONS, prepare_play
+from tools.flyff.play_data import MOTIONS, PLAYER_MOTIONS, prepare_play
 
 
 def ref(domain, symbol, ident):
@@ -140,10 +140,16 @@ class Authored:
         )
         binding("MI_AUTHORED", mob)
         pm = b["motions"]
+        combo = [("MTI_ATK2", 601), ("MTI_ATK3", 602), ("MTI_ATK4", 603)]
+        for token, ident in combo + [("MTI_BACK", 604), ("MTI_JUMP1", 605), ("MTI_JUMP2", 606), ("MTI_JUMP3", 607),
+                                     ("MTI_JUMP4", 608)]:
+            pm[token] = {"id": ident, "source": "clip/" + token, "asset": "out/" + token}
         for token, ident in [
             ("MTI_AUTHORED", 9021),
             ("MTI_TEST_SW", pm["MTI_ATK1"]["id"] + 200),
             ("MTI_TEST_KN", pm["MTI_ATK1"]["id"] + 700),
+            *((f"MTI_TEST_SW{n}", i + 200) for n, (_, i) in enumerate(combo, 2)),
+            *((f"MTI_TEST_KN{n}", i + 700) for n, (_, i) in enumerate(combo, 2)),
         ]:
             pm[token] = {"id": ident, "source": "clip/" + token, "asset": "out/" + token}
         item = ref("item", "TEST_VIRTUAL", 729)
@@ -332,6 +338,8 @@ class PlayDataTests(unittest.TestCase):
             {"MTI_AUTHORED", "MTI_TEST_SW", "MTI_TEST_KN", "MTI_TEST_SKILL0", "MTI_TEST_SKILL1"}
             <= set(updated["motions"])
         )
+        self.assertTrue({"MTI_BACK", "MTI_JUMP1", "MTI_JUMP2", "MTI_JUMP3", "MTI_JUMP4"} <= set(PLAYER_MOTIONS))
+        self.assertTrue(set(PLAYER_MOTIONS) <= set(updated["motions"]))
         if shutil.which("cc"):
             src = (
                 "typedef struct { float x,y,z; } v3;\n"
@@ -344,7 +352,7 @@ int main(void) {
            ff_spawn_specs[0].zmin==-91 && ff_spawn_specs[0].zmax==-71 && ff_spawn_specs[0].z==-83 &&
            ff_spawn_specs[0].rgn_time==43 && ff_spawn_specs[0].seconds==15 &&
            FF_SPAWN_POPULATION==7 && ff_mob_specs[0].gold_max==31 &&
-           ff_mob_specs[0].scan==7 && ff_level_specs[2].xp==179 && ff_level_specs[3].xp==83 &&
+           ff_mob_specs[0].scan==7 && ff_mob_specs[0].speed==0.115f && ff_player_spec.speed==0.123f && ff_level_specs[2].xp==179 && ff_level_specs[3].xp==83 &&
            ff_job_specs[1].id==114 && ff_skill_specs[1].range==7);
 }
 """
@@ -368,6 +376,8 @@ int main(void) {
         cases = [
             lambda p: p.docs["rgn"][-1].update(index=991),
             lambda p: p.models["bindings"]["47:931"]["motions"]["MTI_ATK1"].update(asset=None),
+            lambda p: p.models["bindings"][p.selection["player"]]["motions"].pop("MTI_JUMP4"),
+            lambda p: p.models["bindings"][p.selection["player"]]["motions"]["MTI_BACK"].update(asset=None),
             lambda p: p.tables["server", "propSkillAdd.csv"]["data"]["records"][0]["references"]["dwName"].update(
                 id=9999
             ),
