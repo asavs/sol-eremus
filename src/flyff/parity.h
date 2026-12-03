@@ -226,6 +226,27 @@ static void ff_parity_report(FlyffRuntime *s, f32 cw, f32 ch) {
   }
   sb_append_char(&b, ']');
   ff_par_line(&b);
+
+  // live monsters within 60 m for a pilot's text layer: mover id, level, position, health, whether it is
+  // chasing the player, and where it shows on screen; never part of a trace
+  sb_append_format(&b, "movers {\"kills\":%,\"target\":%,\"list\":[", fmt_u32(p->kills), fmt_i32(p->target));
+  first = true;
+  for (u32 i = 0; i < p->count && sb_remaining(&b) > 160; ++i) {
+    const FfPlayMob *m = &p->mobs[i];
+    if (m->hp <= 0 || m->state == FF_MOB_EMPTY || m->state == FF_MOB_CORPSE || ff_play_xz(m->pos, s->focus) > 60.0f * 60.0f)
+      continue;
+    f32 sp[2] = {-1, -1};
+    if (v3_dot(v3_sub(m->pos, s->camera.pos), camera_forward(&s->camera)) > 0)
+      camera_project_to_screen(s->camera.view_proj, (vec3){m->pos.x, m->pos.y + 0.8f, m->pos.z}, cw, ch, sp);
+    if (!first) sb_append_char(&b, ',');
+    sb_append_format(&b, "{\"i\":%,\"id\":%,\"level\":%,\"x\":%,\"z\":%,\"hp_pct\":%,\"chasing\":%,\"screen\":[%,%]}",
+                     fmt_u32(i), fmt_u32(m->spec->id), fmt_i32(m->level), fmt_f32_p(m->pos.x, 1), fmt_f32_p(-m->pos.z, 1),
+                     fmt_i32(m->max_hp > 0 ? m->hp * 100 / m->max_hp : 0), fmt_cstr(m->state == FF_MOB_CHASE ? "true" : "false"),
+                     fmt_i32((i32)sp[0]), fmt_i32((i32)sp[1]));
+    first = false;
+  }
+  sb_append(&b, "]}");
+  ff_par_line(&b);
   log_info("Flaris: parity end");
 }
 

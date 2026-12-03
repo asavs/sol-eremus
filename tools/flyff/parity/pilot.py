@@ -11,6 +11,9 @@ Commands, coordinates in the 1024x768 game canvas:
   drag X1 Y1 X2 Y2 [right]                       key NAME [N]    press a key N times (Escape, Enter, w, F1...)
   hold NAME MS         hold a key                type TEXT       type into the focused edit box
   wait MS              let the game run
+  state                trimmed text state (ids and numbers) plus the events since the previous state call
+  walkto X Z [STOP_M]  walk there with runner.py's route and approach (an open scenario records it)
+  attack I             click live mover I from state's movers list twice: select, then attack
   script               play ID's scripted inputs with runner.py (wall probes, timed gates, hit counts)
   replay TRACE         replay the pilot inputs of an earlier successful trace with their timing; if the
                        goal is not met afterwards, carry on by sight and the new run becomes the replay
@@ -32,6 +35,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import common  # noqa: E402
 
 
 def hud(snap):
@@ -39,6 +43,42 @@ def hud(snap):
     return {"pos": [round(p["pos"]["x"], 1), round(p["pos"]["z"], 1)], "level": p.get("level"), "hp": p.get("hp"),
             "penya": p.get("penya"), "motion": p.get("motion"), "windows": snap["windows"]["open"],
             "dialog_npc": snap["dialog"].get("npc")}
+
+
+def text_state(snap):
+    p, d, ui = snap["player"], snap["dialog"], snap["ui"]
+    movers = snap.get("movers") or {"list": [], "target": -1, "kills": None}
+    target = next((m for m in movers["list"] if m["i"] == movers["target"]), None)
+    keep = ("pos", "angle", "level", "exp", "hp", "hp_max", "mp", "mp_max", "fp", "fp_max", "motion", "dead", "penya",
+            "buffs", "buff_remaining_ms", "stats", "skill_points")
+    return {"player": {k: p[k] for k in keep if k in p},
+            "target": target and {"kind": "mover", "i": target["i"], "id": target["id"], "hp_pct": target["hp_pct"]},
+            "movers": movers["list"], "kills": movers["kills"],
+            "inventory": (snap.get("inventory") or {}).get("bag"), "taskbar": snap.get("taskbar"),
+            "quests": snap.get("quests"), "skills": snap.get("skills"),
+            "windows": {"open": snap["windows"]["open"], "rects": snap["windows"].get("rects", {})},
+            "dialog": {"npc": d.get("npc"), "keys_shown": d.get("keys_shown"), "say_ids": d.get("say_ids"),
+                       "keys": ui.get("dialog_keys"), "answers": ui.get("dialog_answers"), "close": ui.get("dialog_close")},
+            "npcs": [{"key": n["key"], "x": n["x"], "z": n["z"], "rect": n["rect"]} for n in snap["npcs"]]}
+
+
+def text_events(before, after):
+    out = [{"event": name, **args} for name, args in common.events_between(before, after)]
+    pb, pa = before["player"], after["player"]
+    if pa["hp"] < pb["hp"]:
+        out.append({"event": "hit_taken", "amount": pb["hp"] - pa["hp"]})
+    if pa["hp"] <= 0 < pb["hp"]:
+        out.append({"event": "death"})
+    mb = {m["i"]: m for m in (before.get("movers") or {}).get("list", [])}
+    for m in (after.get("movers") or {}).get("list", []):
+        if m["i"] in mb and m["hp_pct"] < mb[m["i"]]["hp_pct"]:
+            out.append({"event": "hit_dealt", "i": m["i"], "id": m["id"], "hp_pct": m["hp_pct"]})
+    kb, ka = (before.get("movers") or {}).get("kills"), (after.get("movers") or {}).get("kills")
+    if kb is not None and ka is not None and ka > kb:
+        out.append({"event": "kill", "count": ka - kb})
+    bag_b, bag_a = (before.get("inventory") or {}).get("bag") or {}, (after.get("inventory") or {}).get("bag") or {}
+    out += [{"event": "item_gained", "item": k, "count": n - bag_b.get(k, 0)} for k, n in bag_a.items() if n > bag_b.get(k, 0)]
+    return out
 
 
 def serve(args):
@@ -93,7 +133,17 @@ def serve(args):
         game.offset = (box["x"], box["y"])
         game.fresh(120)
         print(f"pilot ready on 127.0.0.1:{args.port}", flush=True)
-        cur = {"trace": None, "id": None, "t0": 0, "n": 0}
+        cur = {"trace": None, "id": None, "t0": 0, "n": 0, "prev": game.latest(), "events": []}
+
+        def on_snap(snap):
+            if cur["prev"] is not None:
+                cur["events"] += text_events(cur["prev"], snap)
+                del cur["events"][:-200]
+            cur["prev"] = snap
+            if cur["trace"]:
+                cur["trace"].snapshot(snap)
+
+        game.listener = on_snap
 
         def record(action, **extra):
             if cur["trace"]:
@@ -110,7 +160,7 @@ def serve(args):
                 trace = runner.Trace(args.output / f"{s['id']}.kaigen.{args.run_id}.trace.jsonl",
                                      dict(header, scenario_id=s["id"], client=dict(header["client"], resolution=game.latest()["ui"]["size"])))
                 trace.snapshot(game.fresh(), checkpoint=True)
-                game.listener = trace.snapshot
+                game.listener = on_snap
                 cur.update(trace=trace, id=s["id"], t0=time.monotonic())
                 return {"id": s["id"], "intent": s.get("intent"), "preconditions": s.get("preconditions"),
                         "scripted_steps": [{k: v for k, v in i.items() if k in ("action", "target", "key", "ms", "text", "note", "predicate", "x", "z")}
@@ -193,13 +243,38 @@ def serve(args):
                         page.keyboard.up(r["key"])
             elif cmd == "script":
                 runner.Runner(game, cur["trace"], shots, doc[cur["id"]], args.route).play()
-                game.listener = cur["trace"].snapshot
+                game.listener = on_snap
+            elif cmd == "state":
+                out = text_state(game.fresh())
+                out["events"], cur["events"] = cur["events"], []
+                return out
+            elif cmd == "walkto":
+                if not cur["trace"]:
+                    return {"error": "begin a scenario first; the walk is recorded in its trace"}
+                walker = runner.Runner(game, cur["trace"], shots, doc[cur["id"]], args.route)
+                ok = walker.walk_to(-1, {"action": "walk_to", "x": float(a[0]), "z": float(a[1]),
+                                         "stop_within_m": float(a[2]) if len(a) > 2 else 3.0})
+                game.listener = on_snap
+                return {"arrived": bool(ok), "ended": walker.ended, "hud": hud(game.fresh())}
+            elif cmd == "attack":
+                m = next((m for m in (game.fresh().get("movers") or {}).get("list", []) if m["i"] == int(a[0])), None)
+                if not m or m["screen"][0] < 0:
+                    return {"error": "mover not live or not on screen"}
+                for _ in range(2):
+                    m = next((x for x in (game.fresh().get("movers") or {}).get("list", []) if x["i"] == int(a[0])), m)
+                    record("click", target=f"mover:{m['id']}", button="left", x=m["screen"][0], y=m["screen"][1])
+                    page.mouse.move(ox + m["screen"][0], oy + m["screen"][1])
+                    game.pump(150)
+                    page.mouse.down()
+                    game.pump(250)
+                    page.mouse.up()
+                    game.pump(600)
             elif cmd == "end":
                 reason = a[0] if a else "completed"
-                game.listener = None
                 game.pump(1000)
                 cur["trace"].snapshot(game.fresh(), checkpoint=True)
                 cur["trace"].close()
+                cur["trace"] = None
                 line = f"{cur['id']} played in {time.monotonic() - cur['t0']:.0f} s, ended {reason}"
                 print(line, flush=True)
                 cur.update(trace=None, id=None)
