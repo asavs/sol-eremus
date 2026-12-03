@@ -125,24 +125,37 @@ class PlayerMotionTests(unittest.TestCase):
         self.assertGreater(self.v["nowalk_z"], 2.5)
 
     def test_arrival_frame_on_diagonal_click(self):
-        dest = (10.0, 9.8)
-        x = z = 0.0
+        # float steps, GetDegree's acos in whole degrees (Obj.h:287-303), and TURNMOVE void while running at the
+        # same whole degree (ActionMoverMsg.cpp:253-254)
+        dest = (f32(10.0), f32(9.8))
+        x = z = f32(0.0)
         sx, sz = x - dest[0] > 0, z - dest[1] > 0
-        angle, frames = 0.0, 0
+        angle, frames, running = 0.0, 0, False
         while True:
-            dx, dz = x - dest[0], z - dest[1]
-            h = math.radians(angle)
-            if ((dx > 0) != sx or (dz > 0) != sz) and dx * math.sin(h) + dz * math.cos(h) > 0:
+            dx, dz = f32(x - dest[0]), f32(z - dest[1])
+            h = f32(angle * (math.pi / 180))
+            if ((dx > 0) != sx or (dz > 0) != sz) and f32(dx * math.sin(h)) + f32(dz * math.cos(h)) > 0:
                 break
-            deg = math.degrees(math.atan2(-dx, -dz))
-            angle = set_angle(int(deg + 360 if deg < 0 else deg))
-            h = math.radians(angle)
-            x, z = x + math.sin(h) * SPEED, z + math.cos(h) * SPEED
+            n = f32(math.sqrt(f32(dx * dx + dz * dz)))
+            deg = f32(math.degrees(math.acos(f32(-dz / n))))
+            if f32(-dx / n) < 0:
+                deg = f32(360 - deg)
+            if not (running and int(angle) == int(deg)):
+                angle = set_angle(int(deg))
+            running = True
+            h = f32(angle * (math.pi / 180))
+            x, z = f32(x + f32(math.sin(h)) * SPEED), f32(z + f32(math.cos(h)) * SPEED)
             frames += 1
         self.assertEqual(self.v["arrival_frames"], frames)
         self.assertAlmostEqual(self.v["arrival_x"], x, places=3)
         self.assertAlmostEqual(self.v["arrival_z"], z, places=3)
         self.assertEqual(self.v["arrival_moving"], 0)
+
+    def test_turnmove_at_the_running_whole_degree_is_void(self):
+        # running at SetAngle(12) the angle is 11.997070; a click 2.1 m across and 10.1 m on asks GetDegree 11, the same whole
+        # degree, so OBJMSG_TURNMOVE returns before SetAngle (ActionMoverMsg.cpp:253-254) and 11.997070 stands
+        self.assertAlmostEqual(self.v["turnmove_running"], set_angle(12), places=5)
+        self.assertAlmostEqual(self.v["turnmove_same_degree"], set_angle(12), places=5)
 
     def test_wall_probe_is_knee_high_and_stretched(self):
         # ProcessCollisionGround probes from 0.4 m above the feet with the step times COLL_TEST_DIR 6.5 and takes back

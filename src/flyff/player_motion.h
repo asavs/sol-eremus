@@ -103,6 +103,8 @@ static void ff_motion_follow(FfMotion *m) {
   f32 len = m_sqrtf(dx * dx + dz * dz);
   f32 degrees = m_acosf(len > 0 ? -dz / len : 0) * (180.0f / M_PI);
   if (len > 0 && -dx / len < 0) degrees = 360.0f - degrees;
+  // OBJMSG_TURNMOVE is void while already running forward at the same whole degree (ActionMoverMsg.cpp:253-254)
+  if (m->move == FF_MOVE_FORWARD && (i32)m->angle == (i32)degrees) return;
   m->angle = ff_motion_angle((f32)(i32)degrees);
   m->turn = 0;
   if (m->jump == FF_JUMP_NONE) m->move = FF_MOVE_FORWARD;
