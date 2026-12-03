@@ -297,6 +297,19 @@ class PlayerMotionTests(unittest.TestCase):
         self.assertEqual(v["repress"][0], [1, 1, 1, 1])
         self.assertEqual(v["repress_focus_lost"][0], [1, 1, 1, 0])
 
+    def test_exactly_one_second_is_the_hitch_reset(self):
+        # a frame of 1000 ms or more runs one step and drops the rest (timer.cpp:504-523); 999 ms still runs 62
+        self.assertEqual(self.v["ticks_1000ms"][0], [1, 0, 62])
+
+    def test_a_standing_turn_does_not_move(self):
+        # LTURN/RTURN only change the angle (ActionMoverState.cpp:349-356): 31 steps of A or D leave X and Z at zero
+        self.assertEqual(self.v["standing_turn_xz"][0], [0, 0])
+
+    def test_space_with_a_turn_held_stops_the_turn_in_the_air(self):
+        # OBJMSG_JUMP stops the turn (ActionMoverMsg.cpp:516-519) and a turn is refused mid-jump (l.419-448), so A held
+        # through takeoff turns no further until landing
+        self.assertEqual(self.v["turn_into_jump"][0], [0, 0])
+
     def test_die_is_read_only_on_a_step_with_horizontal_motion(self):
         # ProcessCollisionGround reads the cell after Z only inside its moved branch (ActionMoverCollision.cpp:135,
         # 251-274): standing on a DIE cell or jumping in place and landing reports nothing and leaves the mover on the

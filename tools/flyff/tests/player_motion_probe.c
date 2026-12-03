@@ -157,6 +157,15 @@ int main(void) {
   m = ff_motion_start((v3){0}, 0);
   for (i32 i = 0; i <= 30; ++i) ff_motion_step(&m, (FfMotionInput){.turn = -1}, SPEED, &w);
   printf("turn_right_30 %.6f\n", m.angle);
+  printf("standing_turn_xz %.9g %.9g\n", m.pos.x, m.pos.z);
+  // A held into Space: OBJMSG_JUMP stops the turn, and the held A is refused in the air
+  m = ff_motion_start((v3){0}, 0);
+  ff_motion_step(&m, (FfMotionInput){.turn = 1}, SPEED, &w);
+  ff_motion_step(&m, (FfMotionInput){.turn = 1, .jump = true}, SPEED, &w);
+  f32 jump_angle = m.angle;
+  i32 jump_turn = m.turn;
+  for (i32 i = 0; i < 200 && m.jump != FF_JUMP_NONE; ++i) ff_motion_step(&m, (FfMotionInput){.turn = 1}, SPEED, &w);
+  printf("turn_into_jump %d %.6f\n", jump_turn, m.angle - jump_angle);
 
   m = ff_motion_start((v3){0}, 0);
   ff_motion_step(&m, (FfMotionInput){.ahead = 1}, SPEED, &w);
@@ -246,6 +255,11 @@ int main(void) {
   clock = 0;
   u32 long_frame = ff_motion_ticks(&clock, 0.9f);
   printf("ticks_900ms %u\n", long_frame);
+  clock = 0;
+  u32 second = ff_motion_ticks(&clock, 1.0f);
+  f32 after_second = clock;
+  clock = 0;
+  printf("ticks_1000ms %u %.6f %u\n", second, after_second, ff_motion_ticks(&clock, 0.999f));
 
   m = ff_motion_start((v3){0}, 0);
   clock = 0;
