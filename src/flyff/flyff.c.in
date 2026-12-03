@@ -499,6 +499,11 @@ HZ_APP_API void app_update_and_render(AppMemory *memory) {
     if (is_main_thread() && s->server) ff_town_server_frame(s->server);
     if (is_main_thread()) ecs_netcode_schedule_send(s->ecs);
   }
+  // a dedicated server draws nothing: no camera, assets, UI or renderer frame
+  if (s->dedicated) {
+    ecs_flush(s->ecs, memory->dt);
+    return;
+  }
 #else
   if (is_main_thread()) scene_step(s, memory);
 #endif

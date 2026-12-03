@@ -591,6 +591,18 @@ static FfQuestHost ff_town_host(FfTownCtx *x) {
 }
 
 // the components as the rules' state, with what a refusal puts back
+// ff_quests_on_move on the log itself: whether this position enters an active quest's patrol area not yet visited
+static b32 ff_town_patrol_due(const FfQuestLog *l, v3 pos) {
+  i32 x = (i32)pos.x, z = (i32)-pos.z;
+  for (u32 i = 0; i < l->count && i < FF_TOWN_QUESTS; ++i) {
+    const FfQuestProp *p = ff_quest_prop(l->id[i]);
+    if (p && p->patrol_world == 1 && !l->patrol[i] && x >= p->patrol[0] && x < p->patrol[2] && z >= p->patrol[1] &&
+        z < p->patrol[3])
+      return true;
+  }
+  return false;
+}
+
 static void ff_town_open(FfTownCtx *x) {
   ff_town_items_load(&x->items, x->p.purse, x->p.bank, x->p.gear);
   ff_town_quests_load(&x->quests, x->p.log, ff_town_host(x));
@@ -992,9 +1004,18 @@ ecs_system(ff_town_tick, EcsIn(FfInput), EcsInOut(FfAvatar), EcsInOut(FfBody), E
     // a bank session ends out of its banker's reach: v15 checks IsCloseNpc on every bank packet (DPSrvr.cpp:3442)
     if (p.avatar->bank_npc && !ff_town_npc_close(p.avatar->bank_npc - 1, FF_MMI_BANKING, p.body->pos))
       p.avatar->bank_npc = p.bank->open = 0;
+    b32 asked = in->seq && in->seq != p.avatar->applied;
+    if (now < p.avatar->attack_mode) p.avatar->recovery_at = now + 3;
+    // the bag, bank, gear and quest book are opened only for a request, a recovery due or a patrol area entered; an
+    // idle or walking character keeps them as they are and only its body is saved
+    if (!asked && now < p.avatar->recovery_at && !ff_town_patrol_due(p.log, p.body->pos)) {
+      tctx_temp_allocator_end(ta);
+      if (p.avatar->slot < roster->count) roster->saves[p.avatar->slot].body = *p.body;
+      if (srv) netcode_server_set_view(srv, p.avatar->connection, p.body->pos, 400.0f);
+      continue;
+    }
     ff_town_open(x);
     u32 refused = 0;
-    b32 asked = in->seq && in->seq != p.avatar->applied;
     if (asked) {
       // a swing the fight list kept stays in it only if the transaction stands
       u32 hits = x->fight->count;
