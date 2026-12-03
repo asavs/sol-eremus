@@ -187,6 +187,38 @@ class RouteTests(unittest.TestCase):
         self.assertIsNone(self.route(world, NO_OBJECTS, 12, 50, 5, 50, 0.3, shift=0))
         self.assertEqual(self.route(world, NO_OBJECTS, 14, 50, 11, 50, 0.3, shift=0), [(11.0, 50.0)])
 
+    def test_the_mover_stays_ten_metres_inside_the_world_in_z(self):
+        # ClipZ converts the bound to native z on its own (World.h:761-782): a click at native z = 5 never arrives
+        world = _world(0.0, tiles=((0, 0),))
+        self.assertIsNone(self.route(world, NO_OBJECTS, 50, 12, 50, 5, 0.3, shift=0))
+        self.assertEqual(self.route(world, NO_OBJECTS, 50, 14, 50, 11, 0.3, shift=0), [(50.0, 11.0)])
+
+    def under(self, objects, *at):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "private").mkdir()
+            (root / "private/collision.inc").write_text(objects)
+            shutil.copyfile(ROOT / "src/flyff/collision.h", root / "collision.h")
+            subprocess.run(["cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter",
+                            "-Wno-unused-function", "-isystem", str(ROOT / "hz/src"), "-I", str(root),
+                            str(Path(__file__).with_name("collision_under_probe.c")), "-lm", "-o", str(root / "probe")],
+                           check=True)
+            hit, top = subprocess.run([root / "probe", *map(str, at)], check=True, capture_output=True,
+                                      text=True).stdout.split()
+        return int(hit), float(top)
+
+    def test_support_takes_the_first_face_per_object_then_the_highest_object(self):
+        # SlideVectorUnder returns an object's first front face in its list (Object3D.cpp:1983-1999), and
+        # ProcessUnderCollision keeps the highest of those over every object (WorldIntersect.cpp:1282-1297). These
+        # boxes list their bottom before their top, so a slab 0..0.4 supports at 0 and a slab 0.1..0.2 at 0.1; together
+        # the second wins, though the first slab's top is higher
+        thick = ((0, 0, -1), (1, 0.4, 0))
+        thin = ((0, 0.1, -1), (1, 0.2, 0))
+        self.assertEqual(self.under(_boxes(thick), 0.5, 1, -0.5), (1, 0.0))
+        self.assertEqual(self.under(_boxes(thick, thin), 0.5, 1, -0.5)[0], 1)
+        self.assertAlmostEqual(self.under(_boxes(thick, thin), 0.5, 1, -0.5)[1], 0.1, places=5)
+        self.assertAlmostEqual(self.under(_boxes(thin, thick), 0.5, 1, -0.5)[1], 0.1, places=5)
+
     def over(self, objects):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
