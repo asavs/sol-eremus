@@ -1,0 +1,591 @@
+"""The layered FlyFF player: reflex code every tick, model layers (decision, sight, planner) woken by events.
+
+  python3 tools/flyff/player/player.py run --side kaigen --port 8765 --run DIR --scenarios S.json --scenario S390-TOWN-BUFF-PANG
+  python3 tools/flyff/player/player.py dry-run FEED.jsonl --run DIR [--scenarios S.json --goal TEXT]
+  python3 tools/flyff/player/player.py wait DIR --layer decision|sight|planner [--timeout 25]
+  python3 tools/flyff/player/player.py policy DIR --set JSON [--answers N]
+  python3 tools/flyff/player/player.py plan DIR --set JSON [--answers N]
+  python3 tools/flyff/player/player.py act DIR CMD [ARGS...]          (sight's inputs; recorded as a replay draft)
+  python3 tools/flyff/player/player.py sight DIR done|failed [--answers N]
+  python3 tools/flyff/player/player.py status DIR
+"""
+
+import argparse
+import json
+import math
+import sys
+import time
+from collections import Counter
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+
+from interface import INPUTS, CliSide, FeedSide, HttpSide, KaigenSide, State  # noqa: E402
+from layers import (KNOWN_WINDOWS, LAYERS, AgentProvider, DirectProvider, Queue, ScriptedProvider,  # noqa: E402
+                    TypeSafeProvider, holds, subgoal)
+from policy import DEFAULT_POLICY, RunDir, avoided, check_policy  # noqa: E402
+
+EAT_COOLDOWN_S = 2.6
+ATTACK_EVERY_S = 2.5
+WALK_STEP_M = 12.0
+SIGHT_TIMEOUT_S = 240
+PLANNER_EVERY_S = 300
+
+
+def places_from(scenarios):
+    """Named world spots the planner and obligations use: every NPC and spawn the scenario file places."""
+    out = {}
+    for s in scenarios:
+        npc = s.get("npc") or {}
+        if npc.get("character") and npc.get("pos"):
+            out[npc["character"]] = [npc["pos"][0], npc["pos"][-1]]
+        q = s.get("quest") or {}
+        for who, pos in ((q.get("begin_npc"), q.get("begin_npc_pos")), (q.get("end_npc"), q.get("end_npc_pos"))):
+            if who and pos:
+                out[who] = [pos[0], pos[-1]]
+        sp = (s.get("spawn") or {}).get("largest_region")
+        if sp and s["spawn"].get("mover"):
+            out[f"spawn:{s['spawn']['mover']}"] = [sp["x"], sp["z"], s["spawn"].get("level")]
+    out.setdefault("buff", out.get("MaFl_Helper_ver12"))
+    out.setdefault("food", out.get("MaFl_Losha"))
+    return {k: v for k, v in out.items() if v}
+
+
+class Engine:
+    """Every tick: obligations and reflexes in code; wake a model layer only on the events that call for it."""
+
+    def __init__(self, side, run, providers, places=None, goal=None, scenario=None, clock=time.monotonic):
+        self.side, self.run, self.providers, self.clock = side, run, providers, clock
+        self.places, self.goal, self.scenario = places or {}, goal, scenario
+        self.policy = check_policy(run.read("policy.json") or {})
+        self.queue = Queue(self.places)
+        self.n = len(run.lines("triggers.jsonl"))
+        self.pending = {l: None for l in LAYERS}
+        self.sent_at = {}
+        self.stats = {"reflex": Counter(), "calls": Counter(), "latency_ms": {l: [] for l in LAYERS}, "deaths": 0,
+                      "inputs": Counter(), "triggers": Counter()}
+        self.last = {"eat": -99.0, "attack": -99.0, "planner": None}
+        self.seen_kinds, self.seen_windows = set(), set()
+        self.hp_crossings, self.prev = [], None
+        self.sight_owner, self.walk = None, {"stalls": 0, "from": None, "target": None}
+        self.tried_replay, self.idle_since, self.done = set(), None, None
+        self.batch, self.announced = [], None
+
+    # -- plumbing --
+    def log(self, layer, what, **kw):
+        self.run.append("log.jsonl", dict(t=round(self.clock(), 3), layer=layer, what=what, **kw))
+
+    def send(self, layer, cmd, *args):
+        self.stats["inputs"][layer] += 1
+        self.log(layer, "input", cmd=cmd, args=[str(a) for a in args])
+        return self.side.call(cmd, *args)
+
+    def context(self, s, layer, g):
+        c = {"state": s.brief(), "subgoal": g, "policy": self.policy}
+        if layer == "planner":
+            c.update(goal=self.goal, scenario=self.scenario, places=self.places, queue=self.queue.items,
+                     attempts=self.queue.attempts, replays=sorted(p.stem for p in self.run.p("replays").glob("*.json") if p.stem != "draft"))
+        if layer == "sight":
+            c.update(owner=self.sight_owner, replay_key=(g or {}).get("args", {}).get("replay") or (g or {}).get("key"))
+        return c
+
+    def wake(self, layer, reason, s, g, **detail):
+        """Post a trigger to a model layer. Decision triggers raised in one tick go out as one trigger at its end;
+        sight and the planner take one outstanding trigger at a time."""
+        if layer == "decision":
+            self.batch.append((reason, detail))
+            return True
+        if self.pending[layer] is not None and self.clock() - self.sent_at.get(self.pending[layer], 0) < SIGHT_TIMEOUT_S:
+            return False
+        return self.post(layer, reason, s, g, **detail)
+
+    def flush(self, s, g):
+        if not self.batch:
+            return
+        reasons = [r for r, _ in self.batch]
+        detail = {k: v for _, d in self.batch for k, v in d.items()}
+        self.batch = []
+        self.post("decision", reasons[0], s, g, reasons=reasons, **detail)
+
+    def post(self, layer, reason, s, g, **detail):
+        self.n += 1
+        trig = {"n": self.n, "layer": layer, "reason": reason, "t": time.time(), "detail": detail}
+        self.pending[layer], self.sent_at[self.n] = self.n, self.clock()
+        self.last[layer] = self.clock()
+        self.stats["calls"][layer] += 1
+        self.stats["triggers"][f"{layer}:{reason}"] += 1
+        self.log(layer, "wake", n=self.n, reason=reason, **detail)
+        self.providers[layer].post(layer, trig, self.context(s, layer, g))
+        return True
+
+    def collect(self, s):
+        for layer in LAYERS:
+            r = self.providers[layer].poll(layer)
+            if r is None:
+                continue
+            n = r.get("answers")
+            if n in self.sent_at:
+                self.stats["latency_ms"][layer].append(int((self.clock() - self.sent_at.pop(n)) * 1000))
+            if self.pending[layer] == n or n is None:
+                self.pending[layer] = None
+            if "policy" in r:
+                self.policy = check_policy({k: v for k, v in r["policy"].items()})
+                self.log("decision", "policy", answers=n, version=r["policy"].get("version"))
+            elif "plan" in r:
+                plan = r["plan"]
+                if plan.get("done"):
+                    self.done = plan.get("result") or "completed"
+                self.queue.load(plan, s)
+                self.log("planner", "plan", answers=n, subgoals=[g["key"] for g in self.queue.items])
+            elif "sight" in r:
+                self.end_sight(s, r["sight"])
+
+    # -- sight ownership --
+    def start_sight(self, s, g, reason, **detail):
+        if self.sight_owner:
+            return
+        key = (g or {}).get("args", {}).get("replay") or (g or {}).get("key") or reason
+        self.sight_owner = {"key": key, "since": self.clock(), "reason": reason, "subgoal": g}
+        self.run.write("owner.json", {"owner": "sight", "key": key, "reason": reason, "subgoal": g})
+        self.run.write("replays/draft.json", {"key": key, "inputs": []})
+        self.post("sight", reason, s, g, **detail)
+
+    def end_sight(self, s, result):
+        own, self.sight_owner = self.sight_owner, None
+        self.run.write("owner.json", {"owner": None})
+        if own is None:
+            return
+        g = own["subgoal"]
+        ok = result == "done" and (not g or not g.get("until") or holds(g["until"], s, self.queue.base))
+        draft = self.run.read("replays/draft.json") or {}
+        if ok and draft.get("inputs"):
+            self.run.write(f"replays/{own['key']}.json", draft)
+            self.log("sight", "replay_saved", key=own["key"], inputs=len(draft["inputs"]))
+        self.log("sight", "released", result=result, ok=ok)
+        if not ok and g:
+            self.queue.fail(g["key"])
+            self.wake("planner", "subgoal_failed", s, None, key=g["key"])
+
+    # -- reflexes: code only, no model --
+    def food_slot(self, s):
+        if self.policy.get("food_key"):
+            return self.policy["food_key"]
+        want = f"item:{self.policy['food']}"
+        return next((slot for slot, v in s.taskbar.items() if v == want), None)
+
+    def reflex(self, s, g):
+        """The first reflex that fires this tick, as (name, cmd, args), or None."""
+        now = self.clock()
+        if s.dead:
+            if not self.queue.items or self.queue.items[0]["key"] != "revive":
+                self.stats["deaths"] += 1
+                self.queue.items.insert(0, subgoal("revive", "ui", {"alive": True}, replay="revive"))
+                return ("death", None, ())
+            return None
+        slot = self.food_slot(s)
+        have = s.bag.get(self.policy["food"], 1 if not s.bag else 0)
+        if s.hp_frac < self.policy["eat_hp"] and slot and have and now - self.last["eat"] >= EAT_COOLDOWN_S:
+            self.last["eat"] = now
+            return ("eat", "key", (slot,))
+        hostile = [m for m in s.movers if m.get("targeting")]
+        if s.hp_frac < self.policy["flee_hp"] and hostile and not (slot and have):
+            return ("flee", *self.flee_step(s, hostile))
+        if self.prev is not None and s.dialog_npc and not self.prev.dialog_npc and g and g["do"] in ("travel", "hunt"):
+            self.queue.items.insert(0, subgoal(f"close:{s.dialog_npc}", "ui", {"dialog_npc": None}, replay="close_dialog"))
+            return ("halt_for_dialog", None, ())
+        t = s.target
+        if (t.get("kind") == "mover" and (t.get("hp_pct") or 0) > 0 and g and g["do"] == "hunt"
+                and not avoided(self.policy, {"key": t.get("key")}, s.level) and s.motion != "attack"
+                and now - self.last["attack"] >= ATTACK_EVERY_S):
+            m = next((m for m in s.movers if m.get("i") == t.get("i") or m.get("key") == t.get("key")), None)
+            if m:
+                self.last["attack"] = now
+                return ("keep_attacking", *self.attack_cmd(m))
+        return None
+
+    def attack_cmd(self, m):
+        if "attack" in self.side.aids and m.get("i") is not None:
+            return ("attack", (m["i"],))
+        if m.get("screen"):
+            return ("double", tuple(int(c) for c in m["screen"][:2]))
+        return (None, ())
+
+    def flee_step(self, s, hostile):
+        px, pz = s.pos
+        if self.policy.get("safe"):
+            return ("walkto", tuple(self.waypoint(s, *self.policy["safe"][:2])) + (2,))
+        hx = sum(m["pos"]["x"] for m in hostile) / len(hostile)
+        hz = sum(m["pos"]["z"] for m in hostile) / len(hostile)
+        d = math.hypot(px - hx, pz - hz) or 1
+        return ("walkto", (round(px + (px - hx) / d * WALK_STEP_M, 1), round(pz + (pz - hz) / d * WALK_STEP_M, 1), 1))
+
+    # -- aids: one bounded step per tick --
+    def waypoint(self, s, x, z):
+        d = s.dist(x, z)
+        if d <= WALK_STEP_M:
+            return (round(x, 1), round(z, 1))
+        px, pz = s.pos
+        return (round(px + (x - px) / d * WALK_STEP_M, 1), round(pz + (z - pz) / d * WALK_STEP_M, 1))
+
+    def walk_step(self, s, g, x, z, within):
+        if s.dist(x, z) <= within:
+            return None
+        w = self.walk
+        if w["target"] != (x, z):
+            w.update(target=(x, z), stalls=0, from_d=None)
+        d = s.dist(x, z)
+        if w.get("from_d") is not None and w["from_d"] - d < 1.0:
+            w["stalls"] += 1
+            if w["stalls"] == 3:
+                self.wake("decision", "walk_stall", s, g, to=[x, z], dist=round(d, 1))
+            if w["stalls"] >= 6:
+                w["stalls"] = 0
+                self.start_sight(s, g, "walk_stall", to=[x, z])
+                return None
+        else:
+            w["stalls"] = 0
+        w["from_d"] = d
+        if "walkto" in self.side.aids:
+            return ("walk", "walkto", self.waypoint(s, x, z) + (max(1, min(within, 3)),))
+        return ("walk", "hold", ("w", 700))
+
+    def aid_step(self, s, g):
+        a = g.get("args") or {}
+        if g["do"] == "travel":
+            return self.walk_step(s, g, a["x"], a["z"], a.get("within", 3))
+        if g["do"] == "hunt":
+            if s.target.get("kind") == "mover" and (s.target.get("hp_pct") or 0) > 0:
+                return None
+            kinds = self.policy.get("targets") or ([a["kind"]] if a.get("kind") else [])
+            pool = [m for m in s.movers if (not kinds or m.get("key") in kinds) and (m.get("hp_pct") or 0) > 0
+                    and not avoided(self.policy, m, s.level)]
+            if pool:
+                self.idle_since = None
+                m = min(pool, key=lambda m: (not m.get("targeting"), kinds.index(m["key"]) if m.get("key") in kinds else 99,
+                                             s.dist(m["pos"]["x"], m["pos"]["z"])))
+                cmd, args = self.attack_cmd(m)
+                return ("engage", cmd, args) if cmd else None
+            spot = [a["x"], a["z"]] if "x" in a else (self.places.get(f"spawn:{a.get('kind')}") or [None])[:2]
+            if spot[0] is not None and s.dist(*spot) > 20:
+                return self.walk_step(s, g, spot[0], spot[1], 15)
+            self.idle_since = self.idle_since or self.clock()
+            if self.clock() - self.idle_since > 20:
+                self.idle_since = None
+                self.wake("decision", "no_target", s, g)
+            return None
+        if g["do"] == "ui":
+            at = a.get("at")
+            if at and s.dist(at[0], at[1]) > a.get("within", 4):
+                return self.walk_step(s, g, at[0], at[1], a.get("within", 4) - 1)
+            key = a.get("replay") or g["key"]
+            path = self.run.p(f"replays/{key}.json")
+            if path.exists() and key not in self.tried_replay:
+                self.tried_replay.add(key)
+                return ("replay", "replay_file", (str(path),))
+            self.start_sight(s, g, "replay_failed" if key in self.tried_replay else "unsolved_step", key=key)
+            return None
+        raise ValueError(f"unknown sub-goal kind {g['do']}")
+
+    def play_replay(self, path):
+        rec = json.loads(Path(path).read_text())
+        for inp in rec["inputs"]:
+            if inp.get("dt_ms"):
+                self.send("replay", "wait", inp["dt_ms"])
+            self.send("replay", inp["cmd"], *inp["args"])
+
+    # -- the tick --
+    def tick(self):
+        s = self.side.state()
+        self.collect(s)
+        for e in s.events:
+            if e.get("event") in ("death", "die"):
+                self.log("engine", "event", event="death")
+        inserted = self.queue.oblige(s, self.policy)
+        for key in inserted:
+            self.log("planner", "obligation", key=key)
+        g, ended = self.queue.current(s)
+        for key in ended:
+            self.log("engine", "subgoal_end", key=key)
+            self.wake("planner", "subgoal_end", s, g, key=key)
+        if g is not None and g["key"] != self.announced:
+            self.announced = g["key"]
+            self.wake("decision", "subgoal_start", s, g, key=g["key"])
+        if g is None and not self.done:
+            if self.last["planner"] is None or not self.pending["planner"]:
+                self.wake("planner", "start" if self.last["planner"] is None else "queue_empty", s, None)
+        elif self.last["planner"] is not None and self.clock() - self.last["planner"] > PLANNER_EVERY_S:
+            self.wake("planner", "timer", s, g)
+        self.watch(s, g)
+        if self.sight_owner:
+            if self.clock() - self.sight_owner["since"] > SIGHT_TIMEOUT_S:
+                self.end_sight(s, "failed")
+            elif s.hp_frac < self.policy["eat_hp"] and self.food_slot(s) and self.clock() - self.last["eat"] >= EAT_COOLDOWN_S:
+                self.last["eat"] = self.clock()
+                self.stats["reflex"]["eat"] += 1
+                self.send("reflex", "key", self.food_slot(s))
+            self.flush(s, g)
+            self.prev = s
+            return s
+        r = self.reflex(s, g)
+        if r:
+            name, cmd, args = r
+            self.stats["reflex"][name] += 1
+            self.log("reflex", name)
+            if cmd:
+                self.send("reflex", cmd, *args)
+        elif g is not None:
+            step = self.aid_step(s, g)
+            if step:
+                name, cmd, args = step
+                self.stats["reflex"][f"aid:{name}"] += 1
+                if cmd == "replay_file":
+                    self.play_replay(args[0])
+                elif cmd:
+                    self.send("aid", cmd, *args)
+        if self.policy.get("escalate") and not self.sight_owner:
+            self.policy["escalate"] = False
+            self.start_sight(s, g, "decision_escalated")
+        self.flush(s, g)
+        self.prev = s
+        return s
+
+    def watch(self, s, g):
+        """Event detectors that wake the decision or sight layer; nothing here calls a model directly."""
+        known = KNOWN_WINDOWS | set(self.policy.get("known_windows") or [])
+        for w in s.windows:
+            if w not in known and w not in self.seen_windows:
+                self.seen_windows.add(w)
+                self.start_sight(s, g, "unknown_window", window=w)
+        for m in s.movers:
+            k = m.get("key")
+            if k and k not in self.seen_kinds:
+                self.seen_kinds.add(k)
+                if k not in (self.policy.get("targets") or []) and not any(r.get("kind") == k for r in self.policy.get("avoid") or []):
+                    self.wake("decision", "unknown_kind", s, g, kind=k, level=m.get("level"))
+        if self.prev is not None:
+            lost = set(self.prev.buffs) - set(s.buffs)
+            if lost:
+                self.wake("decision", "buff_expired", s, g, buffs=sorted(lost))
+            if self.prev.hp_frac >= self.policy["eat_hp"] > s.hp_frac:
+                now = self.clock()
+                self.hp_crossings = [t for t in self.hp_crossings if now - t < 60] + [now]
+                if len(self.hp_crossings) >= 2:
+                    self.hp_crossings = []
+                    self.wake("decision", "hp_crossed_twice", s, g, hp=s.hp)
+
+    def summary(self):
+        return {"calls": dict(self.stats["calls"]), "reflex": dict(self.stats["reflex"]), "deaths": self.stats["deaths"],
+                "inputs": dict(self.stats["inputs"]), "triggers": dict(self.stats["triggers"]),
+                "latency_ms": {l: sorted(v) for l, v in self.stats["latency_ms"].items()}}
+
+
+class RecordingSide:
+    """Sight's hands: forwards one input to the side and appends it to the replay draft with its gap."""
+
+    def __init__(self, side, run):
+        self.side, self.run = side, run
+
+    def act(self, cmd, args):
+        draft = self.run.read("replays/draft.json") or {"inputs": []}
+        now = time.time()
+        if cmd in INPUTS and cmd != "wait":
+            last = draft.get("last_t")
+            draft["inputs"].append({"cmd": cmd, "args": list(args), "dt_ms": int((now - last) * 1000) if last else 0})
+            draft["last_t"] = now
+            self.run.write("replays/draft.json", draft)
+        return self.side.call(cmd, *args)
+
+
+def make_side(a):
+    names = json.loads(Path(a.names).read_text()) if getattr(a, "names", None) else None
+    if a.side == "kaigen":
+        return KaigenSide(a.port, names=names)
+    if a.side == "http":
+        return HttpSide(a.port, aids=tuple(filter(None, (a.aids or "").split(","))))
+    if a.side == "cli":
+        return CliSide(a.cli.split(), aids=tuple(filter(None, (a.aids or "").split(","))))
+    raise SystemExit(f"unknown side {a.side}")
+
+
+def make_providers(a, run):
+    agent = AgentProvider(run)
+    out = {l: agent for l in LAYERS}
+    if a.decision == "typesafe":
+        out["decision"] = TypeSafeProvider(budget_usd=a.budget_usd)
+    elif a.decision.startswith("direct:"):
+        prompt = (HERE / "briefs" / "decision.md").read_text()
+        out["decision"] = DirectProvider(a.decision[7:], prompt=prompt)
+    return out
+
+
+def play(engine, budget_s, hz=4):
+    t0 = time.monotonic()
+    while not engine.done and time.monotonic() - t0 < budget_s:
+        t = time.monotonic()
+        engine.tick()
+        time.sleep(max(0, 1 / hz - (time.monotonic() - t)))
+    return engine.done or "gave_up"
+
+
+def load_scenarios(path):
+    return json.loads(Path(path).read_text())["scenarios"] if path else []
+
+
+def cmd_run(a):
+    run = RunDir(a.run)
+    scen = load_scenarios(a.scenarios)
+    side = make_side(a)
+    scenario = next((s for s in scen if s["id"] == a.scenario), None)
+    goal = a.goal or (scenario or {}).get("intent")
+    if scenario:
+        side.call("begin", scenario["id"])
+    eng = Engine(side, run, make_providers(a, run), places_from(scen), goal=goal,
+                 scenario={k: scenario.get(k) for k in ("id", "intent", "inputs", "expected", "npc", "quest", "spawn")} if scenario else None)
+    t0 = time.monotonic()
+    result = play(eng, a.budget)
+    if scenario:
+        side.call("end", "completed" if result == "completed" else "gave_up")
+    summ = dict(eng.summary(), result=result, seconds=round(time.monotonic() - t0), scenario=a.scenario)
+    run.write("summary.json", summ)
+    print(json.dumps(summ))
+
+
+def cmd_dry_run(a):
+    run = RunDir(a.run)
+    scen = load_scenarios(a.scenarios)
+    side = FeedSide(a.feed)
+    providers = make_providers(a, run) if a.decision != "stub" else {l: p for p in [ScriptedProvider()] for l in LAYERS}
+    clock = {"t": 0.0}
+    eng = Engine(side, run, providers, places_from(scen), goal=a.goal, clock=lambda: clock["t"])
+    if a.plan:
+        eng.queue.load(json.loads(Path(a.plan).read_text()), side.state())
+        side.i = 0
+        eng.last["planner"] = 0.0
+    while not side.done:
+        eng.tick()
+        clock["t"] += 0.25
+    summ = dict(eng.summary(), result="dry_run", ticks=side.i, inputs_sent=len(side.sent))
+    run.write("summary.json", summ)
+    print(json.dumps(summ))
+
+
+def cmd_wait(a):
+    """Block until a trigger for this layer arrives after the layer's cursor; print it with its context."""
+    run = RunDir(a.dir)
+    cur_name = f"cursor.{a.layer}.json"
+    seen = (run.read(cur_name) or {}).get("n", 0)
+    deadline = time.monotonic() + a.timeout
+    while True:
+        new = [t for t in run.lines("triggers.jsonl") if t["layer"] == a.layer and t["n"] > seen]
+        if new:
+            t = new[-1]
+            run.write(cur_name, {"n": t["n"]})
+            print(json.dumps({"trigger": t, "skipped": len(new) - 1, "context": run.read(f"context.{a.layer}.json")}))
+            return
+        if (run.read("summary.json") or {}).get("result"):
+            print(json.dumps({"finished": run.read("summary.json")}))
+            return
+        if time.monotonic() > deadline:
+            print(json.dumps({"trigger": None}))
+            return
+        time.sleep(0.2)
+
+
+def cmd_policy(a):
+    run = RunDir(a.dir)
+    base = {k: v for k, v in (run.read("policy.json") or DEFAULT_POLICY).items() if k not in ("version", "answers", "written_by", "t")}
+    new = check_policy(dict(base, **json.loads(a.set)))
+    print(json.dumps(run.bump("policy.json", new, "decision", a.answers)))
+
+
+def cmd_plan(a):
+    run = RunDir(a.dir)
+    plan = json.loads(a.set)
+    for g in plan.get("subgoals") or []:
+        if not {"key", "do"} <= set(g) or g["do"] not in ("travel", "hunt", "ui"):
+            raise SystemExit(f"bad sub-goal {g}")
+        holds(g.get("until") or {}, State({}), {})
+    print(json.dumps(run.bump("plan.json", plan, "planner", a.answers)))
+
+
+def cmd_act(a):
+    run = RunDir(a.dir)
+    if (run.read("owner.json") or {}).get("owner") != "sight":
+        raise SystemExit("sight does not own input now; wait for a sight trigger")
+    print(json.dumps(RecordingSide(make_side(a), run).act(a.cmd, a.args)))
+
+
+def cmd_sight(a):
+    run = RunDir(a.dir)
+    run.append("sight.jsonl", {"result": a.result, "answers": a.answers, "t": time.time()})
+    print(json.dumps({"ok": True}))
+
+
+def cmd_status(a):
+    run = RunDir(a.dir)
+    print(json.dumps({"policy": run.read("policy.json"), "plan": run.read("plan.json"), "owner": run.read("owner.json"),
+                      "summary": run.read("summary.json"), "triggers": run.lines("triggers.jsonl")[-5:]}, indent=1))
+
+
+def side_args(p):
+    p.add_argument("--side", default="kaigen", choices=["kaigen", "http", "cli"])
+    p.add_argument("--port", type=int, default=8765)
+    p.add_argument("--cli", help="command prefix for --side cli, e.g. 'python ctl.py'")
+    p.add_argument("--aids", help="comma list of optional aids the side supports (http/cli)")
+    p.add_argument("--names", help="JSON mapping numeric mover id to MI_* symbol (local, never committed)")
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    sub = ap.add_subparsers(dest="mode", required=True)
+    p = sub.add_parser("run")
+    side_args(p)
+    p.add_argument("--run", required=True)
+    p.add_argument("--scenarios")
+    p.add_argument("--scenario")
+    p.add_argument("--goal")
+    p.add_argument("--budget", type=float, default=3600)
+    p.add_argument("--decision", default="agent", help="agent | typesafe | direct:MODEL")
+    p.add_argument("--budget-usd", type=float, default=0.5)
+    p.set_defaults(fn=cmd_run)
+    p = sub.add_parser("dry-run")
+    p.add_argument("feed")
+    p.add_argument("--run", required=True)
+    p.add_argument("--scenarios")
+    p.add_argument("--goal")
+    p.add_argument("--plan", help="a plan JSON to start from instead of waking the planner")
+    p.add_argument("--decision", default="stub", help="stub | agent | typesafe | direct:MODEL")
+    p.add_argument("--budget-usd", type=float, default=0.1)
+    p.set_defaults(fn=cmd_dry_run)
+    p = sub.add_parser("wait")
+    p.add_argument("dir")
+    p.add_argument("--layer", required=True, choices=LAYERS)
+    p.add_argument("--timeout", type=float, default=25)
+    p.set_defaults(fn=cmd_wait)
+    for name, fn in (("policy", cmd_policy), ("plan", cmd_plan)):
+        p = sub.add_parser(name)
+        p.add_argument("dir")
+        p.add_argument("--set", required=True)
+        p.add_argument("--answers", type=int)
+        p.set_defaults(fn=fn)
+    p = sub.add_parser("act")
+    p.add_argument("dir")
+    side_args(p)
+    p.add_argument("cmd")
+    p.add_argument("args", nargs="*")
+    p.set_defaults(fn=cmd_act)
+    p = sub.add_parser("sight")
+    p.add_argument("dir")
+    p.add_argument("result", choices=["done", "failed"])
+    p.add_argument("--answers", type=int)
+    p.set_defaults(fn=cmd_sight)
+    p = sub.add_parser("status")
+    p.add_argument("dir")
+    p.set_defaults(fn=cmd_status)
+    a = ap.parse_args(argv)
+    a.fn(a)
+
+
+if __name__ == "__main__":
+    main()
