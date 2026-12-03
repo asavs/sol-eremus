@@ -23,9 +23,9 @@ class EquipmentFixture:
             "sourceRoot": "client", "source": "rig", "decoded": "chr"}}}
         self.docs = {}
         self.drops = {"drops": {"monsters": {"MI_TEST": {"symbol": "MI_TEST", "items": [
-            {"item": {"id": 101, "symbol": "blade"}}], "questItems": [{"item": {"id": 102, "symbol": "fist"}}]},
+            {"item": {"id": 101, "symbol": "blade"}}], "questItems": [{"item": {"id": 102, "symbol": "fist"}}], "kinds": []},
             "MI_OTHER": {"symbol": "MI_OTHER", "items": [{"item": {"id": 103, "symbol": "II_GOLD_SEED1"}}],
-                         "questItems": []}}}}
+                         "questItems": [], "kinds": []}}}}
         for n, symbol in enumerate(["blade", "fist", *(f"II_GOLD_SEED{i}" for i in range(1, 5))], start=101):
             key = {"domain": "item", "symbol": symbol, "id": n}
             kind = "IK3_SWD" if symbol == "blade" else "IK3_KNUCKLEHAMMER"
@@ -39,8 +39,16 @@ class EquipmentFixture:
                                                         "geometry": symbol, "variants": [{"asset": ref}]}
             self.docs[symbol] = {"source": symbol, "bounds": [-1, 0, -1, 1, 2, 1]}
         items = {"data": {"columns": cols, "records": records}}
-        self.tables = {("server", "propItem.txt"): items, ("client", "propItem.txt"): items,
-                       ("server", "define.h"): {"data": {"symbols": {"OT_ITEM": 8}}}}
+        movers = {"columns": ["dwLevel"], "records": [
+            {"key": {"domain": "mover", "symbol": symbol, "id": n}, "references": {}, "values": [1]}
+            for n, symbol in enumerate(["MI_TEST", "MI_OTHER"], start=1)]}
+        def parsed(category, data):
+            return {"category": category, "status": "parsed", "data": data}
+        self.tables = {("server", "propItem.txt"): parsed("items", items["data"]), ("client", "propItem.txt"): items,
+                       ("server", "define.h"): {"data": {"symbols": {"OT_ITEM": 8}}},
+                       ("server", "propMover.txt"): parsed("movers", movers),
+                       ("server", "propDropEvent.inc"): parsed("eventDrops", {"tokens": []}),
+                       ("server", "except.txt"): parsed("regionalExceptions", {"records": []})}
         self.models["bindings"]["9:7"] = {"chrSource": "rig", "parts": {"Body": {
             "asset": "carrier.glb", "chrSource": "rig", "motionBinding": "9:7"}}}
         native = [0, 0, -1, 0, 0, 1, 0, 0, 1, 0, 0, 0, 2, 3, 4, 1]

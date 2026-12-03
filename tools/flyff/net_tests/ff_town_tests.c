@@ -1685,7 +1685,7 @@ void test_ff_town_loot(void) {
     FfMobSpec m = ff_mob_specs[0];
     m.max_item = 2;
     u64 rng = 1;
-    u32 n = ff_town_loot(&rng, 0, &m, rows, 5, 7, out);
+    u32 n = ff_town_loot(&rng, 0, &m, rows, 5, NULL, 0, 7, out);
     test_check_true(n == 4 && !out[0].item && out[0].amount >= 6 && out[0].amount <= 8);
     test_check_true(out[1].item == 11 && out[1].amount >= 1 && out[1].amount <= 3 && out[2].item == 12 && out[3].item == 13);
     // the Small Aibatt's own rows: Penya 6-9 every time a gate passes, a Twinklestone on 13.97% of the words
@@ -1697,7 +1697,8 @@ void test_ff_town_loot(void) {
       i32 passed = 0, gems = 0;
       b32 bounded = true;
       for (i32 i = 0; i < 20000; ++i) {
-        u32 k = ff_town_loot(&rng, gap, &ff_mob_specs[0], ff_mobdrop_specs, FF_MOBDROP_SPEC_COUNT, 0, out);
+        u32 k = ff_town_loot(&rng, gap, &ff_mob_specs[0], ff_mobdrop_specs, FF_MOBDROP_SPEC_COUNT, ff_mobkind_specs,
+                             FF_MOBKIND_SPEC_COUNT, 0, out);
         passed += k > 0;
         for (u32 j = 0; j < k; ++j) {
           if (!out[j].item) bounded = bounded && j == 0 && out[j].amount >= lo && out[j].amount <= hi;
@@ -2064,10 +2065,54 @@ void test_ff_town_drop_rows(void) {
     };
     for (u32 v = 0; v < ARRAY_SIZE(want); ++v) {
       rng = want[v].seed;
-      u32 n = ff_town_loot(&rng, want[v].delta, &ff_mob_specs[0], ff_mobdrop_specs, FF_MOBDROP_SPEC_COUNT, 0, out);
+      u32 n = ff_town_loot(&rng, want[v].delta, &ff_mob_specs[0], ff_mobdrop_specs, FF_MOBDROP_SPEC_COUNT,
+                           ff_mobkind_specs, FF_MOBKIND_SPEC_COUNT, 0, out);
       test_check_true(n == want[v].n);
       for (u32 i = 0; i < n && i < 3; ++i) test_check_true(out[i].item == want[v].item[i] && out[i].amount == want[v].amount[i]);
       if (want[v].after) test_check_true(rng == want[v].after);
+    }
+    tctx_temp_allocator_end(ta);
+  }
+  lane_sync();
+}
+
+// MI_LAWOLF1's DropKind rows (Mover.cpp:7939-8072) against words of the retail generator computed from pack v3 apart
+// from the port (dwCorrectionValue 13, m_adwExpDropLuck, m_anIndex[13] = 3): with its DropItem rows left out, the gate,
+// GetAt and Penya draws, then per row a candidate, an ability option 0-10 and a luck draw for it and each lower one,
+// and GenRandomOptItem's two draws after a weapon or armour drops
+void test_ff_town_drop_kind(void) {
+  if (is_main_thread()) {
+    i32 wolf = -1;
+    for (u32 i = 0; i < FF_MOB_SPEC_COUNT; ++i)
+      if (ff_mob_specs[i].id == 36u) wolf = (i32)i;
+    test_check_true(wolf >= 0);
+    const FfMobSpec *m = &ff_mob_specs[wolf];
+    test_check_true(m->level == 13 && m->correction == 13 && m->random_opts == 4 && !m->unowned && !m->kind_once);
+    u32 parmil = ff_item_id("II_WEA_SWO_PARMIL"), rows = 0;
+    b32 sword = false;
+    for (u32 i = 0; i < FF_MOBKIND_SPEC_COUNT; ++i) {
+      if (ff_mobkind_specs[i].spec != wolf) continue;
+      ++rows;
+      sword = sword || (ff_mobkind_specs[i].item == parmil && ff_mobkind_specs[i].kind == 0 &&
+                        ff_mobkind_specs[i].luck == 9 && ff_mobkind_specs[i].option == 1);
+    }
+    test_check_true(rows == 9 && sword && ff_luck_specs[9 * 11].chance == 95454545u);
+    TempAllocator ta = tctx_temp_allocator_begin(NULL);
+    FfGround *out = ALLOC_ARRAY(&ta.allocator, FfGround, FF_MOBKIND_SPEC_COUNT + 1);
+    struct { u64 seed; u32 n; CString item[2]; i32 penya; u64 after; } want[] = {
+      {1, 2, {"II_ARM_F_VAG_HELMET03"}, 28, 1964990155u},
+      {2, 1, {0}, 25, 3874278506u},
+      {12, 2, {"II_ARM_M_VAG_HELMET03"}, 25, 850558586u},
+      {20, 2, {"II_ARM_ARM_SHI_ROUND"}, 27, 2980367886u},
+      {73, 2, {"II_WEA_AXE_RODNEY"}, 26, 3209928201u},  // ability option +1
+      {99, 3, {"II_ARM_F_VAG_HELMET03", "II_ARM_M_VAG_SUIT03"}, 30, 905661424u},
+    };
+    for (u32 v = 0; v < ARRAY_SIZE(want); ++v) {
+      u64 rng = want[v].seed;
+      u32 n = ff_town_loot(&rng, 0, m, NULL, 0, ff_mobkind_specs, FF_MOBKIND_SPEC_COUNT, wolf, out);
+      test_check_true(n == want[v].n && !out[0].item && out[0].amount == want[v].penya && rng == want[v].after);
+      for (u32 i = 1; i < n && i < 3; ++i)
+        test_check_true(out[i].item == ff_item_id(want[v].item[i - 1]) && out[i].amount == 1);
     }
     tctx_temp_allocator_end(ta);
   }

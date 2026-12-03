@@ -23,7 +23,8 @@ SCHEMA = {
         "unsigned": "id item_id",
         "const char *": "model_key name",
         "int": "level hp str sta dex hr er armor atk_min atk_max reattack_ms xp scan "
-        "npc_atk_bp pc_def_bp pc_atk_bp npc_def_bp gold_min gold_max max_item",
+        "npc_atk_bp pc_def_bp pc_atk_bp npc_def_bp gold_min gold_max max_item random_opts correction unowned "
+        "kind_once",
         "float": "speed radius scale attack_range",
     },
     "Spawn": {"int": "spec count rgn_time seconds attack_count", "float": "x y z xmin zmin xmax zmax angle"},
@@ -40,7 +41,9 @@ SCHEMA = {
         "float": "range reach",
     },
     "SkillRank": {"unsigned": "skill", "int": "rank min max fp mp"},
-    "MobDrop": {"unsigned": "item probability", "int": "spec count counted"},
+    "MobDrop": {"unsigned": "item probability", "int": "spec count counted option"},
+    "MobKind": {"unsigned": "item", "int": "spec kind luck option"},
+    "Luck": {"unsigned": "chance"},
     "Hand": {"unsigned": "item", "int": "job"},
     "Level": {"long long": "xp cap", "int": "points"},
     "Player": {"unsigned": "id", "float": "speed radius"},
@@ -93,10 +96,6 @@ def _row(sheet, domain, key):
     return fields, record["references"], ident
 
 
-# movers kept in the profile whose DropKind rows (Mover.cpp:7939-8010) are listed as not ported: their DropItem rows,
-# Penya and quest items drop; the measured Small Aibatt has none
-DROPKIND_DEFERRED = {"MI_BURUDENG1", "MI_PUKEPUKE1"}
-
 # the world server's language and sub-language (WORLDSERVER/WorldServer.rc:137-138: IDS_LANG 1, IDS_SUBLANG 0)
 SERVER_LANGUAGE = (1, 0)
 LANGUAGES = {"LANG_KOR": 0, "LANG_ENG": 1, "LANG_JAP": 2, "LANG_CHI": 3, "LANG_THA": 4, "LANG_TWN": 5, "LANG_GER": 6,
@@ -118,25 +117,17 @@ def _world_drop_except(pack):
 
 
 def mover_drop_items(pack, movers):
-    """(id, symbol) of every item the movers can drop: their DropItem and QuestItem rows and the level-range event rows
+    """(id, symbol) of every item the movers can drop: their DropItem, DropKind and QuestItem rows and the level-range event rows
     LoadDropEvent adds to their generator (Project.cpp:3612-3654)"""
     drops = pack.catalog("tables")["drops"]["monsters"]
     out = {(row["item"]["id"], row["item"]["symbol"]) for m in drops.values() if m["symbol"] in movers
            for row in [*m["items"], *m["questItems"]]}
+    out |= {(c["id"], c["symbol"]) for m in drops.values() if m["symbol"] in movers for k in m["kinds"]
+            for c in k["candidates"]}
     mover_sheet, item_sheet = _table(pack, "propMover.txt", "movers"), _table(pack, "propItem.txt", "items")
     levels = [_row(mover_sheet, "mover", symbol)[0]["dwLevel"] for symbol in movers]
     out |= {(e["id"], e["symbol"]) for e in _event_drops(pack, item_sheet) if any(e["low"] <= l <= e["high"] for l in levels)}
     return sorted(out)
-
-
-def _random_opt_floor(pack):
-    """the lowest nLevel among propItemEtc.inc's RandomOptItem rows (Project.cpp:4214-4231); CRandomOptItemGen::Arrange
-    leaves m_anIndex[l] -1 while no row has nLevel <= l + 1 (:4482-4514), so GenRandomOptItem draws nothing for a
-    mover of a lower level (:4530-4542)"""
-    tokens = _table(pack, "propItemEtc.inc", "itemEtc")["tokens"]
-    levels = [int(tokens[i + 3]) for i, t in enumerate(tokens) if t == "RandomOptItem"]
-    _need(levels, "propItemEtc.inc has no RandomOptItem rows")
-    return min(levels)
 
 
 def _event_drops(pack, item_sheet):
@@ -377,6 +368,9 @@ def _emit(rows, anchors):
             items.append("{" + ",".join(item) + "}")
         if label == "Player":
             lines.append(f"static const {typename} {var} = {items[0]};")
+        elif not items:
+            # C has no empty array: a selection without such rows gets a null table of count 0
+            lines.append(f"static const {typename} *const {var}s = ({typename} *)0;")
         else:
             lines.append(f"static const {typename} {var}s[] = {{\n" + ",\n".join(items) + "\n};")
             lines.append(f"#define FF_{label.upper()}_SPEC_COUNT {len(items)}")
@@ -415,7 +409,13 @@ def prepare_play(pack, selection):
     rules = _table(pack, "propMoverEx.inc", "moverRules")
     drops = pack.catalog("tables")["drops"]
     event_drops = _event_drops(pack, item_sheet)
-    random_opt_floor = _random_opt_floor(pack)
+    # m_anIndex[MAX_MONSTER_LEVEL] as CRandomOptItemGen::Arrange builds it (Project.cpp:4465-4515)
+    option_index = drops["randomOptions"]["indexByLevel"]
+    _need(len(option_index) == 160, "randomOptions.indexByLevel is not m_anIndex[MAX_MONSTER_LEVEL]")
+    # m_adwExpDropLuck[122][11] (Project.cpp:3414-3426), row-major
+    luck = drops["dropLuck"]["rows"]
+    _need(len(luck) == 122 and all(len(r) == 11 for r in luck), "dropLuck is not m_adwExpDropLuck[122][11]")
+    _need(all(v == 1.0 for k, v in drops["rates"].items() if k != "source"), "a drop rate other than 1.0 is not ported")
     _need(drops["probabilityDenominator"] == 3000000000, "drop probabilities are not out of xRandom(3000000000)")
     elements = _attributes(pack)
     models = pack.catalog("models")
@@ -443,6 +443,7 @@ def prepare_play(pack, selection):
         parts.append(part_row)
     _need(parts, "select native player parts")
     rows = {label: [] for label in SCHEMA}
+    rows["Luck"] = [{"chance": _uint(v)} for r in luck for v in r]
     rows["Player"].append(
         {
             "id": player_id,
@@ -509,9 +510,24 @@ def prepare_play(pack, selection):
             drop is not None and drop["symbol"] == symbol and drop["gold"] == {"min": lo, "max": hi},
             f"{symbol}: drop table does not match its rules block",
         )
-        # DropKind (Mover.cpp:7939-8010) needs m_adwExpDropLuck and the rare item-kind arrays; it is deferred, so a
-        # mover with DropKind rows is outside the supported starters and is refused rather than given a partial table
-        _need(not drop["kinds"] or symbol in DROPKIND_DEFERRED, f"{symbol}: DropKind rows are not ported")
+        # GenRandomOptItem reads m_anIndex[nLevel] at the mover's level itself, clamped to 159 (Project.cpp:4525-4530):
+        # it draws among that index + 1 options, none when it is -1
+        random_opts = option_index[min(m["dwLevel"], 159)] + 1
+        # m_DropKindGenerator in file order (Mover.cpp:7939-8072): each row's candidates are the GetMinIdx..GetMaxIdx
+        # slice of its kind's rarity-sorted array (Project.cpp:4582-4640), a row with none is skipped without a draw
+        for k, row in enumerate(r for r in drop["kinds"] if r["candidates"]):
+            for c in row["candidates"]:
+                _need(c["itemLevel"] >= 1, f"{symbol}: DropKind candidate {c['symbol']} has no item level")
+                rows["MobKind"].append(
+                    {
+                        "spec": n,
+                        "kind": k,
+                        "item": _uint(c["id"]),
+                        # m_adwExpDropLuck[dwItemLV > 120 ? 119 : dwItemLV - 1] (Mover.cpp:7985)
+                        "luck": 119 if c["itemLevel"] > 120 else c["itemLevel"] - 1,
+                        "option": int(c["kind1"] in ("IK1_WEAPON", "IK1_ARMOR")),
+                    }
+                )
         # LoadDropEvent appends each row to every mover whose level is in its range, after propMoverEx's own rows
         events = [
             {"count": e["number"], "item": {"id": e["id"]}, "probability": e["probability"], "kind": e["item"]["dwItemKind1"]}
@@ -520,13 +536,8 @@ def prepare_play(pack, selection):
         ]
         for row in drop["items"] + events:
             _need(row["count"] == -1 or row["count"] >= 1, f"{symbol}: invalid drop count")
-            # GenRandomOptItem draws for weapons and armour only (Project.cpp:4517-4523), and only from a mover level
-            # some RandomOptItem row reaches; below that a weapon or armour drop takes no option and no draw
+            # GenRandomOptItem draws for weapons and armour only (Project.cpp:4517-4523)
             kind = row.get("kind") or _row(item_sheet, "item", _uint(row["item"]["id"]))[0]["dwItemKind1"]
-            _need(
-                kind not in ("IK1_WEAPON", "IK1_ARMOR") or m["dwLevel"] + 1 < random_opt_floor,
-                f"{symbol}: a random-option drop is not ported",
-            )
             rows["MobDrop"].append(
                 {
                     "spec": n,
@@ -535,6 +546,7 @@ def prepare_play(pack, selection):
                     # dwNumber -1 drops one and is not counted toward Maxitem (Mover.cpp:7750-7752, 7834)
                     "count": 1 if row["count"] == -1 else row["count"],
                     "counted": int(row["count"] != -1),
+                    "option": int(kind in ("IK1_WEAPON", "IK1_ARMOR")),
                 }
             )
         level = _count(m["wElementAtk"])
@@ -587,6 +599,12 @@ def prepare_play(pack, selection):
                 "gold_min": lo,
                 "gold_max": hi,
                 "max_item": _count(drop["maxItem"]),
+                "random_opts": random_opts,
+                "correction": drop["correctionValue"],
+                # bJJim: nobody owns a RANK_SUPER or a MI_DEMIAN5/KEAKOON5/MUFFRIN5 drop (Mover.cpp:7797-7802, 7898-7902, 8027-8032)
+                "unowned": int(drop["rank"] == "RANK_SUPER" or symbol in ("MI_DEMIAN5", "MI_KEAKOON5", "MI_MUFFRIN5")),
+                # a RANK_SUPER mover stops after its first DropKind drop (Mover.cpp:8068-8072)
+                "kind_once": int(drop["rank"] == "RANK_SUPER"),
             }
         )
         add_clips(key, MOTIONS)

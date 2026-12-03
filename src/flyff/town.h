@@ -926,11 +926,12 @@ static i64 ff_town_exp_share(i32 xp, i32 hit, i32 total, i32 level, i32 mob_leve
 // rows (Project.cpp:3612-3654). Every row draws GetAt's xRandom(3000000000) (Project.cpp:171-200): DropGold heads it
 // and always passes (dwProbability 0xFFFFFFFF, :2862), then draws its amount and scales by nPenyaRate, nothing when that
 // is 0 (:7858-7866); a DropItem row drops below dwProbability with xRandom(dwNumber) + 1 of it, and the loop ends once
-// Maxitem counted rows have dropped (:7834-7853). GenRandomOptItem draws nothing below level 9 (play_data.py) and
-// DropKind is not ported (the converter refuses it outside DROPKIND_DEFERRED). Returns the count written to out, in drop
-// order: Penya as item 0
-static u32 ff_town_loot(u64 *rng, i32 delta, const FfMobSpec *m, const FfMobDropSpec *rows, u32 row_count, i32 spec,
-                        FfGround *out) {
+// Maxitem counted rows have dropped (:7834-7853). Then each DropKind row (:7939-8072) picks one of its candidates,
+// draws an ability option 0-10 and tries it and every lower one against m_adwExpDropLuck scaled by dwCorrectionValue,
+// dropping one on the first pass; a RANK_SUPER mover stops after one. Ability options are not stored on items, here
+// or on DropItem rows; the draws are. Returns the count written to out, in drop order: Penya as item 0
+static u32 ff_town_loot(u64 *rng, i32 delta, const FfMobSpec *m, const FfMobDropSpec *rows, u32 row_count,
+                        const FfMobKindSpec *kinds, u32 kind_count, i32 spec, FfGround *out) {
   i32 chance = delta <= 1 ? 100 : delta == 2 ? 80 : delta <= 4 ? 60 : delta <= 7 ? 30 : 10;
   i32 rate = delta <= 2 ? 100 : delta <= 4 ? 80 : delta <= 7 ? 65 : 50;
   if ((i32)ff_town_roll(rng, 100) >= chance) return 0;
@@ -944,8 +945,28 @@ static u32 ff_town_loot(u64 *rng, i32 delta, const FfMobSpec *m, const FfMobDrop
     const FfMobDropSpec *d = &rows[i];
     if (d->spec != spec || ff_town_roll(rng, 3000000000u) >= d->probability) continue;
     out[n++] = (FfGround){.item = d->item, .amount = (i32)ff_town_roll(rng, (u32)d->count) + 1};
+    // GenRandomOptItem on a weapon or armour: xRandom(i + 1) for the option and xRandom(3000000000) for its chance
+    // (Project.cpp:4530-4542); the option itself is not ported, its draws are
+    if (d->option && m->random_opts > 0) ff_town_roll(rng, (u32)m->random_opts), ff_town_roll(rng, 3000000000u);
     number += d->counted;
     if (number == m->max_item) break;
+  }
+  for (u32 i = 0; i < kind_count;) {
+    u32 first = i;
+    while (i < kind_count && kinds[i].spec == kinds[first].spec && kinds[i].kind == kinds[first].kind) ++i;
+    if (kinds[first].spec != spec) continue;
+    const FfMobKindSpec *c = &kinds[first + ff_town_roll(rng, i - first)];
+    b32 dropped = false;
+    for (i32 k = (i32)ff_town_roll(rng, 11); k >= 0 && !dropped; --k) {
+      // (DWORD)(m_adwExpDropLuck[..][k] * ((float)dwCorrectionValue / 100.0f)) (Mover.cpp:7985-7986); bUnique needs a
+      // party, which the town has none of
+      u32 chance = (u32)((f32)ff_luck_specs[c->luck * 11 + k].chance * ((f32)m->correction / 100.0f));
+      if (ff_town_roll(rng, 3000000000u) >= chance) continue;
+      out[n++] = (FfGround){.item = c->item, .amount = 1};
+      if (c->option && m->random_opts > 0) ff_town_roll(rng, (u32)m->random_opts), ff_town_roll(rng, 3000000000u);
+      dropped = true;
+    }
+    if (m->kind_once && dropped) break;
   }
   return n;
 }
@@ -963,10 +984,12 @@ static void ff_town_die(FfTownCtx *x, const FfTownKill *k, i32 hit, b32 loot, b3
     // the quest items first, by the drop owner's quests (QuestItemGenerator, Mover.cpp:7408-7525), then the generator
     ff_quests_on_kill_items(&x->quests, m->id);
     TempAllocator ta = tctx_temp_allocator_begin(NULL);
-    FfGround *found = ALLOC_ARRAY(&ta.allocator, FfGround, FF_MOBDROP_SPEC_COUNT + 1);
-    u32 n = ff_town_loot(&x->p.avatar->rng, c->level - m->level, m, ff_mobdrop_specs, FF_MOBDROP_SPEC_COUNT, (i32)k->spec, found);
+    FfGround *found = ALLOC_ARRAY(&ta.allocator, FfGround, FF_MOBDROP_SPEC_COUNT + FF_MOBKIND_SPEC_COUNT + 1);
+    u32 n = ff_town_loot(&x->p.avatar->rng, c->level - m->level, m, ff_mobdrop_specs, FF_MOBDROP_SPEC_COUNT,
+                         ff_mobkind_specs, FF_MOBKIND_SPEC_COUNT, (i32)k->spec, found);
     for (u32 i = 0; i < n; ++i) {
-      found[i].owner = x->self, found[i].pos = k->pos;
+      // bJJim: a RANK_SUPER or event mover's drop is anyone's (Mover.cpp:7797-7802, 7898-7902, 8027-8032)
+      found[i].owner = m->unowned ? 0 : x->self, found[i].pos = k->pos;
       ff_town_drop(x, found[i], true);
     }
     tctx_temp_allocator_end(ta);
