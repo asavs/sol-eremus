@@ -24,9 +24,12 @@ typedef struct {
   b32 walk, has_dest, dest_x, dest_z, died, jump_latch, locked;
 } FfMotion;
 
+// One ControlGround pass: ahead and turn already resolved W-over-S and A-over-D, click is a ground destination picked
+// this pass and clear a ClearDest from outside the movement keys (X, Escape, a menu)
 typedef struct {
   i32 ahead, turn;
-  b32 walk, jump, locked;
+  b32 walk, jump, locked, click, clear;
+  v3 click_at;
 } FfMotionInput;
 
 typedef struct {
@@ -105,6 +108,10 @@ static void ff_motion_command(FfMotion *m, FfMotionInput in) {
   b32 jump = in.jump || m->jump_latch;
   m->jump_latch = false;
   m->walk = in.walk;
+  if (in.clear) m->has_dest = false;
+  // a held W or S drops the button before the click is read (__BS_ADJUST_SYNC, WndWorldControlPlayer.cpp:151-155),
+  // and a click sets the destination before the move messages (l.299-334)
+  if (in.click && !in.ahead) ff_motion_set_dest(m, in.click_at);
   m->locked = in.locked;
   if (in.locked) {
     if (!jumping) m->move = FF_MOVE_STAND;
@@ -236,10 +243,12 @@ static const char *ff_motion_clip(const FfMotion *m, b32 landing, b32 *loop) {
   return "MTI_STAND";
 }
 
-// a step whose messages arrive before its process, for callers that have no world step of their own
+// One client step in CWndWorld::Process order: the mover's world process, then ControlGround's commands, which the
+// next step's process acts on (WndWorld.cpp:8500, 8530-8557). The playable step (ff_play_step) runs the same two
+// phases with the swing and the monsters between them.
 static void ff_motion_step(FfMotion *m, FfMotionInput in, f32 speed, const FfMotionWorld *w) {
-  ff_motion_command(m, in);
   ff_motion_process(m, speed, w);
+  ff_motion_command(m, in);
 }
 
 // The swing's CModel frame clock: m_fFrameOld and m_fFrameCurrent, the hit marker and last key in motion frames,

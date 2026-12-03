@@ -85,7 +85,7 @@ static f32 run_for(FfMotionInput in, i32 frames) {
   Flat flat = {.wall_x = 1e9f, .wall_z = 1e9f, .edge = 1e9f};
   FfMotionWorld w = world(&flat);
   FfMotion m = ff_motion_start((v3){0}, 0);
-  for (i32 i = 0; i < frames; ++i) ff_motion_step(&m, in, SPEED, &w);
+  for (i32 i = 0; i <= frames; ++i) ff_motion_step(&m, in, SPEED, &w);
   return m.pos.z;
 }
 
@@ -96,8 +96,9 @@ int main(void) {
   FfMotion m = ff_motion_start((v3){0}, 0);
   f32 apex = 0;
   i32 apex_frame = 0, land_frame = 0;
-  for (i32 i = 1; i <= 200 && !land_frame; ++i) {
-    ff_motion_step(&m, (FfMotionInput){.jump = i == 1}, SPEED, &w);
+  // step 0 only reads the press: the world runs before the commands, so physics starts on step 1
+  for (i32 i = 0; i <= 200 && !land_frame; ++i) {
+    ff_motion_step(&m, (FfMotionInput){.jump = i == 0}, SPEED, &w);
     if (m.pos.y > apex) apex = m.pos.y, apex_frame = i;
     if (i > 1 && m.ground) land_frame = i;
   }
@@ -112,10 +113,10 @@ int main(void) {
   printf("back_walk_60 %.6f\n", run_for((FfMotionInput){.ahead = -1, .walk = true}, 60));
 
   m = ff_motion_start((v3){0}, 0);
-  for (i32 i = 0; i < 30; ++i) ff_motion_step(&m, (FfMotionInput){.turn = 1}, SPEED, &w);
+  for (i32 i = 0; i <= 30; ++i) ff_motion_step(&m, (FfMotionInput){.turn = 1}, SPEED, &w);
   printf("turn_left_30 %.6f\n", m.angle);
   m = ff_motion_start((v3){0}, 0);
-  for (i32 i = 0; i < 30; ++i) ff_motion_step(&m, (FfMotionInput){.turn = -1}, SPEED, &w);
+  for (i32 i = 0; i <= 30; ++i) ff_motion_step(&m, (FfMotionInput){.turn = -1}, SPEED, &w);
   printf("turn_right_30 %.6f\n", m.angle);
 
   m = ff_motion_start((v3){0}, 0);
@@ -144,6 +145,8 @@ int main(void) {
          fall_state_frame);
 
   m = ff_motion_start((v3){0}, 0);
+  ff_motion_step(&m, (FfMotionInput){.ahead = 1}, SPEED, &w);
+  m.pos = (v3){0};
   flat.ground = 0.2f;
   ff_motion_step(&m, (FfMotionInput){.ahead = 1}, SPEED, &w);
   printf("step_up_y %.6f\n", m.pos.y);
@@ -170,6 +173,7 @@ int main(void) {
   m = ff_motion_start((v3){0, 2, 0}, 0);
   flat.ground = 2;
   flat.wall_z = 1;
+  ff_motion_command(&m, (FfMotionInput){.ahead = 1});
   ff_motion_step(&m, (FfMotionInput){.ahead = 1}, SPEED, &w);
   printf("wall_knee_y %.6f\nwall_probe_z %.9g\n", flat.knee.y, flat.probe.z);
   for (i32 i = 1; i < 30; ++i) ff_motion_step(&m, (FfMotionInput){.ahead = 1}, SPEED, &w);
@@ -215,7 +219,9 @@ int main(void) {
   ff_motion_step(&m, (FfMotionInput){0}, SPEED, &w);
   i32 following = m.has_dest;
   ff_motion_step(&m, (FfMotionInput){.turn = 1}, SPEED, &w);
-  printf("dest_following %d\ndest_after_turn %d\nturned_after_turn %d\n", following, m.has_dest, m.angle != 0);
+  i32 dest_after_turn = m.has_dest;
+  ff_motion_step(&m, (FfMotionInput){.turn = 1}, SPEED, &w);
+  printf("dest_following %d\ndest_after_turn %d\nturned_after_turn %d\n", following, dest_after_turn, m.angle != 0);
   m = ff_motion_start((v3){0}, 0);
   ff_motion_set_dest(&m, (v3){0, 0, 20});
   ff_motion_step(&m, (FfMotionInput){0}, SPEED, &w);
@@ -229,13 +235,13 @@ int main(void) {
   ff_motion_step(&m, (FfMotionInput){0}, SPEED, &w);
   ff_motion_step(&m, (FfMotionInput){.ahead = 1}, SPEED, &w);
   i32 kept_forward = m.has_dest;
-  f32 click_takeoff_z = m.pos.z;
   ff_motion_step(&m, (FfMotionInput){.jump = true}, SPEED, &w);
-  i32 click_air = 1, cleared_on_jump = !m.has_dest;
-  while (!m.ground && click_air < 200) {
+  f32 click_takeoff_z = m.pos.z;
+  i32 click_air = 0, cleared_on_jump = !m.has_dest;
+  do {
     ff_motion_step(&m, (FfMotionInput){0}, SPEED, &w);
     ++click_air;
-  }
+  } while (!m.ground && click_air < 200);
   f32 click_air_distance = m.pos.z - click_takeoff_z;
   for (i32 i = 0; i < 10 && m.jump != FF_JUMP_NONE; ++i) ff_motion_step(&m, (FfMotionInput){0}, SPEED, &w);
   ff_motion_step(&m, (FfMotionInput){0}, SPEED, &w);

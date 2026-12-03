@@ -145,7 +145,45 @@ static void schedules(void) {
   assert(fine[release].pos.z == fine[release-1].pos.z && fine[release+1].pos.z < fine[release].pos.z);
 }
 
+// the same command stream (a first W press, Space while running, release, a ground click, Space while following)
+// through the public motion step and the playable step: every step's mover state matches
+static FfMotionInput stream(u32 step) {
+  FfMotionInput in = {.ahead = step >= 2 && step < 100, .jump = step == 10 || step == 160};
+  if (step == 120) in = (FfMotionInput){.click = true, .click_at = {3, 0, 8}};
+  return in;
+}
+
+static void consumers(void) {
+  AssetSystem assets = {0};
+  FfPlay p;
+  ff_play_init(&p, &assets);
+  ff_play_population(&p);
+  for (u32 i=0;i<p.count;i++) p.mobs[i].pos=p.mobs[i].home=(v3){400,0,400};
+  FfMotionWorld w = {.slide = sched_slide, .height = sched_height, .attribute = sched_attribute,
+                     .land_slide = sched_land_slide};
+  FfMotion a = ff_motion_start((v3){0}, 0), b = a;
+  FfInteraction in = {0};
+  b32 started = false, stopped = false, clicked = false;
+  for (u32 step = 0; step < 260; ++step) {
+    ff_motion_step(&a, stream(step), .1f, &w);
+    ff_play_step(&p, &in, &b, stream(step), false, .1f, &w, NULL, &assets);
+    assert(!memcmp(&a.pos, &b.pos, sizeof a.pos) && a.jump == b.jump && a.move == b.move && a.has_dest == b.has_dest &&
+           a.angle == b.angle);
+    // the press, the stop and the click are read after the world process, so each acts on the next step
+    if (step == 2) assert(a.move == FF_MOVE_FORWARD && a.pos.z == 0);
+    if (step == 3) started = a.pos.z > 0;
+    if (step == 100) stopped = a.move == FF_MOVE_STAND && a.jump == FF_JUMP_NONE;
+    if (step == 120) clicked = a.has_dest && a.dest.z == 8;
+  }
+  assert(started && stopped && clicked);
+  ff_play_destroy(&p, NULL, &assets);
+}
+
 int main(int argc, char **argv) {
+  if (argc > 1 && !strcmp(argv[1], "consumers")) {
+    consumers();
+    return 0;
+  }
   if (argc > 1) {
     schedules();
     return 0;

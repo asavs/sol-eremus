@@ -20,7 +20,7 @@ static void ff_game_cue(void *context, u32 actor, i32 cue, CString motion, u32 a
 static void ff_play_start_session(FlyffRuntime *s, b32 assist) {
   s->play = (FfPlay){0};
   s->hud = (FfPlayHud){0};
-  s->navigating = false;
+  s->queued = (FfMotionInput){0};
   s->interact = (FfInteraction){0};
   s->player_seq = 0;
   ff_play_init(&s->play, s->assets);
@@ -101,7 +101,9 @@ static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_ov
   if (in->buttons[KEY_F10].pressed_this_frame) s->hud.confirm_reset = !s->hud.confirm_reset;
   if (in->buttons[KEY_ESCAPE].pressed_this_frame) {
     ff_interact_cancel(&s->interact);
-    s->hud.confirm_reset = s->navigating = false;
+    s->hud.confirm_reset = false;
+    s->queued.clear = true;
+    s->queued.click = false;
     p->target = -1;
   }
   if (in->buttons[KEY_ENTER].pressed_this_frame) {
@@ -114,14 +116,15 @@ static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_ov
       ff_play_revive(p);
       s->focus = ff_play_revival;
       flyff_world_height(s->focus.x,s->focus.z,&s->focus.y);
-      s->navigating = false;
+      s->queued = (FfMotionInput){0};
       s->motion = ff_motion_start(s->focus, s->heading);
     }
   }
   if (in->buttons[KEY_TAB].pressed_this_frame && p->hp > 0) {
     p->target = ff_play_next_target(s);
     ff_interact_cancel(&s->interact);
-    s->navigating = false;
+    s->queued.clear = true;
+    s->queued.click = false;
     if (p->target >= 0)
       log_info("Flaris: targeting % (level %)", fmt_cstr(p->mobs[p->target].name),fmt_i32(p->mobs[p->target].level));
   }
@@ -153,16 +156,22 @@ static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_ov
       FfAppletRect bound = ff_npc_screen_bounds(s->ecs,s->renderer,ff_npc_instance(&s->field,&ff_npcs[npc]),&s->camera,
                                                 (f32)memory->canvas_width,(f32)memory->canvas_height);
       // in range ShowMoverMenu calls ClearDest; out of range SetDestObj walks to the NPC
-      s->navigating = !ff_npc_click(&s->town,&s->applets,s->ui,npc,s->focus,!p->assist,bound);
-      if (s->navigating) {
-        s->destination = ff_npcs[npc].position;
+      b32 walk_to = !ff_npc_click(&s->town,&s->applets,s->ui,npc,s->focus,!p->assist,bound);
+      s->queued.click = walk_to;
+      s->queued.click_at = ff_npcs[npc].position;
+      s->queued.clear = !walk_to;
+      if (walk_to) {
         log_info("Flaris: npc click -> walk to %", fmt_cstr(ff_npcs[npc].key));
       }
       goto clicked;
     }
     ff_interact_click(&s->interact,p,pick);
-    s->navigating = s->interact.mode == FF_INTERACT_IDLE && ground;
-    if (s->navigating) s->destination = hit;
+    // the destination is set inside the next step's ControlGround, after its world process (WndWorldControlPlayer.cpp:299-334)
+    b32 walk_to = s->interact.mode == FF_INTERACT_IDLE && ground;
+    if (walk_to) {
+      s->queued.click = true;
+      s->queued.click_at = hit;
+    }
     if (s->interact.mode == FF_INTERACT_LOOT) {
       log_info("Flaris: coin click -> collect");
     } else if (s->interact.mode == FF_INTERACT_AUTO) {
@@ -171,7 +180,7 @@ static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_ov
       log_info("Flaris: monster click -> % (level %) at % m", fmt_cstr(p->mobs[s->interact.mob].name),
                fmt_i32(p->mobs[s->interact.mob].level),
                fmt_i32((i32)v3_length(v3_sub(p->mobs[s->interact.mob].pos,s->focus))));
-    } else if (s->navigating) {
+    } else if (walk_to) {
       ff_tutorial_event(&s->tutorial, 5, 0, NULL);
       log_info("Flaris: land click -> walk to %,%", fmt_i32((i32)hit.x), fmt_i32((i32)hit.z));
       f32 hx0 = hit.y, hx1 = hit.y, hz0 = hit.y, hz1 = hit.y;
@@ -193,7 +202,8 @@ clicked:
   // OBJMSG_MODE_WALK/RUN succeeding also clears the destination (WndWorldControlPlayer.cpp:526-553)
   if (in->buttons[KEY_X].pressed_this_frame && !s->hud.confirm_reset) {
     s->walk_mode = !s->walk_mode;
-    s->navigating = false;
+    s->queued.clear = true;
+    s->queued.click = false;
     log_info("Flaris: %", fmt_cstr(s->walk_mode ? "walk" : "run"));
   }
   b32 walk = s->walk_mode || in->buttons[KEY_LEFT_SHIFT].is_pressed || in->buttons[KEY_RIGHT_SHIFT].is_pressed;
@@ -203,10 +213,6 @@ clicked:
       .turn = (i32)in->buttons[KEY_A].is_pressed - (i32)in->buttons[KEY_D].is_pressed,
       .walk = walk, .jump = in->buttons[KEY_SPACE].is_pressed};
   if (in->buttons[KEY_SPACE].pressed_this_frame) s->motion.jump_latch = true;
-  if (s->navigating && (!s->motion.has_dest || s->motion.dest.x != s->destination.x ||
-                        s->motion.dest.z != s->destination.z))
-    ff_motion_set_dest(&s->motion, s->destination);
-  if (!s->navigating) s->motion.has_dest = false;
   s->motion.pos = s->focus;
   i32 cam_right = (i32)in->buttons[KEY_RIGHT].is_pressed - (i32)in->buttons[KEY_LEFT].is_pressed;
   i32 cam_up = (i32)in->buttons[KEY_UP].is_pressed - (i32)in->buttons[KEY_DOWN].is_pressed;
@@ -217,6 +223,10 @@ clicked:
              in->buttons[KEY_D].is_pressed;
   for (u32 ticks = ff_motion_ticks(&s->motion_clock, memory->dt); ticks; --ticks) {
     ff_camera_recentre(&s->cam, s->motion.angle, in->buttons[MOUSE_RIGHT].is_pressed, wasd);
+    input.click = s->queued.click;
+    input.click_at = s->queued.click_at;
+    input.clear = s->queued.clear;
+    s->queued.click = s->queued.clear = false;
     if (ff_play_step(p, &s->interact, &s->motion, input, in->buttons[MOUSE_LEFT].is_pressed, ff_player_spec.speed,
                      &ff_motion_world, s->ecs, s->assets))
       log_info("Flaris: entered a HATTR_DIE cell");
@@ -236,7 +246,6 @@ clicked:
   if (was_jump == FF_JUMP_NONE && s->motion.jump != FF_JUMP_NONE) log_info("Flaris: jump");
   s->heading = ff_motion_heading(&s->motion);
   s->navigating = s->motion.has_dest;
-  if (s->navigating) s->destination = s->motion.dest;
   flyff_world_update(s->ecs,s->assets,&s->field,s->focus);
   report_first_window(s);
   if (before_kills != p->kills)

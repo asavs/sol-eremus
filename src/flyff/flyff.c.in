@@ -78,7 +78,8 @@ typedef struct {
   FfNpcs town;
   FfPlayHud hud;
   FfEquipment equipped;
-  v3 destination;
+  // a click or ClearDest waiting for the next step's ControlGround
+  FfMotionInput queued;
   b32 navigating, walk_mode;
   FfMotion motion;
   FfCamera cam;

@@ -32,6 +32,11 @@ class PlayInteractTests(unittest.TestCase):
         # swing on the release step, and a held W refused until the swing releases (WndWorld.cpp:8500, 8530-8557)
         self.run_probe("schedules")
 
+    def test_public_and_playable_steps_take_the_same_command_stream(self):
+        # one canonical order, the world process then ControlGround (WndWorld.cpp:8500, 8530-8557): a first W press,
+        # a stop, a jump and a ground click give the same mover state on every step through both consumers
+        self.run_probe("consumers")
+
 
 def _fixture():
     from tools.flyff.play_data import SCHEMA, _emit
