@@ -110,6 +110,14 @@ int main(int argc, char **argv) {
          ff_play_reach((v3){0}, (v3){1.264000058f, 0, 0}, 0, .11f, .22f));
   ff_play_init(&p, &assets);
   printf("stats %d %d\n", p.dexterity, p.level);
+  // DEX for the plus-value table's buckets 15, 16 and 17, and past the 187 cap
+  const i32 dexes[] = {26, 29, 32, 40};
+  i32 dexterity = p.dexterity;
+  for (u32 i = 0; i < 4; ++i) {
+    p.dexterity = dexes[i];
+    printf("attack_speed_bucket %d %d %.9g\n", p.dexterity, p.level, ff_play_attack_speed(&p));
+  }
+  p.dexterity = dexterity;
   static const FfMotionMark at12[] = {{12, 12}}, at10[] = {{10, 10}}, at21[] = {{21, 21}}, at0[] = {{0, 0}},
                             at9[] = {{9, 9}}, at15[] = {{15, 15}}, quarter[] = {{12, 12.25f}},
                             twice[] = {{6, 6}, {14, 14.5f}};

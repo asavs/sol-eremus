@@ -407,6 +407,16 @@ class PlayerAttackTests(unittest.TestCase):
         self.assertGreater(atk2_tick, atk1_tick)
         self.assertEqual((atk2_fired, atk2_pause, atk2_frame), (0, 5, 0))
 
+    def test_attack_speed_upper_buckets_follow_the_plus_value_table(self):
+        # GetAttackSpeedPlusValue's 15-17 entries 1.30, 1.38, 1.50 and the 187 cap (MoverAttack.cpp:69-85, 156-189)
+        rows = self.v["attack_speed_bucket"]
+        buckets = []
+        for dex, level, speed in rows:
+            a = int(f32(f32(70 + f32(0.85 * f32(4.0 * dex + level / 8.0))) - 3.0))
+            buckets.append(min(17, min(a, 187) // 10))
+            self.assertEqual(f32(speed), attack_speed(70, 0.85, int(dex), int(level)))
+        self.assertEqual(buckets, [15, 16, 17, 17])
+
     def test_melee_range_keeps_the_native_expression_order_at_the_float_boundary(self):
         # pObj->IsRangeObj(this, fArrivalRange) (MoverMove.cpp:421): the target's 0.8 radius, plus (the player's 0.8
         # radius + range) (Obj.cpp:799-813); for .11/.22/0 that is 1.264000058, grouped radii give 1.263999939
