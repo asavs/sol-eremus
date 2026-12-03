@@ -111,6 +111,7 @@ static void ff_town_refused(FlyffRuntime *s, u32 tid, i32 op) {
                  : tid == FF_TID_LACKSPACE     ? "There is no room in your inventory."
                  : tid == FF_TID_QUEST_NOSPACE ? ff_quest_text.no_space
                  : tid == FF_TID_BANK_PIN      ? "The bank password does not match."
+                 : tid == FF_TID_PRIORITY      ? "Another player has priority on this item."
                                                : NULL;
   if (text) ff_hud_message(&s->hud, &s->play, text);
 }
@@ -213,9 +214,8 @@ static void ff_town_client(FlyffRuntime *s) {
   const FfCharacter *character = ecs_component_get(s->ecs, own, FfCharacter);
   const FfProgress *progress = ecs_component_get(s->ecs, own, FfProgress);
   const FfQuestLog *log = ecs_component_get(s->ecs, own, FfQuestLog);
-  const FfDrops *drops = ecs_component_get(s->ecs, own, FfDrops);
   const FfFeed *feed = ecs_component_get(s->ecs, own, FfFeed);
-  if (!in || !body || !purse || !bank || !gear || !character || !progress || !log || !drops || !feed) return;
+  if (!in || !body || !purse || !bank || !gear || !character || !progress || !log || !feed) return;
   if (!s->seen.joined) {
     // a returning character stands where it left
     s->seen.joined = true;
@@ -232,24 +232,29 @@ static void ff_town_client(FlyffRuntime *s) {
     in->yaw = s->heading;
     ff_town_ask_send(&s->asks, in, feed->ack);
   }
-  // the coins on the ground are the server's drop set, where and until when it says: new ones appear once the ground
-  // under them is loaded, taken or expired ones go
+  // the coins on the ground are the server's: each Penya slot where and until when it says; new ones appear once the
+  // ground under them is loaded, taken or expired ones go. Quest items on the ground are not drawn yet
   f32 fraction = 0;
   s->play.server_time = (f32)netcode_client_server_tick(netcode_client(s->net), &fraction) / 60.0f;
-  u32 placed = 0; // bit i: drop i has its coin
-  for (u32 i = 0; i < FF_TOWN_DROPS; ++i) {
-    b32 known = false;
-    for (u32 k = 0; k < FF_TOWN_DROPS && !known; ++k) known = s->seen.drops[k] == drops->serial[i];
-    if (drops->serial[i] && (known || ff_play_place_coin(&s->play, drops->serial[i], drops->amount[i],
-                                                         (v3){drops->x[i], drops->y[i], drops->z[i]}, drops->expires[i])))
-      placed |= 1u << i;
+  TempAllocator ta = tctx_temp_allocator_begin(NULL);
+  u32 *placed = ALLOC_ARRAY(&ta.allocator, u32, FF_TOWN_GROUND), placed_count = 0;
+  ecs_query_foreach(ecs_query(s->ecs, EcsIn(FfGround)), it) {
+    const FfGround *g = ecs_iter_get_component(&it, FfGround, 0);
+    for (i32 i = 0; i < it.count && placed_count < FF_TOWN_GROUND; i++) {
+      if (!g[i].serial || g[i].item) continue;
+      b32 known = false;
+      for (u32 k = 0; k < FF_TOWN_GROUND && !known; ++k) known = s->seen.drops[k] == g[i].serial;
+      if (known || ff_play_place_coin(&s->play, g[i].serial, g[i].amount, g[i].pos, g[i].expires))
+        placed[placed_count++] = g[i].serial;
+    }
   }
   for (FfPlayCoin *c = s->play.coins; c; c = c->next) {
     b32 live = false;
-    for (u32 k = 0; k < FF_TOWN_DROPS && !live; ++k) live = drops->serial[k] == c->serial;
+    for (u32 k = 0; k < placed_count && !live; ++k) live = placed[k] == c->serial;
     if (!live) c->amount = 0;
   }
-  for (u32 i = 0; i < FF_TOWN_DROPS; ++i) s->seen.drops[i] = placed >> i & 1u ? drops->serial[i] : 0;
+  for (u32 i = 0; i < FF_TOWN_GROUND; ++i) s->seen.drops[i] = i < placed_count ? placed[i] : 0;
+  tctx_temp_allocator_end(ta);
   ff_town_mobs_client(s);
   // a returning character's guide resumes after the chapter the server kept, which the quest precheck reads
   if (progress->tutorial > s->tutorial.completed)

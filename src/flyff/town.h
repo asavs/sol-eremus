@@ -255,7 +255,7 @@ typedef struct FfTownSeen {
   FfQuestLog quests;
   FfCharacter character;
   FfProgress progress;
-  u32 drops[FF_TOWN_DROPS];
+  u32 drops[FF_TOWN_GROUND]; // serials of the Penya the client has placed
   i32 tutorial; // the guide chapter last sent
   b32 guest_sent;   // the waiting session has named the guest key
   b32 session_shown; // why the server refused the session is on the HUD
@@ -406,7 +406,7 @@ static void ff_town_new(FfTownSave *s) {
 #define FF_TOWN_SWING_SLACK 0.1f         // how early a swing may arrive against the server's clock
 #define FF_TOWN_CORPSE_SECONDS 4.0f
 #define FF_TOWN_FIGHT 64
-#define FF_TOWN_ENEMIES 8 // attackers a mob remembers by name; later ones still count in its damage total
+#define FF_TOWN_ENEMIES (2 * FF_TOWN_PLAYERS) // attackers a mob remembers by name; past them they still count in its total
 #define FF_TOWN_SHARE_RANGE 64.0f // IsValidArea(pEnemy, 64.0f) in AddExperienceKillMember (Mover.cpp:6110)
 
 _Static_assert(FF_SPAWN_POPULATION <= FF_TOWN_MOBS, "town mobs");
@@ -429,6 +429,15 @@ typedef struct FfMobEnemies {
   i32 hit[FF_TOWN_ENEMIES];
   i32 total;
 } FfMobEnemies;
+
+// server: the entity of each thing on the ground, 0 where a slot is free
+ECS_COMPONENT_TYPEDEF(FfTownGround);
+typedef struct FfTownGround {
+  EcsEntity *entity;
+  u32 next_serial;
+} FfTownGround;
+
+#define FF_TOWN_LOOT_SECONDS 7.0f // IsLoot: after SEC(7) anyone may take another's drop (MoverActEvent.cpp:2231)
 
 typedef struct {
   EcsEntity avatar;
@@ -467,7 +476,6 @@ typedef struct {
   FfPurse *purse;
   FfBank *bank;
   FfQuestLog *log;
-  FfDrops *drops;
   FfFeed *feed;
   FfAvatar *avatar;
 } FfTownParts;
@@ -478,7 +486,11 @@ typedef struct {
   FfQuests quests;
   FfCharacter character_before;
   FfProgress progress_before;
-  FfDrops drops_before;
+  FfTownGround *ground;
+  u32 placed_count; // ground slots this request filled, emptied again if it is refused
+  u32 placed[4];
+  u32 taken; // the ground slot + 1 a pickup emptied, restored if it is refused
+  FfGround taken_before;
   FfFeed feed_before;
   FfAvatar avatar_before;
   EcsWorld *world;
@@ -487,6 +499,35 @@ typedef struct {
   FfTownFight *fight;
   f32 now;
 } FfTownCtx;
+
+// a ground slot's thing as its own ghost: it appears to every viewer near it and goes when its entity does
+static void ff_town_ground_add(EcsWorld *w, FfTownGround *ground, u32 slot, FfGround g) {
+  ground->entity[slot] = ecs_entity_create(w);
+  ecs_component_set(w, ground->entity[slot], FfGround, g);
+  ecs_component_set(w, ground->entity[slot], NetGhost, {.type = NET_GHOST_ID(FfGroundGhost)});
+}
+
+// a CItem added to the world (ADDOBJ) for every viewer: Penya scattered up to a metre on x and z as DropItem places it
+// (xRandomF(2.0f) - 1.0f, Mover.cpp:7912-7914), a quest item at its holder's feet (:7505); gone after MIN(3)
+// (CItem::Process, Item.cpp:553). v15 keeps any number on the ground; with every slot here taken the new one is not
+// made rather than replacing one
+static u32 ff_town_drop(FfTownCtx *x, FfGround g, b32 scatter) {
+  u32 slot = FF_TOWN_GROUND;
+  for (u32 i = 0; i < FF_TOWN_GROUND && slot == FF_TOWN_GROUND; ++i) slot = x->ground->entity[i] ? slot : i;
+  if (scatter) {
+    g.pos.x += (f32)ff_town_roll(&x->p.avatar->rng, 20001) / 10000.0f - 1.0f;
+    g.pos.z += (f32)ff_town_roll(&x->p.avatar->rng, 20001) / 10000.0f - 1.0f;
+  }
+  if (slot == FF_TOWN_GROUND || x->placed_count == ARRAY_SIZE(x->placed)) {
+    log_warn("Flaris: % of item % not dropped: the ground is full", fmt_i32(g.amount), fmt_u32(g.item));
+    return 0;
+  }
+  g.serial = ++x->ground->next_serial ? x->ground->next_serial : ++x->ground->next_serial;
+  g.dropped = x->now, g.expires = x->now + FF_TOWN_DROP_SECONDS;
+  ff_town_ground_add(x->world, x->ground, slot, g);
+  x->placed[x->placed_count++] = slot;
+  return g.serial;
+}
 
 static i32 ff_town_qh_level(void *c) { return ((FfTownCtx *)c)->p.character->level; }
 static i32 ff_town_qh_job(void *c) { return ((FfTownCtx *)c)->p.character->job; }
@@ -536,7 +577,9 @@ static void ff_town_qh_event(void *c, CString kind, u32 quest, i32 a, i32 b) {
   FfTownCtx *x = c;
   if (cstr_equal(kind, "quest_begin") || cstr_equal(kind, "quest_state") || cstr_equal(kind, "quest_complete"))
     ff_town_feed(x->p.feed, FF_FEED_QUEST, quest, cstr_equal(kind, "quest_begin") ? FF_QS_BEGIN : a);
-  (void)b;
+  // CreateItem failed: the item lies at the character's feet for it alone (m_idHolder, Mover.cpp:7495-7507)
+  if (cstr_equal(kind, "quest_item_no_space"))
+    ff_town_drop(x, (FfGround){.item = (u32)a, .amount = b, .holder = x->p.avatar->slot + 1, .pos = x->p.body->pos}, false);
 }
 static i32 ff_town_qh_tutorial(void *c) { return ((FfTownCtx *)c)->p.progress->tutorial; }
 
@@ -552,7 +595,7 @@ static void ff_town_open(FfTownCtx *x) {
   ff_town_items_load(&x->items, x->p.purse, x->p.bank, x->p.gear);
   ff_town_quests_load(&x->quests, x->p.log, ff_town_host(x));
   x->character_before = *x->p.character, x->progress_before = *x->p.progress;
-  x->drops_before = *x->p.drops, x->feed_before = *x->p.feed;
+  x->feed_before = *x->p.feed;
   x->avatar_before = *x->p.avatar;
 }
 
@@ -564,8 +607,13 @@ static void ff_town_commit(FfTownCtx *x, u32 refused, u32 op) {
     return;
   }
   *x->p.character = x->character_before, *x->p.progress = x->progress_before;
-  *x->p.drops = x->drops_before, *x->p.feed = x->feed_before;
+  *x->p.feed = x->feed_before;
   *x->p.avatar = x->avatar_before;
+  for (u32 i = 0; i < x->placed_count; ++i) {
+    ecs_entity_destroy(x->world, x->ground->entity[x->placed[i]]);
+    x->ground->entity[x->placed[i]] = 0;
+  }
+  if (x->taken) ff_town_ground_add(x->world, x->ground, x->taken - 1, x->taken_before);
   ff_town_items_load(&x->items, x->p.purse, x->p.bank, x->p.gear);
   ff_town_feed(x->p.feed, FF_FEED_REFUSED, refused, (i32)op);
 }
@@ -651,58 +699,56 @@ static u32 ff_town_attack(FfTownCtx *x, u32 slot, u32 serial, u32 skill, f64 now
   return 0;
 }
 
-// one avatar's part of a death, in AttackArbiter.cpp:786-791 order: its EXP share (SubExperience), then the drop if it is
-// the loot owner (DropItemByDied, rolled at the level the EXP left it), then the quest kill counters if it killed
-// a Penya seed where the mob fell, scattered up to a metre on x and z as DropItem places it (xRandomF(2.0f) - 1.0f,
-// Mover.cpp:7912-7914), gone after MIN(3) (CItem::Process, Item.cpp:553). The server's place and time are final; the
-// client draws the coin there. v15 keeps any number of items on the ground; this ring keeps FF_TOWN_DROPS live ones
-// per owner and never replaces one: with every slot live the new drop is not made
-static void ff_town_drop(FfDrops *d, u64 *rng, i32 amount, v3 at, f32 now) {
-  u32 slot = FF_TOWN_DROPS;
-  for (u32 i = 0; i < FF_TOWN_DROPS && slot == FF_TOWN_DROPS; ++i) slot = d->serial[i] ? slot : i;
-  f32 dx = (f32)ff_town_roll(rng, 20001) / 10000.0f - 1.0f, dz = (f32)ff_town_roll(rng, 20001) / 10000.0f - 1.0f;
-  if (slot == FF_TOWN_DROPS) {
-    log_warn("Flaris: % Penya not dropped: % drops already wait for their owner", fmt_i32(amount), fmt_u32(FF_TOWN_DROPS));
-    return;
-  }
-  d->serial[slot] = ++d->next_serial ? d->next_serial : ++d->next_serial;
-  d->amount[slot] = amount, d->expires[slot] = now + FF_TOWN_DROP_SECONDS;
-  d->x[slot] = at.x + dx, d->y[slot] = at.y, d->z[slot] = at.z + dz;
+// AddExperienceSolo for one enemy's part of fExpValue (Mover.cpp:6150): its share of all the damage, 70%, 40% or 10% at
+// one to two, three to four, five or more levels above the mob, capped at the level's nLimitExp (:6198-6222)
+static i64 ff_town_exp_share(i32 xp, i32 hit, i32 total, i32 level, i32 mob_level, i64 cap) {
+  if (hit <= 0 || total <= 0) return 0;
+  i32 gap = level - mob_level;
+  f32 fraction = gap <= 0 ? 1 : gap <= 2 ? .7f : gap <= 4 ? .4f : .1f;
+  return MIN((i64)((f32)xp * ((f32)hit / (f32)total) * fraction), cap);
 }
 
+// one avatar's part of a death, in AttackArbiter.cpp:786-791 order: its EXP share (SubExperience), then the drop if it is
+// the loot owner (DropItemByDied, rolled at the level the EXP left it), then the quest kill counters if it killed
+// (Mover.cpp:5288-5330)
 static void ff_town_die(FfTownCtx *x, const FfTownKill *k, i32 hit, b32 loot, b32 killer) {
   const FfMobSpec *m = &ff_mob_specs[k->spec];
   FfCharacter *c = x->p.character;
   i32 level = c->level;
-  if (hit > 0 && k->total > 0) {
-    // AddExperienceSolo (Mover.cpp:6170-6215): 70%, 40% or 10% one to two, three to four, five or more levels above
-    i32 gap = c->level - m->level;
-    f32 fraction = gap <= 0 ? 1 : gap <= 2 ? .7f : gap <= 4 ? .4f : .1f;
-    f32 share = (f32)m->xp * ((f32)hit / (f32)k->total) * fraction;
-    ff_town_gain(c, x->p.progress, x->p.feed, MIN((i64)share, ff_level_specs[c->level].cap));
-  }
+  i64 share = ff_town_exp_share(m->xp, hit, k->total, c->level, m->level, ff_level_specs[c->level].cap);
+  if (share > 0) ff_town_gain(c, x->p.progress, x->p.feed, share);
   if (loot) {
     i32 delta = c->level - m->level;
     i32 chance = delta <= 1 ? 100 : delta == 2 ? 80 : delta <= 4 ? 60 : delta <= 7 ? 30 : 10;
     if ((i32)ff_town_roll(&x->p.avatar->rng, 100) < chance) {
       i32 amount = m->gold_min + (m->gold_max > m->gold_min ? (i32)ff_town_roll(&x->p.avatar->rng, (u32)(m->gold_max - m->gold_min)) : 0);
       amount = amount * (delta <= 2 ? 100 : delta <= 4 ? 80 : delta <= 7 ? 65 : 50) / 100;
-      if (amount > 0) ff_town_drop(x->p.drops, &x->p.avatar->rng, amount, k->pos, x->now);
+      if (amount > 0) ff_town_drop(x, (FfGround){.amount = amount, .owner = x->self, .pos = k->pos}, true);
     }
+    // the quest items go by the drop owner's quests (QuestItemGenerator, Mover.cpp:7408-7525)
+    ff_quests_on_kill_items(&x->quests, m->id);
   }
   if (killer) ff_quests_on_kill(&x->quests, m->id);
   ff_town_pools(c, x->p.progress, &x->items, c->level > level);
 }
 
+// CUser::DoPickItem (User.cpp:7055) after CMover::IsLoot (MoverActEvent.cpp:2193-2236): a held item is only ever its
+// holder's; another's drop is refused for SEC(7) unless its owner has left the world. Party members are not ported
 static u32 ff_town_pickup(FfTownCtx *x, u32 serial) {
-  FfDrops *d = x->p.drops;
-  for (u32 i = 0; serial && i < FF_TOWN_DROPS; ++i) {
-    if (d->serial[i] != serial) continue;
-    if (v3_distancesq((v3){d->x[i], d->y[i], d->z[i]}, x->p.body->pos) > FF_TOWN_PICKUP_RANGE * FF_TOWN_PICKUP_RANGE)
-      return FF_TID_RANGE;
-    if (!ff_items_add_penya(&x->items, d->amount[i])) return FF_TID_INVALID;
-    ff_town_feed(x->p.feed, FF_FEED_PENYA, 0, d->amount[i]);
-    d->serial[i] = 0, d->amount[i] = 0;
+  for (u32 i = 0; serial && i < FF_TOWN_GROUND; ++i) {
+    FfGround *g = x->ground->entity[i] ? ecs_component_get_mut(x->world, x->ground->entity[i], FfGround) : NULL;
+    if (!g || g->serial != serial) continue;
+    if (g->expires < x->now) return FF_TID_INVALID;
+    if (v3_distancesq(g->pos, x->p.body->pos) > FF_TOWN_PICKUP_RANGE * FF_TOWN_PICKUP_RANGE) return FF_TID_RANGE;
+    if (g->holder && g->holder != x->p.avatar->slot + 1) return FF_TID_PRIORITY;
+    b32 owned = g->owner && g->owner != x->self && ecs_component_get(x->world, g->owner, FfAvatar);
+    if (owned && x->now - g->dropped < FF_TOWN_LOOT_SECONDS) return FF_TID_PRIORITY;
+    if (g->item && !ff_items_create(&x->items, g->item, g->amount)) return FF_TID_LACKSPACE;
+    if (!g->item && !ff_items_add_penya(&x->items, g->amount)) return FF_TID_INVALID;
+    ff_town_feed(x->p.feed, g->item ? FF_FEED_ITEM : FF_FEED_PENYA, g->item, g->amount);
+    x->taken = i + 1, x->taken_before = *g;
+    ecs_entity_destroy(x->world, x->ground->entity[i]);
+    x->ground->entity[i] = 0;
     return 0;
   }
   return FF_TID_INVALID;
@@ -845,7 +891,7 @@ static void ff_town_move(FfBody *body, FfAvatar *a, const FfInput *in) {
                  .character = ecs_sys_get_component_mut(FfCharacter, i),                                            \
                  .progress = ecs_sys_get_component_mut(FfProgress, i), .purse = ecs_sys_get_component_mut(FfPurse, i), \
                  .bank = ecs_sys_get_component_mut(FfBank, i), .log = ecs_sys_get_component_mut(FfQuestLog, i),      \
-                 .drops = ecs_sys_get_component_mut(FfDrops, i), .feed = ecs_sys_get_component_mut(FfFeed, i),       \
+                 .feed = ecs_sys_get_component_mut(FfFeed, i),                                                       \
                  .avatar = ecs_sys_get_component_mut(FfAvatar, i)})
 
 // server: the spawn regions' waves (ff_play_population, standing at the region's height: the server has no terrain)
@@ -886,11 +932,23 @@ ecs_system(ff_town_mobs, EcsInOut(FfMob), EcsResInOut(FfTownMobs), EcsResInOut(F
   tctx_temp_allocator_end(ta);
 }
 
+// server: a CItem past its MIN(3) leaves the ground (CItem::Process, Item.cpp:553) before any pickup is weighed
+ecs_system(ff_town_ground, EcsResInOut(FfTownGround), EcsResIn(NetSimTime), ecs_deps(EcsExternIn(FfGround))) {
+  FfTownGround *ground = ecs_sys_get_resource_mut(FfTownGround);
+  f32 now = (f32)net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step) / 60.0f;
+  for (u32 i = 0; i < FF_TOWN_GROUND; ++i) {
+    const FfGround *g = ground->entity[i] ? ecs_component_get(it->world, ground->entity[i], FfGround) : NULL;
+    if (!g || g->expires >= now) continue;
+    ecs_entity_destroy(it->world, ground->entity[i]);
+    ground->entity[i] = 0;
+  }
+}
+
 // server, simulate: each avatar's movement and request, its recovery, then its character into the roster
 ecs_system(ff_town_tick, EcsIn(FfInput), EcsInOut(FfAvatar), EcsInOut(FfBody), EcsInOut(FfGear),
-           EcsInOut(FfCharacter), EcsInOut(FfProgress), EcsInOut(FfPurse), EcsInOut(FfBank), EcsInOut(FfQuestLog), EcsInOut(FfDrops),
+           EcsInOut(FfCharacter), EcsInOut(FfProgress), EcsInOut(FfPurse), EcsInOut(FfBank), EcsInOut(FfQuestLog),
            EcsInOut(FfFeed), EcsResIn(NetSimTime), EcsResInOut(FfRoster), EcsResIn(FfTownSide), EcsResIn(FfTownMobs),
-           EcsResInOut(FfTownFight), ecs_deps(EcsExternIn(FfMob))) {
+           EcsResInOut(FfTownFight), EcsResInOut(FfTownGround), ecs_deps(EcsExternIn(FfMob), EcsExternInOut(FfGround))) {
   NetTick tick = net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step);
   f64 now = (f64)tick / 60.0;
   FfRoster *roster = ecs_sys_get_resource_mut(FfRoster);
@@ -900,17 +958,14 @@ ecs_system(ff_town_tick, EcsIn(FfInput), EcsInOut(FfAvatar), EcsInOut(FfBody), E
     TempAllocator ta = tctx_temp_allocator_begin(NULL);
     FfTownCtx *x = ALLOC(&ta.allocator, FfTownCtx);
     *x = (FfTownCtx){.p = FF_TOWN_PARTS_OF(i), .world = it->world, .self = it->entities[i],
-                     .mobs = ecs_sys_get_resource(FfTownMobs), .fight = ecs_sys_get_resource_mut(FfTownFight), .now = (f32)now};
+                     .mobs = ecs_sys_get_resource(FfTownMobs), .fight = ecs_sys_get_resource_mut(FfTownFight), .now = (f32)now,
+                     .ground = ecs_sys_get_resource_mut(FfTownGround)};
     FfTownParts p = x->p;
     ff_town_move(p.body, p.avatar, in);
     // a bank session ends out of its banker's reach: v15 checks IsCloseNpc on every bank packet (DPSrvr.cpp:3442)
     if (p.avatar->bank_npc && !ff_town_npc_close(p.avatar->bank_npc - 1, FF_MMI_BANKING, p.body->pos))
       p.avatar->bank_npc = p.bank->open = 0;
     ff_town_open(x);
-    // drops past their time go before any pickup is weighed
-    for (u32 d = 0; d < FF_TOWN_DROPS; ++d)
-      if (p.drops->serial[d] && p.drops->expires[d] < x->now) p.drops->serial[d] = 0, p.drops->amount[d] = 0;
-    x->drops_before = *p.drops;
     u32 refused = 0;
     b32 asked = in->seq && in->seq != p.avatar->applied;
     if (asked) {
@@ -978,23 +1033,25 @@ ecs_system(ff_town_resolve, EcsInOut(FfMob), EcsInOut(FfMobEnemies), EcsResInOut
       m->state = FF_TOWN_MOB_CORPSE;
       m->died = (f32)now;
       if (f->kill_count == FF_TOWN_FIGHT) continue;
-      // GetMaxEnemyHitID (Mover.cpp:4994): the first strictly largest share owns the drop
+      // GetMaxEnemyHitID (Mover.cpp:4994-5005) walks m_idEnemies, a map by OBJID, keeping a strictly larger share: of
+      // equal shares the lowest OBJID wins, here the lowest avatar entity
       FfTownKill *kill = &f->kills[f->kill_count++];
       *kill = (FfTownKill){.killer = h->avatar, .loot = h->avatar, .spec = m->spec, .pos = m->pos, .total = e->total};
       for (u32 j = 0, top = 0; j < FF_TOWN_ENEMIES; ++j) {
         kill->enemy[j] = e->enemy[j], kill->hit[j] = e->hit[j];
-        if ((u32)e->hit[j] > top) top = (u32)e->hit[j], kill->loot = e->enemy[j];
+        if ((u32)e->hit[j] > top || (top && (u32)e->hit[j] == top && e->enemy[j] < kill->loot))
+          top = (u32)e->hit[j], kill->loot = e->enemy[j];
       }
     }
   }
 }
 
-// server: each death's EXP to every enemy in range by its damage share, its drop to the top damage dealer (the killer
-// when that one has gone), its quest kill to the killer
+// server: each death's EXP to every enemy in range by its damage share, its drop and quest items to the top damage
+// dealer (the killer when that one has gone), its quest kill to the killer
 ecs_system(ff_town_credit, EcsInOut(FfAvatar), EcsInOut(FfBody), EcsInOut(FfGear), EcsInOut(FfCharacter),
            EcsInOut(FfProgress), EcsInOut(FfPurse),
-           EcsInOut(FfBank), EcsInOut(FfQuestLog), EcsInOut(FfDrops), EcsInOut(FfFeed), EcsResIn(FfTownFight),
-           EcsResIn(NetSimTime), EcsResInOut(FfRoster)) {
+           EcsInOut(FfBank), EcsInOut(FfQuestLog), EcsInOut(FfFeed), EcsResIn(FfTownFight), EcsResInOut(FfTownGround),
+           EcsResIn(NetSimTime), EcsResInOut(FfRoster), ecs_deps(EcsExternInOut(FfGround))) {
   const FfTownFight *f = ecs_sys_get_resource(FfTownFight);
   if (!f->kill_count) return;
   FfRoster *roster = ecs_sys_get_resource_mut(FfRoster);
@@ -1011,7 +1068,8 @@ ecs_system(ff_town_credit, EcsInOut(FfAvatar), EcsInOut(FfBody), EcsInOut(FfGear
       if (!hit && !loot && !killer) continue;
       TempAllocator ta = tctx_temp_allocator_begin(NULL);
       FfTownCtx *x = ALLOC(&ta.allocator, FfTownCtx);
-      *x = (FfTownCtx){.p = FF_TOWN_PARTS_OF(i), .world = it->world, .self = self, .now = now};
+      *x = (FfTownCtx){.p = FF_TOWN_PARTS_OF(i), .world = it->world, .self = self, .now = now,
+                       .ground = ecs_sys_get_resource_mut(FfTownGround)};
       ff_town_open(x);
       ff_town_die(x, kill, hit, loot, killer);
       ff_town_commit(x, 0, FF_REQ_ATTACK);
@@ -1080,7 +1138,6 @@ static void ff_town_spawn(EcsWorld *w, NetcodeServer *srv, const FfRoster *roste
   bank.open = 0, bank.locked = s->bank_pin != 0;
   ecs_component_set(w, e, FfBank, bank);
   ecs_component_set(w, e, FfQuestLog, s->quests);
-  ecs_component_set(w, e, FfDrops, {0});
   ecs_component_set(w, e, FfFeed, {.ack = applied});
   ecs_component_set(w, e, FfInput, {.pos = s->body.pos, .yaw = s->body.yaw, .seq = applied});
   ecs_component_set(w, e, FfAvatar, {.connection = s->connection, .slot = slot, .applied = applied, .rng = s->rng,
@@ -1167,6 +1224,7 @@ static void ff_town_schedule(EcsWorld *w, b32 server) {
   ecs_schedule_single(w, ff_town_join);
   ecs_schedule_single(w, ff_town_claim);
   ecs_schedule_single(w, ff_town_mobs);
+  ecs_schedule_single(w, ff_town_ground);
   ecs_schedule_single(w, ff_town_tick);
   ecs_schedule_single(w, ff_town_resolve);
   ecs_schedule_single(w, ff_town_credit);
@@ -1202,6 +1260,7 @@ static b32 ff_town_server_init(EcsWorld *w, Allocator *al, CString roster_path) 
     }
   }
   ecs_resource_set(w, FfTownMobs, {.entity = entity, .rng = 0x6d6f6273ull});
+  ecs_resource_set(w, FfTownGround, {.entity = ALLOC_ARRAY(al, EcsEntity, FF_TOWN_GROUND)});
   return true;
 }
 

@@ -16,7 +16,7 @@
 #define FF_TOWN_QUESTS 100  // FF_MAX_QUEST: CMover::m_aQuest
 #define FF_TOWN_DONE 300    // FF_MAX_COMPLETE_QUEST
 #define FF_TOWN_FEED 16
-#define FF_TOWN_DROPS 16
+#define FF_TOWN_GROUND 64 // things on the ground at once across the town
 #define FF_TOWN_SKILLS 4    // job skills a FF_REQ_SKILLS carries
 #define FF_TOWN_MOBS 128    // mob ghosts the spawn regions hold at most
 
@@ -74,6 +74,7 @@ enum {
   FF_TID_KEY,               // the session named no usable key
   FF_TID_BANK_PIN,          // AddconfirmBankPass(0): the bank password does not match
   FF_TID_BANK_CLOSED,       // a bank request with no bank open at that banker
+  FF_TID_PRIORITY,          // TID_GAME_PRIORITYITEMPER: IsLoot refused the item to this character
 };
 
 // a connection before it plays: it names its key, the server binds it to a character or says why not
@@ -159,17 +160,20 @@ typedef struct FfQuestLog {
   u16 done[FF_TOWN_DONE];
 } FfQuestLog;
 
-// the Penya a kill dropped, waiting for its owner to pick it up
-ECS_COMPONENT_TYPEDEF(FfDrops);
+// one CItem on the ground, seen by everyone near it: a kill's Penya seed, or a quest item that found no room in its
+// holder's bag (Mover.cpp:7872-7931, 7414-7525)
+ECS_COMPONENT_TYPEDEF(FfGround);
 HZ_REFLECT()
-NET_COMPONENT(.owner = NET_OWNER_ONLY)
-typedef struct FfDrops {
-  u32 next_serial;
-  u32 serial[FF_TOWN_DROPS];
-  i32 amount[FF_TOWN_DROPS];
-  f32 x[FF_TOWN_DROPS], y[FF_TOWN_DROPS], z[FF_TOWN_DROPS];
-  f32 expires[FF_TOWN_DROPS];
-} FfDrops;
+NET_COMPONENT()
+typedef struct FfGround {
+  u32 serial; // 0: the slot is empty
+  u32 item;   // 0: Penya
+  i32 amount;
+  u32 holder;     // m_idHolder: roster slot + 1 of the only character who may ever take it, 0 none
+  EcsEntity owner; // m_idOwn: the avatar that takes it first, 0 none
+  v3 pos;
+  f32 dropped, expires;
+} FfGround;
 
 // results land here as state: the newest FF_TOWN_FEED entries; a client shows what advanced seq
 ECS_COMPONENT_TYPEDEF(FfFeed);
@@ -243,7 +247,6 @@ typedef struct FfAvatarGhost {
   FfPurse purse;
   FfBank bank;
   FfQuestLog quests;
-  FfDrops drops;
   FfFeed feed;
   NET_LOCAL FfAvatar avatar;
 } FfAvatarGhost;
@@ -258,3 +261,8 @@ NET_GHOST(.mode = NET_GHOST_INTERPOLATED, .position = mob.pos)
 typedef struct FfMobGhost {
   FfMob mob;
 } FfMobGhost;
+
+NET_GHOST(.mode = NET_GHOST_INTERPOLATED, .position = ground.pos)
+typedef struct FfGroundGhost {
+  FfGround ground;
+} FfGroundGhost;

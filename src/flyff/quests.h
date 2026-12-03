@@ -410,9 +410,9 @@ static void ff_quest_lists(FfQuests *q, CString character, b32 current_needs_run
   for (i32 l = 0; l < FF_QUEST_LISTS; ++l) ff_quest_sort(out->ids[l], out->count[l]);
 }
 
-// the kill counter of CMover::DoDie (Mover.cpp L5287-5323) and the solo quest drops of CMover::DropItem
-// (L7409-7500): each row of the mover rolls xRandom(3000000000) <= probability while its quest is in that state
-static void ff_quests_on_kill(FfQuests *q, u32 mover) {
+// the solo quest drops of CMover::DropItem (Mover.cpp L7408-7525) for the drop owner: each row of the mover rolls
+// xRandom(3000000000) <= probability while its quest is in that state; no room raises quest_item_no_space
+static void ff_quests_on_kill_items(FfQuests *q, u32 mover) {
   const FfQuestHost *h = &q->host;
   for (u32 i = 0; i < FF_QUEST_DROP_COUNT; ++i) {
     const FfQuestDrop *d = &ff_quest_drops[i];
@@ -423,6 +423,11 @@ static void ff_quests_on_kill(FfQuests *q, u32 mover) {
       if (h->event) h->event(h->ctx, "quest_item", d->quest, (i32)d->item, n);
     } else if (h->event) h->event(h->ctx, "quest_item_no_space", d->quest, (i32)d->item, n);
   }
+}
+
+// the kill counter of CMover::DoDie (Mover.cpp L5283-5330) for the final hitter; party quests (m_nBeginCondParty 2)
+// are not ported
+static void ff_quests_on_kill(FfQuests *q, u32 mover) {
   for (u32 i = 0; i < q->quest_count; ++i) {
     FfQuest *quest = &q->quests[i];
     const FfQuestProp *p = ff_quest_prop(quest->id);

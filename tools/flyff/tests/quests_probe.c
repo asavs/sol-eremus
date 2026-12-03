@@ -48,10 +48,14 @@ int main(void) {
   assert(ff_quest_begin_condition(&q, 11));
   ff_quest_run(&q, 11);
   assert(!ff_quest_end_condition(&q, 11));
+  ff_quests_on_kill_items(&q, 55);
   ff_quests_on_kill(&q, 55);
+  ff_quests_on_kill_items(&q, 56);
   ff_quests_on_kill(&q, 56);
   assert(ff_quest_get(&q, 11)->kills[0] == 1 && pr.bag[700] == 1 && !ff_quest_end_condition(&q, 11));
+  ff_quests_on_kill_items(&q, 55);
   ff_quests_on_kill(&q, 55);
+  ff_quests_on_kill_items(&q, 55);
   ff_quests_on_kill(&q, 55);
   assert(ff_quest_get(&q, 11)->kills[0] == 2);
   assert(pr.bag[700] == 3);
