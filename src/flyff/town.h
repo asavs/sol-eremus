@@ -268,6 +268,16 @@ typedef struct FfTownSeen {
   b32 jump, clear;   // a Space press or a ClearDest since the last input tick
   b32 skill_asked;   // the steps' skill request is with the server
   u32 skill_swings;  // FfStride.swings when it went
+  struct {           // the newest snapshot's word on the avatar: its predicted entity is rewritten only on a rollback
+    FfPurse purse;
+    FfBank bank;
+    FfGear gear;
+    FfCharacter character;
+    FfProgress progress;
+    FfQuestLog quests;
+    FfFeed feed;
+    FfStride stride;
+  } said;
 } FfTownSeen;
 
 // ---------- the components as the rules' state ----------

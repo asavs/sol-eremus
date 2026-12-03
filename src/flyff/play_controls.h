@@ -219,15 +219,29 @@ static void ff_town_client(FlyffRuntime *s) {
   if (!own) return;
   FfInput *in = ecs_component_get_mut(s->ecs, own, FfInput);
   const FfBody *body = ecs_component_get(s->ecs, own, FfBody);
-  const FfPurse *purse = ecs_component_get(s->ecs, own, FfPurse);
-  const FfBank *bank = ecs_component_get(s->ecs, own, FfBank);
-  const FfGear *gear = ecs_component_get(s->ecs, own, FfGear);
-  const FfCharacter *character = ecs_component_get(s->ecs, own, FfCharacter);
-  const FfProgress *progress = ecs_component_get(s->ecs, own, FfProgress);
-  const FfQuestLog *log = ecs_component_get(s->ecs, own, FfQuestLog);
-  const FfFeed *feed = ecs_component_get(s->ecs, own, FfFeed);
-  const FfStride *stride = ecs_component_get(s->ecs, own, FfStride);
-  if (!in || !body || !purse || !bank || !gear || !character || !progress || !log || !feed || !stride) return;
+  const NetGhost *ghost = ecs_component_get(s->ecs, own, NetGhost);
+  if (!in || !body || !ghost) return;
+  // what the server holds of the avatar comes from its newest snapshot, which the predicted entity takes only when a
+  // rollback restores it
+  NetcodeClient *cl = netcode_client(s->net);
+  NetTick at = 0;
+  if (!netcode_client_snapshot_component(cl, ghost->id, &FfPurse_net_desc, &s->seen.said.purse, &at) ||
+      !netcode_client_snapshot_component(cl, ghost->id, &FfBank_net_desc, &s->seen.said.bank, &at) ||
+      !netcode_client_snapshot_component(cl, ghost->id, &FfGear_net_desc, &s->seen.said.gear, &at) ||
+      !netcode_client_snapshot_component(cl, ghost->id, &FfCharacter_net_desc, &s->seen.said.character, &at) ||
+      !netcode_client_snapshot_component(cl, ghost->id, &FfProgress_net_desc, &s->seen.said.progress, &at) ||
+      !netcode_client_snapshot_component(cl, ghost->id, &FfQuestLog_net_desc, &s->seen.said.quests, &at) ||
+      !netcode_client_snapshot_component(cl, ghost->id, &FfFeed_net_desc, &s->seen.said.feed, &at) ||
+      !netcode_client_snapshot_component(cl, ghost->id, &FfStride_net_desc, &s->seen.said.stride, &at))
+    return;
+  const FfPurse *purse = &s->seen.said.purse;
+  const FfBank *bank = &s->seen.said.bank;
+  const FfGear *gear = &s->seen.said.gear;
+  const FfCharacter *character = &s->seen.said.character;
+  const FfProgress *progress = &s->seen.said.progress;
+  const FfQuestLog *log = &s->seen.said.quests;
+  const FfFeed *feed = &s->seen.said.feed;
+  const FfStride *stride = &s->seen.said.stride;
   if (!s->seen.joined) {
     // a returning character stands where it left, facing the way it faced, the camera behind it
     s->seen.joined = true;
