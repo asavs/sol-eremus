@@ -96,8 +96,31 @@ class Grid:
             return c
         return cost
 
+    def nearest_open(self, x, z, radius_m=20.0):
+        """The open cell nearest (x, z) within radius_m, for a goal that falls on blocked ground."""
+        ci, cj = self.ij(x, z)
+        r = int(radius_m / self.cell)
+        best = None
+        for dj in range(-r, r + 1):
+            for di in range(-r, r + 1):
+                i, j = ci + di, cj + dj
+                if self.inside(i, j) and self.base(i, j) != BLOCKED and (i, j) not in self.learned:
+                    d = di * di + dj * dj
+                    if d <= r * r and (best is None or d < best[0]):
+                        best = (d, i, j)
+        return self.xz(best[1], best[2]) if best else None
+
     def path(self, start, goal, level=1, movers=(), reach=2.0, margin_m=120.0, max_nodes=600000):
-        """A* over 8-neighbour cells; returns the cell-centre path from start to within `reach` of goal, or None."""
+        """A* over 8-neighbour cells; returns the cell-centre path from start to within `reach` of goal, or None.
+        A goal on blocked ground is moved to the nearest open cell; `self.goal_shift_m` says how far."""
+        self.goal_shift_m = 0.0
+        gi, gj = self.ij(*goal)
+        if self.inside(gi, gj) and (self.base(gi, gj) == BLOCKED or (gi, gj) in self.learned):
+            moved = self.nearest_open(*goal)
+            if moved is None:
+                return None
+            self.goal_shift_m = round(math.dist(moved, goal), 1)
+            goal = moved
         si, sj = self.ij(*start)
         gi, gj = self.ij(*goal)
         if not self.inside(si, sj) or not self.inside(gi, gj):
@@ -230,7 +253,7 @@ def build(pack_root, selection_path, out, cell=1.0, max_slope_deg=None, wade_m=0
     from tools.flyff.pack import Pack
     from tools.flyff.world import CELLS, compile_world
 
-    pack = Pack(pack_root)
+    pack = Pack(pack_root).verify()
     selection = json.loads(Path(selection_path).read_text())
     world = compile_world(pack, selection)
     mpu, span = world.mpu, CELLS * world.mpu
@@ -394,7 +417,11 @@ def main():
     for job in jobs:
         path = g.path(tuple(job["from"]), tuple(job["to"]), a.level)
         wps = g.waypoints(path) if path else None
-        print(json.dumps({"name": job["name"], "found": bool(path), "length_m": round(sum(
+        gi, gj = g.ij(*job["to"])
+        si, sj = g.ij(*job["from"])
+        print(json.dumps({"name": job["name"], "found": bool(path), "goal_cell": g.base(gi, gj) if g.inside(gi, gj) else None,
+                          "start_cell": g.base(si, sj) if g.inside(si, sj) else None, "goal_shift_m": g.goal_shift_m,
+                          "length_m": round(sum(
             math.dist(path[k], path[k + 1]) for k in range(len(path) - 1)), 1) if path else None, "waypoints": wps}))
 
 

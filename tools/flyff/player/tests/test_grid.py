@@ -69,6 +69,13 @@ class Paths(unittest.TestCase):
         path = g.path((10.5, 50.5), (90.5, 50.5), movers=[wolf])
         self.assertFalse(crosses(path, lambda x, z: (x - 50) ** 2 + (z - 50) ** 2 < 49))
 
+    def test_a_goal_in_the_river_moves_to_the_nearest_bank(self):
+        g = terrain()
+        path = g.path((30.5, 10.5), (30.5, 43.5))
+        self.assertIsNotNone(path)
+        self.assertGreater(g.goal_shift_m, 0)
+        self.assertLess(path[-1][1], 40)
+
     def test_no_path_when_walled_in(self):
         cost = bytearray([1]) * 10000
         for i in range(100):
