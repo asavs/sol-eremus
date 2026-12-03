@@ -808,8 +808,11 @@ static u32 ff_town_attack(FfTownCtx *x, u32 slot, u32 serial, u32 skill) {
   FfCharacter *c = x->p.character;
   FfStride *t = x->stride;
   const FfSkillSpec *k = skill ? &ff_skill_specs[0] : NULL;
-  v3 at = x->p.body->pos, to = {m->pos.x, at.y, m->pos.z};
-  if (!ff_combat_reach(at, to, k ? k->reach : ff_job_specs[0].reach, ff_player_spec.radius, ff_mob_specs[m->spec].radius))
+  // a dead mover is in an action state, which refuses OBJMSG_ATKn (ActionMoverMsg.cpp:600-601); reach is the full 3D
+  // distance (Obj.cpp:794-815)
+  if (c->hp <= 0) return FF_TID_INVALID;
+  v3 at = x->p.body->pos;
+  if (!ff_combat_reach(at, m->pos, k ? k->reach : ff_job_specs[0].reach, ff_player_spec.radius, ff_mob_specs[m->spec].radius))
     return FF_TID_RANGE;
   // an attack in progress or a jump refuses another (MoverMsg.cpp:427-445; WndWorld.cpp:6197-6205)
   if ((t->flags & FF_STRIDE_SWING) || t->jump != FF_JUMP_NONE) return FF_TID_TOOFAST;
@@ -1080,7 +1083,7 @@ static u32 ff_town_request(FfTownCtx *x, const FfInput *in, f64 now) {
                  .feed = ecs_sys_get_component_mut(FfFeed, i),                                                       \
                  .avatar = ecs_sys_get_component_mut(FfAvatar, i)})
 
-// server: the spawn regions' waves (ff_play_population, standing at the region's height: the server has no terrain)
+// server: the spawn regions' waves (ff_play_population, standing on the terrain where it has one)
 // and the corpses' end; the fight list starts each tick empty
 ecs_system(ff_town_mobs, EcsInOut(FfMob), EcsResInOut(FfTownMobs), EcsResInOut(FfTownFight), EcsResIn(NetSimTime)) {
   FfTownMobs *ms = ecs_sys_get_resource_mut(FfTownMobs);
@@ -1107,6 +1110,7 @@ ecs_system(ff_town_mobs, EcsInOut(FfMob), EcsResInOut(FfTownMobs), EcsResInOut(F
         if (!m || m->state != FF_TOWN_MOB_EMPTY) continue;
         m->pos = (v3){g->xmin + (i32)ff_town_roll(&ms->rng, (u32)MAX(1, (i32)(g->xmax - g->xmin))), g->y,
                       g->zmax - (i32)ff_town_roll(&ms->rng, (u32)MAX(1, (i32)(g->zmax - g->zmin)))};
+        flyff_world_height(m->pos.x, m->pos.z, &m->pos.y);
         m->state = FF_TOWN_MOB_ALIVE;
         m->hp = m->max_hp;
         ++m->serial;
