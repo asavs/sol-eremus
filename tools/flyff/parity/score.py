@@ -183,6 +183,11 @@ def check(c, scenario, k, o):
         return ("pass" if kv == ov and kmax == omax else "fail"), f"{field} kaigen {kv}/{show(kmax)}, original {ov}/{show(omax)}"
     if op == "in":
         return ("pass" if kv in c["value"] else "fail"), detail
+    if op == "each_within":
+        bounds = c["value"]
+        inside = lambda v: isinstance(v, dict) and set(v) == set(bounds) and \
+            all(isinstance(v[s], (int, float)) and lo <= v[s] <= hi for s, (lo, hi) in bounds.items())
+        return ("pass" if inside(kv) and inside(ov) else "fail"), detail
     if isinstance(c.get("value"), str) and "|" in c["value"] and rule == "exact" and not isinstance(ov, (dict, list)):
         return ("pass" if kv == ov else "fail"), detail
     return ("pass" if agree(rule or "exact", kv, ov) else "fail"), detail
