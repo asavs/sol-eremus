@@ -364,6 +364,11 @@ class PlayerAttackTests(unittest.TestCase):
         self.assertEqual(self.v["attack_started"], 1)
         self.assertEqual(self.v["attack_out_of_range"], 0)
 
+    def test_melee_range_keeps_the_native_expression_order_at_the_float_boundary(self):
+        # pObj->IsRangeObj(this, fArrivalRange) (MoverMove.cpp:421): the target's 0.8 radius, plus (the player's 0.8
+        # radius + range) (Obj.cpp:799-813); for .11/.22/0 that is 1.264000058, grouped radii give 1.263999939
+        self.assertEqual(self.v["melee_boundary"], [[1.0, 0.0]])
+
     @staticmethod
     def parse(row):
         speed, rate, frames, slot, contact, damaged, end, n = row[:8]

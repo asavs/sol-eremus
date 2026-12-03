@@ -71,7 +71,8 @@ static f32 ff_play_xz(v3 a, v3 b) {
 }
 
 static b32 ff_play_reach(v3 a, v3 b, f32 range, f32 ra, f32 rb) {
-  f32 limit = (range == 0 ? 1 : range) + .8f * (ra + rb);
+  f32 limit = rb * .8f;
+  limit += ra * .8f + (range == 0 ? 1 : range);
   return v3_distancesq(a,b) < limit*limit;
 }
 

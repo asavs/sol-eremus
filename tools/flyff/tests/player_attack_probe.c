@@ -105,6 +105,8 @@ int main(int argc, char **argv) {
       break;
     }
   }
+  printf("melee_boundary %d %d\n", ff_play_reach((v3){0}, (v3){1.263999939f, 0, 0}, 0, .11f, .22f),
+         ff_play_reach((v3){0}, (v3){1.264000058f, 0, 0}, 0, .11f, .22f));
   ff_play_init(&p, &assets);
   printf("stats %d %d\n", p.dexterity, p.level);
   static const FfMotionMark at12[] = {{12, 12}}, at10[] = {{10, 10}}, at21[] = {{21, 21}}, at0[] = {{0, 0}},
