@@ -621,7 +621,7 @@ void test_ff_town_vagrant(void) {
     for (u32 i = 0; i < FF_TOWN_DROPS; ++i)
       if (d->serial[i]) {
         drop = d->serial[i], drop_amount = d->amount[i];
-        test_check_true(d->x[i] == m->pos.x && d->z[i] == m->pos.z);
+        test_check_true(m_absf(d->x[i] - m->pos.x) <= 1.0f && m_absf(d->z[i] - m->pos.z) <= 1.0f);
       }
     test_check_true(drop && drop_amount >= 6 && drop_amount <= 8);
     const FfDrops *cd = FT_CLIENT(s, 0, FfDrops);
@@ -1180,6 +1180,102 @@ void test_ff_town_bank(void) {
   if (is_main_thread()) {
     test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_BANK_CLOSED);
     test_check_true(!memcmp(FT_SERVER(s, 0, FfBank), &bank, sizeof bank) && !memcmp(FT_CLIENT(s, 0, FfPurse), &purse, sizeof purse));
+    ft_destroy(s);
+  }
+  lane_sync();
+}
+
+// every lane: client k picks up a drop whose expiry, before each server tick, is set to that tick's time plus late
+// seconds, until the server has taken the request
+hz_internal void ft_pickup_at(FtSim *s, u32 k, u32 serial, f64 late) {
+  local_shared u32 seq;
+  if (is_main_thread()) {
+    ff_town_ask(&s->c[k].asks, FF_REQ_PICKUP, serial, 0, 0, 0);
+    seq = s->c[k].asks.seq + 1;
+  }
+  lane_sync();
+  for (u32 t = 0; t < 60; ++t) {
+    local_shared b32 done;
+    if (is_main_thread()) {
+      FfDrops *d = ecs_component_get_mut(s->sw, ft_avatar(s, k), FfDrops);
+      for (u32 i = 0; i < FF_TOWN_DROPS; ++i)
+        if (d->serial[i] == serial) d->expires[i] = (f32)(ft_server_now(s) + 1.0 / 60.0 + late);
+      done = ecs_component_get(s->sw, ft_avatar(s, k), FfAvatar)->applied == seq;
+    }
+    lane_sync();
+    if (done) break;
+    ft_run(s, 1);
+  }
+  ft_run(s, 30);
+}
+
+hz_internal u32 ft_drop_count(const FfDrops *d) {
+  u32 n = 0;
+  for (u32 i = 0; i < FF_TOWN_DROPS; ++i) n += d->serial[i] != 0;
+  return n;
+}
+
+// a drop is the server's: the client's copy holds its place and expiry; a pickup at the expiry instant lands and one
+// just past it is refused (CItem::Process deletes after MIN(3), Item.cpp:553); another player cannot take it; and a
+// seventeenth drop while sixteen wait is not made rather than replacing one
+void test_ff_town_drops(void) {
+  local_shared FtSim *s;
+  local_shared u32 first, second;
+  local_shared i32 penya;
+  if (is_main_thread()) {
+    s = ft_create(NULL);
+    ft_client_open(s, 0, 4201u, 0x9e3779b97f4a7c15ull * 4201u);
+    ft_client_open(s, 1, 4202u, 0x9e3779b97f4a7c15ull * 4202u);
+  }
+  lane_sync();
+  ft_run(s, 90);
+  if (is_main_thread()) {
+    // setup: two drops at the first player's feet, as ff_town_die makes them
+    FfDrops *d = ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfDrops);
+    u64 rng = 1;
+    v3 at = FT_SERVER(s, 0, FfBody)->pos;
+    ff_town_drop(d, &rng, 7, at, (f32)ft_server_now(s));
+    ff_town_drop(d, &rng, 8, at, (f32)ft_server_now(s));
+    first = d->serial[0], second = d->serial[1];
+    test_check_true(first && second && first != second);
+    for (u32 i = 0; i < 2; ++i)
+      test_check_true(m_absf(d->x[i] - at.x) <= 1.0f && m_absf(d->z[i] - at.z) <= 1.0f && d->expires[i] > ft_server_now(s) + 179.0);
+  }
+  lane_sync();
+  ft_run(s, 30);
+  if (is_main_thread()) {
+    const FfDrops *d = FT_SERVER(s, 0, FfDrops), *seen = FT_CLIENT(s, 0, FfDrops);
+    test_check_true(!memcmp(seen->x, d->x, sizeof d->x) && !memcmp(seen->z, d->z, sizeof d->z));
+    test_check_true(!memcmp(seen->expires, d->expires, sizeof d->expires) && !memcmp(seen->serial, d->serial, sizeof d->serial));
+    penya = FT_SERVER(s, 1, FfPurse)->penya;
+  }
+  lane_sync();
+  ft_ask(s, 1, FF_REQ_PICKUP, first, 0, 0, 0);
+  if (is_main_thread()) {
+    test_check_true(ft_last_refusal(FT_SERVER(s, 1, FfFeed)) == FF_TID_INVALID);
+    test_check_true(FT_SERVER(s, 1, FfPurse)->penya == penya && FT_CLIENT(s, 1, FfPurse)->penya == penya);
+    test_check_true(ft_drop_count(FT_SERVER(s, 0, FfDrops)) == 2 && ft_drop_count(FT_CLIENT(s, 0, FfDrops)) == 2);
+  }
+  lane_sync();
+  ft_pickup_at(s, 0, first, 0.0);
+  if (is_main_thread()) {
+    test_check_true(FT_SERVER(s, 0, FfPurse)->penya == 7 && FT_CLIENT(s, 0, FfPurse)->penya == 7);
+    test_check_true(ft_drop_count(FT_SERVER(s, 0, FfDrops)) == 1 && ft_drop_count(FT_CLIENT(s, 0, FfDrops)) == 1);
+  }
+  lane_sync();
+  ft_pickup_at(s, 0, second, -1.0 / 120.0);
+  if (is_main_thread()) {
+    test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_INVALID);
+    test_check_true(FT_SERVER(s, 0, FfPurse)->penya == 7 && FT_CLIENT(s, 0, FfPurse)->penya == 7);
+    test_check_true(ft_drop_count(FT_SERVER(s, 0, FfDrops)) == 0 && ft_drop_count(FT_CLIENT(s, 0, FfDrops)) == 0);
+    // setup: sixteen drops waiting, then a seventeenth
+    FfDrops *d = ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfDrops);
+    u64 rng = 2;
+    for (i32 i = 0; i < FF_TOWN_DROPS; ++i) ff_town_drop(d, &rng, 10 + i, FT_SERVER(s, 0, FfBody)->pos, (f32)ft_server_now(s));
+    FfDrops full = *d;
+    test_check_true(ft_drop_count(&full) == FF_TOWN_DROPS);
+    ff_town_drop(d, &rng, 99, FT_SERVER(s, 0, FfBody)->pos, (f32)ft_server_now(s));
+    test_check_true(!memcmp(d, &full, sizeof full));
     ft_destroy(s);
   }
   lane_sync();

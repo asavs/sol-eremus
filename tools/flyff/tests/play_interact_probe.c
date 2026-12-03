@@ -174,7 +174,7 @@ int main(void) {
   assert(p.hp > 0);
 
   p.coins = NULL;
-  ff_play_place_coin(&p, 7, 3, (v3){0, 0, -1});
+  assert(ff_play_place_coin(&p, 7, 3, (v3){0, 0, -1}, p.time + 180));
   FfPlayCoin *key = p.coins;
   assert(key && key->serial == 7 && key->amount == 3);
   bind(&key->model, key->pos, .2f);

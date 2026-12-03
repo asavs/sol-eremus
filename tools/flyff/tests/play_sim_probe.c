@@ -115,7 +115,7 @@ int main(void) {
   assert(p.kills==34 && hit_cues==34 && p.fp==fp-8 && p.target==-1);
   p.time=p.attack_ready;
   p.seed=7;
-  ff_play_place_coin(&p,77,5,m->pos);
+  assert(ff_play_place_coin(&p,77,5,m->pos,p.time+180));
   ff_play_coins(&p,NULL,&assets);
   const FfPlayCoin *c=p.coins;
   assert(c && c->amount==5 && c->serial==77);

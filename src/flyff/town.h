@@ -653,6 +653,23 @@ static u32 ff_town_attack(FfTownCtx *x, u32 slot, u32 serial, u32 skill, f64 now
 
 // one avatar's part of a death, in AttackArbiter.cpp:786-791 order: its EXP share (SubExperience), then the drop if it is
 // the loot owner (DropItemByDied, rolled at the level the EXP left it), then the quest kill counters if it killed
+// a Penya seed where the mob fell, scattered up to a metre on x and z as DropItem places it (xRandomF(2.0f) - 1.0f,
+// Mover.cpp:7912-7914), gone after MIN(3) (CItem::Process, Item.cpp:553). The server's place and time are final; the
+// client draws the coin there. v15 keeps any number of items on the ground; this ring keeps FF_TOWN_DROPS live ones
+// per owner and never replaces one: with every slot live the new drop is not made
+static void ff_town_drop(FfDrops *d, u64 *rng, i32 amount, v3 at, f32 now) {
+  u32 slot = FF_TOWN_DROPS;
+  for (u32 i = 0; i < FF_TOWN_DROPS && slot == FF_TOWN_DROPS; ++i) slot = d->serial[i] ? slot : i;
+  f32 dx = (f32)ff_town_roll(rng, 20001) / 10000.0f - 1.0f, dz = (f32)ff_town_roll(rng, 20001) / 10000.0f - 1.0f;
+  if (slot == FF_TOWN_DROPS) {
+    log_warn("Flaris: % Penya not dropped: % drops already wait for their owner", fmt_i32(amount), fmt_u32(FF_TOWN_DROPS));
+    return;
+  }
+  d->serial[slot] = ++d->next_serial ? d->next_serial : ++d->next_serial;
+  d->amount[slot] = amount, d->expires[slot] = now + FF_TOWN_DROP_SECONDS;
+  d->x[slot] = at.x + dx, d->y[slot] = at.y, d->z[slot] = at.z + dz;
+}
+
 static void ff_town_die(FfTownCtx *x, const FfTownKill *k, i32 hit, b32 loot, b32 killer) {
   const FfMobSpec *m = &ff_mob_specs[k->spec];
   FfCharacter *c = x->p.character;
@@ -670,12 +687,7 @@ static void ff_town_die(FfTownCtx *x, const FfTownKill *k, i32 hit, b32 loot, b3
     if ((i32)ff_town_roll(&x->p.avatar->rng, 100) < chance) {
       i32 amount = m->gold_min + (m->gold_max > m->gold_min ? (i32)ff_town_roll(&x->p.avatar->rng, (u32)(m->gold_max - m->gold_min)) : 0);
       amount = amount * (delta <= 2 ? 100 : delta <= 4 ? 80 : delta <= 7 ? 65 : 50) / 100;
-      FfDrops *d = x->p.drops;
-      u32 at = d->next_serial % FF_TOWN_DROPS;
-      if (amount > 0) {
-        d->serial[at] = ++d->next_serial, d->amount[at] = amount, d->expires[at] = x->now + FF_TOWN_DROP_SECONDS;
-        d->x[at] = k->pos.x, d->y[at] = k->pos.y, d->z[at] = k->pos.z;
-      }
+      if (amount > 0) ff_town_drop(x->p.drops, &x->p.avatar->rng, amount, k->pos, x->now);
     }
   }
   if (killer) ff_quests_on_kill(&x->quests, m->id);

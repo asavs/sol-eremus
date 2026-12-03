@@ -33,7 +33,7 @@ typedef struct {
   FfPlayCoin *coins;
   u64 coin_serial;
   Allocator *allocator;
-  u32 count, scatter_seed;
+  u32 count;
   u32 picked[8], picked_count; // coin serials taken since the runtime last turned them into requests
   union {
     FfFighter fighter; // what the combat formulas read
@@ -51,6 +51,7 @@ typedef struct {
   b32 clean_hit;
   i32 job, sex; // the character's, as the quest and item rules read them
   b32 remote; // the server owns the mobs, the pools and every hit: the sim only animates what it replicates
+  f32 server_time; // remote: the server's seconds, which a replicated drop's expiry counts in
   void (*on_strike)(void *context, i32 mob, u32 serial, i32 slot);
   u32 weapon_id, motion_seq, kills, impacts;
   v3 position;
@@ -228,23 +229,21 @@ static void ff_play_player_reaction(FfPlay *s, CString token) {
   ++s->motion_seq;
 }
 
-static f32 ff_play_drop_offset(FfPlay *s) {
-  s->scatter_seed=s->scatter_seed*214013u+2531011u;
-  return (f32)((s->scatter_seed>>16)&32767u)*(2.f/32767.f)-1;
-}
+// the clock a coin's expiry counts in: the server's in network play, the sim's otherwise
+static f32 ff_play_coin_clock(const FfPlay *s) { return s->remote ? s->server_time : s->time; }
 
-// a Penya drop the server rolled for this player's kill, scattered around where it landed
-static void ff_play_place_coin(FfPlay *s, u64 serial, i32 amount, v3 pos) {
-  pos.x+=ff_play_drop_offset(s);
-  pos.z-=ff_play_drop_offset(s);
-  if (!flyff_world_height(pos.x,pos.z,&pos.y)) return;
+// a Penya drop where the server put it and until when it keeps it; it stands on the ground the client draws (the
+// server has no terrain), so it waits until that terrain is loaded: false until then
+static b32 ff_play_place_coin(FfPlay *s, u64 serial, i32 amount, v3 pos, f32 expires) {
+  if (!flyff_world_height(pos.x,pos.z,&pos.y)) return false;
   FfPlayCoin *coin=ALLOC_ARRAY(s->allocator,FfPlayCoin,1);
-  *coin=(FfPlayCoin){.next=s->coins,.serial=serial,.amount=amount,.expires=s->time+180,.pos=pos};
+  *coin=(FfPlayCoin){.next=s->coins,.serial=serial,.amount=amount,.expires=expires,.pos=pos};
   s->coins=coin;
+  return true;
 }
 
 static b32 ff_play_coin_live(const FfPlay *s, const FfPlayCoin *c) {
-  return c->model.count && c->amount > 0 && s->time <= c->expires;
+  return c->model.count && c->amount > 0 && ff_play_coin_clock(s) <= c->expires;
 }
 
 static b32 ff_play_coin_in_range(const FfPlay *s, const FfPlayCoin *c) {
@@ -276,7 +275,7 @@ static void ff_play_coins(FfPlay *s,EcsWorld *w,AssetSystem *assets) {
   FfPlayCoin **link=&s->coins;
   while (*link) {
     FfPlayCoin *c=*link;
-    if (s->time>c->expires || !c->amount) {
+    if (ff_play_coin_clock(s)>c->expires || !c->amount) {
       *link=c->next;
       ff_model_release(w,assets,&c->model);
       ALLOC_FREE(s->allocator,c);
@@ -375,7 +374,7 @@ static void ff_play_revive(FfPlay *s) {
 }
 
 static void ff_play_init(FfPlay *s, AssetSystem *assets) {
-  *s = (FfPlay){.allocator=&assets->allocator,.count=FF_SPAWN_POPULATION,.seed=1,.scatter_seed=1,
+  *s = (FfPlay){.allocator=&assets->allocator,.count=FF_SPAWN_POPULATION,.seed=1,
                 .position=ff_play_start,.recovery_at=3};
   s->mobs = ALLOC_ARRAY(&assets->allocator,FfPlayMob,s->count);
   u32 base=0;

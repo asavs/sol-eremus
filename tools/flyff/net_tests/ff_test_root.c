@@ -26,4 +26,5 @@ void test_app_register(void) {
   REGISTER_TEST_MULTICORE(test_ff_town_shared_kill);
   REGISTER_TEST_MULTICORE(test_ff_town_character);
   REGISTER_TEST_MULTICORE(test_ff_town_bank);
+  REGISTER_TEST_MULTICORE(test_ff_town_drops);
 }

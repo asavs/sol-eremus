@@ -232,19 +232,24 @@ static void ff_town_client(FlyffRuntime *s) {
     in->yaw = s->heading;
     ff_town_ask_send(&s->asks, in, feed->ack);
   }
-  // the coins on the ground are the server's drop set: new ones appear, taken or expired ones go
+  // the coins on the ground are the server's drop set, where and until when it says: new ones appear once the ground
+  // under them is loaded, taken or expired ones go
+  f32 fraction = 0;
+  s->play.server_time = (f32)netcode_client_server_tick(netcode_client(s->net), &fraction) / 60.0f;
+  u32 placed = 0; // bit i: drop i has its coin
   for (u32 i = 0; i < FF_TOWN_DROPS; ++i) {
     b32 known = false;
     for (u32 k = 0; k < FF_TOWN_DROPS && !known; ++k) known = s->seen.drops[k] == drops->serial[i];
-    if (!drops->serial[i] || known) continue;
-    ff_play_place_coin(&s->play, drops->serial[i], drops->amount[i], (v3){drops->x[i], drops->y[i], drops->z[i]});
+    if (drops->serial[i] && (known || ff_play_place_coin(&s->play, drops->serial[i], drops->amount[i],
+                                                         (v3){drops->x[i], drops->y[i], drops->z[i]}, drops->expires[i])))
+      placed |= 1u << i;
   }
   for (FfPlayCoin *c = s->play.coins; c; c = c->next) {
     b32 live = false;
     for (u32 k = 0; k < FF_TOWN_DROPS && !live; ++k) live = drops->serial[k] == c->serial;
     if (!live) c->amount = 0;
   }
-  for (u32 i = 0; i < FF_TOWN_DROPS; ++i) s->seen.drops[i] = drops->serial[i];
+  for (u32 i = 0; i < FF_TOWN_DROPS; ++i) s->seen.drops[i] = placed >> i & 1u ? drops->serial[i] : 0;
   ff_town_mobs_client(s);
   // a returning character's guide resumes after the chapter the server kept, which the quest precheck reads
   if (progress->tutorial > s->tutorial.completed)
