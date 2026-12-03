@@ -110,6 +110,16 @@ static void ff_item_ui_start(FfItemUi *u, FfPlay *p) {
   ff_item_ui_stats(u, p);
 }
 
+// CNpcChecker::IsCloseNpc (WORLDSERVER/npchecker.cpp:56): the server rechecks for an NPC with that menu
+// inside MAX_LEN_MOVER_MENU (npchecker.h:4, squared metres) whenever a trade or bank packet arrives
+static b32 ff_item_ui_close_npc(u32 menu, v3 player) {
+  for (i32 i = 0; i < FF_NPC_COUNT; ++i)
+    for (u32 m = 0; m < ff_npcs[i].menu_count; ++m)
+      if (ff_npc_menus[ff_npcs[i].first_menu + m].id == menu && v3_distancesq(ff_npcs[i].position, player) < 1024.0f)
+        return true;
+  return false;
+}
+
 // ---------- geometry ----------
 
 static FfAppletRect ff_item_cell(FfAppletRect area, i32 i) {
@@ -291,11 +301,11 @@ static void ff_item_ui_drop(FfItemUi *u, FfApplets *a, FfPlay *p, f32 x, f32 y, 
     return;
   }
   if (src == FF_ITEM_SRC_BAG && target == FF_APP_BANK && ff_item_bank_at(u, a, x, y) >= 0) {
-    ff_items_bank_put(&u->items, 0, (u32)index, u->items.bag.slots[index].count);
+    if (ff_item_ui_close_npc(FF_MMI_BANKING, p->position)) ff_items_bank_put(&u->items, 0, (u32)index, u->items.bag.slots[index].count);
     return;
   }
   if (src == FF_ITEM_SRC_BANK && target == FF_APP_INVENTORY) {
-    ff_items_bank_get(&u->items, 0, (u32)index, u->items.bank[0].slots[index].count);
+    if (ff_item_ui_close_npc(FF_MMI_BANKING, p->position)) ff_items_bank_get(&u->items, 0, (u32)index, u->items.bank[0].slots[index].count);
     return;
   }
   if (src == FF_ITEM_SRC_EQUIP && target == FF_APP_INVENTORY && ff_item_bag_at(u, a, x, y) >= 0) {
@@ -329,7 +339,7 @@ static b32 ff_item_ui_click_confirm(FfItemUi *u, FfApplets *a, FfPlay *p, FfPlay
       // CWndConfirmBuy::OnOK (WndShop.cpp:540): a total past the purse is refused before SendBuyItem
       if (ip && (i64)u->buy_count * MAX(1, (i32)ip->cost) > *u->items.penya)
         ff_hud_message(hud, p, "You do not have enough Penya.");
-      else if (it && !ff_items_buy(&u->items, it, u->buy_count))
+      else if (it && ff_item_ui_close_npc(FF_MMI_TRADE, p->position) && !ff_items_buy(&u->items, it, u->buy_count))
         ff_hud_message(hud, p, "There is no room in your inventory.");
       ff_applets_close(a, top);
     }
@@ -337,7 +347,7 @@ static b32 ff_item_ui_click_confirm(FfItemUi *u, FfApplets *a, FfPlay *p, FfPlay
   }
   if (top == FF_APP_CONFIRM_SELL) {
     if (ff_item_hit(a, top, "WIDC_OK", x, y)) {
-      ff_items_sell(&u->items, (u32)u->sell_slot, u->sell_count);
+      if (ff_item_ui_close_npc(FF_MMI_TRADE, p->position)) ff_items_sell(&u->items, (u32)u->sell_slot, u->sell_count);
       ff_applets_close(a, top);
     } else if (ff_item_hit(a, top, "WIDC_CANCEL", x, y)) ff_applets_close(a, top);
     return true;
