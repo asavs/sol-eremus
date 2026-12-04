@@ -8,12 +8,15 @@ dwSubDefine + level - 1.
 """
 
 from .guide_npcs import _symbols
+from .npcs import _text_client
+from .tutorial_data import _strings
 from .world import _cstring, _integer
 
 KINDS = {"JTYPE_BASE": ("dwVagSP", 0), "JTYPE_EXPERT": ("dwExpertSP", 1), "JTYPE_PRO": ("dwProSP", 2)}
 ICONS = {"SI_VAG_ONE_CLEANHIT": "WIDC_CUSTOM2", "SI_VAG_ONE_BRANDISH": "WIDC_CUSTOM3",
          "SI_VAG_ONE_OVERCUTTER": "WIDC_CUSTOM4"}
-DSTS = ["DST_STR", "DST_STA", "DST_DEX", "DST_INT", "DST_HP_MAX", "DST_MP_MAX", "DST_FP_MAX"]
+DSTS = ["DST_STR", "DST_STA", "DST_DEX", "DST_INT", "DST_HP_MAX", "DST_MP_MAX", "DST_FP_MAX", "DST_SPEED", "DST_ATTACKSPEED",
+        "DST_BLOCK_MELEE", "DST_ADJ_HITRATE"]
 CHARACTER_FILES = ("character.inc", "character-etc.inc", "character-school.inc")
 # CDPSrvr::OnNPCBuff (DPSrvr.cpp:11131) skips an event buff while the player holds the matching Assist buff
 EVENT_BLOCKERS = {"SI_GEN_EVE_QUICKSTEP": "SI_ASS_CHEER_QUICKSTEP", "SI_GEN_EVE_HASTE": "SI_ASS_CHEER_HASTE",
@@ -76,7 +79,7 @@ def prepare_build(pack):
         "typedef struct { u32 id; const char *symbol; i32 kind, points, req_level, expert_max, "
         "re_skill1, re_level1, re_skill2, re_level2; const char *icon; } FfJobSkill;",
         "typedef struct { u32 id; const char *symbol; i32 level, min_level, max_level, expert_lv, expert_max; "
-        "u32 time_ms; i32 dst[2], adj[2]; const char *dst_symbol[2]; const char *owner; u32 blocked_by; } FfNpcBuff;",
+        "u32 time_ms; i32 dst[2], adj[2]; const char *dst_symbol[2]; const char *owner; u32 blocked_by; const char *name; } FfNpcBuff;",
         "enum { " + ", ".join(f"FF_B{d}" for d in DSTS) + ", FF_BDST_OTHER };",
     ]
     rows = []
@@ -92,6 +95,7 @@ def prepare_build(pack):
                                     str(_integer(f["ExpertMax"], 1, 20, "ExpertMax")), *map(str, pre),
                                     _cstring(ICONS[symbol])]) + "},")
     buffs = []
+    names = _strings(pack, ("server", "propSkill.txt.txt"))
     calls = [c for name in CHARACTER_FILES if ("server", name) in pack.tables
              for c in _buff_calls(_sheet(pack, name, "characters")["tokens"])]
     _need(calls, "no character carries SetBuffSkill")
@@ -101,6 +105,7 @@ def prepare_build(pack):
         sub = f["dwSubDefine"] if type(f["dwSubDefine"]) is int else refs["dwSubDefine"]["id"]
         rank = ranks.get(sub + level - 1)
         _need(rank and rank["dwName"] == symbol and rank["dwSkillLvl"] == level, f"{symbol}: no propSkillAdd row")
+        _need(names.get(f.get("szName")), f"{symbol}: no name")
         dst = [rank[f"dwDestParam{n}"] for n in (1, 2)]
         adj = [int(rank[f"nAdjParamVal{n}"] or 0) for n in (1, 2)]
         buffs.append("{" + ",".join([f"{ident}u", _cstring(symbol), str(level), str(lo), str(hi),
@@ -111,13 +116,21 @@ def prepare_build(pack):
                                      "{" + ",".join(map(str, adj)) + "}",
                                      "{" + ",".join(_cstring(d) if d else "0" for d in dst) + "}",
                                      _cstring(owner), f"{skills[EVENT_BLOCKERS[symbol]][0]}u" if symbol in EVENT_BLOCKERS
-                                     else "0u"]) + "},")
+                                     else "0u", _cstring(names.get(f.get("szName")))]) + "},")
     neuz = _symbols(pack, "client", "defineNeuz.h")
+    # OnNPCBuff's AddDefinedText (DPSrvr.cpp:11142-11148, 11172-11177) as CDPClient shows it, %s as str_format's %
+    text_ids = _symbols(pack, "client", "defineText.h")
+    said = _text_client(pack, {k: text_ids[k] for k in ("TID_GAME_NPCBUFF_LEVELLIMIT", "TID_GAME_NPCBUFF_FAILED")})
+    texts = [said.get(text_ids[k]) for k in ("TID_GAME_NPCBUFF_LEVELLIMIT", "TID_GAME_NPCBUFF_FAILED")]
+    _need(all(texts) and texts[0].count("%s") == 2 and texts[1].count("%s") == 1 and "%%" not in "".join(texts),
+          "missing NPC buff texts")
     lines += [
         f"enum {{ FF_JOB_SKILL_COUNT = {len(rows)}, FF_NPC_BUFF_COUNT = {len(buffs)} }};",
         f"#define FF_MMI_NPC_BUFF {neuz['MMI_NPC_BUFF']}u",
         "static const FfJobSkill ff_job_skills[] = {\n" + "\n".join(rows) + "\n};",
         "static const FfNpcBuff ff_npc_buffs[] = {\n" + "\n".join(buffs) + "\n};",
+        "static const char *const ff_npc_buff_level_text = " + _cstring(texts[0].replace("%s", "%")) + ";",
+        "static const char *const ff_npc_buff_failed_text = " + _cstring(texts[1].replace("%s", "%")) + ";",
         "#endif",
     ]
     return "\n".join(lines) + "\n"

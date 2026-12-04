@@ -231,7 +231,8 @@ static void ff_parity_report(FlyffRuntime *s, f32 cw, f32 ch) {
                    "\"fp\":%,\"fp_max\":%,", fmt_i32(p->level), fmt_cstr(p->assist ? "JOB_ASSIST" : "JOB_VAGRANT"),
                    fmt_i64(p->xp), fmt_i32(s->items.items.penya), fmt_i32(p->hp), fmt_i32(p->max_hp), fmt_i32(p->mp),
                    fmt_i32(p->max_mp), fmt_i32(p->fp), fmt_i32(p->max_fp));
-  ff_build_parity_buffs(&b, &s->build.buffs);
+  FfTownBuffView shown = ff_town_buffs_shown(s);
+  ff_build_parity_buffs(&b, &shown);
   sb_append_format(&b, "\"stats\":{\"str\":%,\"sta\":%,\"dex\":%,\"int\":%,\"remain_gp\":%},\"skill_points\":%,"
                    "\"attack_range\":[%,%],\"defense\":%,\"dead\":%,\"alive\":%,\"mode\":0}",
                    fmt_i32(p->strength), fmt_i32(p->stamina), fmt_i32(p->dexterity), fmt_i32(p->intelligence),

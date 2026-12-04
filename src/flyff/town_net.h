@@ -20,6 +20,7 @@
 #define FF_TOWN_GROUND 64 // things on the ground at once across the town
 #define FF_TOWN_SKILLS 4    // job skills a FF_REQ_SKILLS carries
 #define FF_TOWN_MOBS 128    // mob ghosts the spawn regions hold at most
+#define FF_TOWN_BUFFS 28    // MAX_SKILLBUFF_COUNT (SkillInfluence.h:11)
 
 // requests: FfInput.op, with a..d its arguments
 enum {
@@ -42,6 +43,7 @@ enum {
   FF_REQ_REVIVE,      // a dead character back at the lodestar (OnRevivalLodestar)
   FF_REQ_BANK_OPEN,   // a npc, b the PIN's four digits as a number (OnOpenBankWnd, OnConfirmBank)
   FF_REQ_BANK_CLOSE,  // (OnCloseBankWnd)
+  FF_REQ_NPC_BUFF,    // a npc: its SetBuffSkill buffs (OnNPCBuff)
   FF_REQ_COUNT,
 };
 
@@ -56,6 +58,9 @@ enum {
   FF_FEED_EQUIP,       // a item, b part
   FF_FEED_USED,        // a the consumable spent: its heal lands on the client's pools
   FF_FEED_REVIVED,     // the character stands at the lodestar again
+  FF_FEED_BUFF,        // a skill, b level: a buff cast or its time renewed (AddSetSkillState)
+  FF_FEED_BUFF_LEVEL,  // a skill: TID_GAME_NPCBUFF_LEVELLIMIT, the level is outside its SetBuffSkill range
+  FF_FEED_BUFF_FAILED, // a skill: TID_GAME_NPCBUFF_FAILED, the matching Assist buff is held
 };
 
 // the refusals the server reports (the TID a v15 client shows)
@@ -228,7 +233,7 @@ typedef struct FfInput {
   u32 click;
   NET_F(.max = 1) NetInputEvent action;
   u32 seq; // the request's sequence number; the server takes each one once
-  NET_F(.max = 19) u32 op; // overflow clamps to FF_REQ_COUNT, never a valid operation
+  NET_F(.max = 20) u32 op; // overflow clamps to FF_REQ_COUNT, never a valid operation
   u32 a, b, c, d;
 } FfInput;
 
@@ -272,6 +277,19 @@ typedef struct FfStride {
   f32 started_speed[FF_TOWN_SWINGS];
 } FfStride;
 
+// CMover::m_buffs' skill buffs: each one's skill, level and clock in sim ticks (IBuff m_tmInst, m_tmTotal). What they add
+// is their SetBuffSkill row's, so only these travel: its owner shows them and predicts its run speed from them
+ECS_COMPONENT_TYPEDEF(FfBuffs);
+HZ_REFLECT()
+NET_COMPONENT(.owner = NET_OWNER_ONLY)
+typedef struct FfBuffs {
+  u32 count;
+  u16 skill[FF_TOWN_BUFFS];
+  u8 level[FF_TOWN_BUFFS];
+  u32 start[FF_TOWN_BUFFS]; // the tick its clock started
+  u32 total[FF_TOWN_BUFFS]; // its length in ticks
+} FfBuffs;
+
 // the server's bookkeeping of an avatar: never sent
 ECS_COMPONENT_TYPEDEF(FfAvatar);
 HZ_REFLECT()
@@ -285,6 +303,8 @@ typedef struct FfAvatar {
   f64 attack_mode;  // until when IsAttackMode holds: no standing recovery before it (Mover.cpp:8384-8405)
   u32 bank_pin;     // CUser::m_szBankPass as a number, 0 for the default 0000
   u32 bank_npc;     // the banker npc + 1 of the open bank session, 0 when none
+  u32 buff_phase;   // where its 64-tick buff check falls: m_nCount starts at xRandom(128) (Mover.cpp:232)
+  b32 dead;         // the hit points were at 0 when the buffs last looked
 } FfAvatar;
 
 // a spawn region's mob: the server owns its life; every viewer animates what changes
@@ -317,6 +337,7 @@ typedef struct FfAvatarGhost {
   FfBank bank;
   FfQuestLog quests;
   FfFeed feed;
+  FfBuffs buffs;
   NET_LOCAL FfAvatar avatar;
 } FfAvatarGhost;
 

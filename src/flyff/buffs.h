@@ -2,7 +2,8 @@
 #define FLYFF_BUFFS_H
 
 // NPC buffs: CDPSrvr::OnNPCBuff casts the clicked NPC's SetBuffSkill rows (character.inc) on the player, and
-// CBuffMgr keeps, refreshes and expires the buffs. Only the stat and max-pool parameters are applied.
+// CBuffMgr keeps, refreshes and expires the buffs. Only the stat and max-pool parameters are applied. This is the solo
+// session's table; network play's buffs are the server's FfBuffs (town.h).
 
 #include "private/build.inc"
 
@@ -19,7 +20,7 @@ typedef struct {
   FfBuff items[FF_BUFF_MAX];
   i32 count;
   f64 now_ms;
-} FfBuffs;
+} FfPlayBuffs;
 
 // CMover::SetDestParam / ResetDestParam for the parameters the session models (MoverParam.cpp:2746 GetParam)
 static void ff_buff_params(FfPlay *p, const FfNpcBuff *b, i32 sign) {
@@ -39,12 +40,12 @@ static void ff_buff_params(FfPlay *p, const FfNpcBuff *b, i32 sign) {
 }
 
 // IBuff::GetRemain (buff.cpp:61)
-static u32 ff_buff_remain(const FfBuffs *bs, const FfBuff *b) {
+static u32 ff_buff_remain(const FfPlayBuffs *bs, const FfBuff *b) {
   f64 elapsed = bs->now_ms - b->inst_ms;
   return elapsed >= (f64)b->total_ms ? 0 : b->total_ms - (u32)elapsed;
 }
 
-static void ff_buff_remove(FfBuffs *bs, FfPlay *p, i32 i) {
+static void ff_buff_remove(FfPlayBuffs *bs, FfPlay *p, i32 i) {
   ff_buff_params(p, bs->items[i].spec, -1);
   log_info("Flaris: buff % removed", fmt_cstr(bs->items[i].spec->symbol));
   for (i32 j = i; j + 1 < bs->count; ++j) bs->items[j] = bs->items[j + 1];
@@ -54,7 +55,7 @@ static void ff_buff_remove(FfBuffs *bs, FfPlay *p, i32 i) {
 
 // CBuffMgr::AddBuff with Overwrite (buff.cpp:659,720): the same level adds time (IBuff::AddTotal keeps the
 // larger of the new total and what remains, then restarts the clock), a higher level replaces, a lower one is ignored
-static b32 ff_buffs_add(FfBuffs *bs, FfPlay *p, const FfNpcBuff *spec, i32 level, u32 total_ms) {
+static b32 ff_buffs_add(FfPlayBuffs *bs, FfPlay *p, const FfNpcBuff *spec, i32 level, u32 total_ms) {
   for (i32 i = 0; i < bs->count; ++i) {
     FfBuff *old = &bs->items[i];
     if (old->spec->id != spec->id) continue;
@@ -74,7 +75,7 @@ static b32 ff_buffs_add(FfBuffs *bs, FfPlay *p, const FfNpcBuff *spec, i32 level
   return true;
 }
 
-static b32 ff_buff_has(const FfBuffs *bs, u32 skill) {
+static b32 ff_buff_has(const FfPlayBuffs *bs, u32 skill) {
   for (i32 i = 0; i < bs->count; ++i)
     if (bs->items[i].spec->id == skill) return true;
   return false;
@@ -90,7 +91,7 @@ static b32 ff_buff_owner(const char *a, const char *b) {
 // CDPSrvr::OnNPCBuff (DPSrvr.cpp:11117); the distance test is CNpcChecker::IsCloseNpc (npchecker.cpp:56,
 // MAX_LEN_MOVER_MENU 1024 squared units). The cast overrides dwSkillTime with the NPC's time and clears the
 // skill's RT_TIME refer target, so the duration is exactly SetBuffSkill's.
-static i32 ff_buffs_npc(FfBuffs *bs, FfPlay *p, const char *key, v3 npc, v3 player) {
+static i32 ff_buffs_npc(FfPlayBuffs *bs, FfPlay *p, const char *key, v3 npc, v3 player) {
   if (v3_distancesq(npc, player) >= (f32)FF_BUFF_RANGE_SQ) {
     log_info("Flaris: npc buff refused, % m from the NPC", fmt_i32((i32)m_sqrtf(v3_distancesq(npc, player))));
     return 0;
@@ -117,7 +118,7 @@ static i32 ff_buffs_npc(FfBuffs *bs, FfPlay *p, const char *key, v3 npc, v3 play
 }
 
 // CBuffMgr::Process / IBuff::Expire (buff.cpp:167): a buff whose time is over is removed and its parameters reset
-static void ff_buffs_tick(FfBuffs *bs, FfPlay *p, f32 dt) {
+static void ff_buffs_tick(FfPlayBuffs *bs, FfPlay *p, f32 dt) {
   bs->now_ms += (f64)dt * 1000.0;
   for (i32 i = bs->count - 1; i >= 0; --i)
     if (bs->now_ms - bs->items[i].inst_ms >= (f64)bs->items[i].total_ms) ff_buff_remove(bs, p, i);

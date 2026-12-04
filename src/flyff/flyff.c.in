@@ -163,8 +163,8 @@ static FfAppletView ff_applet_view(FlyffRuntime *s) {
                         .job = p->assist ? "Assist" : "Vagrant", .area = "Flaris",
                         .level = p->level, .hp = p->hp, .mp = p->mp, .fp = p->fp,
                         .max_hp = p->max_hp, .max_mp = p->max_mp, .max_fp = p->max_fp,
-                        .strength = p->strength, .stamina = p->stamina, .dexterity = p->dexterity,
-                        .intelligence = p->intelligence, .stat_points = p->stat_points,
+                        .strength = ff_play_stat(p, 0), .stamina = ff_play_stat(p, 1), .dexterity = ff_play_stat(p, 2),
+                        .intelligence = ff_play_stat(p, 3), .stat_points = p->stat_points,
                         .skill_points = p->skill_points, .attack_min = p->attack_min,
                         .attack_max = p->attack_max, .defense = p->defense, .penya = s->items.items.penya,
                         .xp = p->xp, .next_xp = p->next_xp};
@@ -294,8 +294,8 @@ static void scene_step(FlyffRuntime *s, AppMemory *memory) {
   }
   if (s->town.buff_request) {
     const FfNpc *buffer = &ff_npcs[s->town.buff_request - 1];
-    // buffs are not server-side yet, so network play casts none
-    if (!s->net) ff_buffs_npc(&s->build.buffs, &s->play, buffer->key, buffer->position, s->focus);
+    if (s->net) ff_town_ask(&s->asks, FF_REQ_NPC_BUFF, s->town.buff_request - 1, 0, 0, 0);
+    else ff_buffs_npc(&s->build.buffs, &s->play, buffer->key, buffer->position, s->focus);
     s->town.buff_request = 0;
   }
   s->report_clock += memory->dt;
@@ -568,7 +568,8 @@ HZ_APP_API void app_update_and_render(AppMemory *memory) {
     ff_applets_draw(&s->applets, &s->media, &view, (f32)memory->canvas_width,
                     (f32)memory->canvas_height);
     ff_item_ui_draw(&s->items, &s->applets, &s->media, (f32)memory->canvas_width, (f32)memory->canvas_height);
-    ff_build_draw(&s->build, &s->applets, &s->play);
+    FfTownBuffView buffs = ff_town_buffs_shown(s);
+    ff_build_draw(&s->build, &s->applets, &s->play, &buffs);
     ff_npcs_draw(&s->town, &s->media, s->ui, s->input.mouse_pos.x, s->input.mouse_pos.y);
     ff_tutorial_draw(&s->tutorial, &s->media, s->ui, (f32)memory->canvas_width,
                      (f32)memory->canvas_height);

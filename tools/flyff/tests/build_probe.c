@@ -124,7 +124,7 @@ int main(void) {
   p.skill_points=0;
 
   // S390: the Buff Pang's nine buffs, 3600000 ms each; HEAPUP STA+14, PATIENCE HP+80, MENTALSIGN INT+7
-  FfBuffs bs={0};
+  FfPlayBuffs bs={0};
   assert(ff_buffs_npc(&bs,&p,"MaFl_Helper_ver12",(v3){0,0,40},(v3){0,0,0})==0 && bs.count==0);
   assert(ff_buffs_npc(&bs,&p,"MaFl_Helper_ver12",(v3){3,0,0},(v3){0,0,0})==9 && bs.count==9);
   assert(p.max_hp==507 && p.max_mp==85 && p.max_fp==75 && p.stamina==20 && p.hp==236);
@@ -134,18 +134,18 @@ int main(void) {
   // MaFl_Helper's event buffs are skipped while the matching Assist buffs are up
   assert(ff_buffs_npc(&bs,&p,"MaFl_Helper",(v3){3,0,0},(v3){0,0,0})==0 && bs.count==9);
   FfPlay q=p;
-  FfBuffs ev={0};
+  FfPlayBuffs ev={0};
   q.adj_str=q.adj_sta=q.adj_dex=q.adj_int=q.adj_hp_max=q.adj_mp_max=q.adj_fp_max=0;
   assert(ff_buffs_npc(&ev,&q,"MaFl_Helper",(v3){3,0,0},(v3){0,0,0})==2 && ev.count==2 && q.adj_sta==10);
   assert(ff_buffs_npc(&ev,&q,"MaFl_Helper_ver12",(v3){3,0,0},(v3){0,0,0})==9 && ev.count==11 && q.adj_sta==24);
-  FfBuffs late={0};
+  FfPlayBuffs late={0};
   q.level=31;
   assert(ff_buffs_npc(&late,&q,"MaFl_Helper",(v3){3,0,0},(v3){0,0,0})==0 && ff_buffs_npc(&late,&q,"MaFl_Helper_ver12",(v3){3,0,0},(v3){0,0,0})==9);
   ff_buffs_tick(&bs,&p,1.0f);
   assert(ff_buff_remain(&bs,&bs.items[0])==3599000 && bs.count==9);
   assert(ff_buffs_npc(&bs,&p,"MaFl_Helper_ver12",(v3){3,0,0},(v3){0,0,0})==9 && bs.count==9);
   assert(ff_buff_remain(&bs,&bs.items[0])==3600000 && p.max_hp==507);
-  FfBuffs old={0};
+  FfPlayBuffs old={0};
   p.level=61;
   assert(ff_buffs_npc(&old,&p,"MaFl_Helper_ver12",(v3){3,0,0},(v3){0,0,0})==0);
   p.level=6;

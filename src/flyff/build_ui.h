@@ -13,7 +13,7 @@
 typedef struct {
   FfStatStage stats;
   FfSkills skills;
-  FfBuffs buffs;
+  FfPlayBuffs buffs;
   b32 character_open, skill_open;
   FfTownAsks *asks; // spending goes to the server, which answers with the character
 } FfBuild;
@@ -185,7 +185,15 @@ static void ff_build_text(FfAppletRect r, String s, b32 hot, i16 z) {
   ff_applet_label(r, s, 12, hot ? (HzUIColor){255,214,90,255} : (HzUIColor){236,232,222,255}, z);
 }
 
-static void ff_build_draw(const FfBuild *b, const FfApplets *a, const FfPlay *p) {
+// the solo list as the buff window shows it
+static FfTownBuffView ff_build_buff_view(const FfPlayBuffs *bs) {
+  FfTownBuffView v = {0};
+  for (i32 i = 0; i < bs->count && v.count < FF_TOWN_BUFFS; ++i)
+    v.row[v.count] = bs->items[i].spec, v.remaining_ms[v.count++] = ff_buff_remain(bs, &bs->items[i]);
+  return v;
+}
+
+static void ff_build_draw(const FfBuild *b, const FfApplets *a, const FfPlay *p, const FfTownBuffView *buffs) {
   Allocator ta = FF_APPLET_ALLOC();
   FfAppletRect f;
   i32 slot = ff_applet_find_open(a, ff_build_window("APP_CHARACTER3"), &f);
@@ -248,30 +256,30 @@ static void ff_build_draw(const FfBuild *b, const FfApplets *a, const FfPlay *p)
     ff_build_text(ff_applet_at(ff_build_control(f, ff_applet_windows[slot].id, "WIDC_BTN_YES"), 24, 2, 40, 16), STR_FROM_CSTR("Yes"), false, z);
     ff_build_text(ff_applet_at(ff_build_control(f, ff_applet_windows[slot].id, "WIDC_BTN_NO"), 26, 2, 40, 16), STR_FROM_CSTR("No"), false, z);
   }
-  if (b->buffs.count)
-    ff_build_text((FfAppletRect){8, 118, 220, 14},
-                  str_format(&ta, "Buffs % (% min)", fmt_i32(b->buffs.count),
-                             fmt_u32(ff_buff_remain(&b->buffs, &b->buffs.items[0]) / 60000)), false, (i16)(FF_APPLET_Z + 1));
+  for (u32 i = 0; i < buffs->count; ++i) {
+    u32 left = buffs->remaining_ms[i] / 1000;
+    ff_build_text((FfAppletRect){8, 118 + 14 * (i32)i, 220, 14},
+                  str_format(&ta, "% %m %s", fmt_cstr(buffs->row[i]->name), fmt_u32(left / 60), fmt_u32(left % 60)), false,
+                  (i16)(FF_APPLET_Z + 1));
+  }
 }
 
 // ---------- parity ----------
 
 // player.buffs sorted by symbol and player.buff_remaining_ms, as the client buff window computes them
-static void ff_build_parity_buffs(StringBuilder *sb, const FfBuffs *bs) {
+static void ff_build_parity_buffs(StringBuilder *sb, const FfTownBuffView *bs) {
   Allocator ta = FF_APPLET_ALLOC();
-  i32 *order = ALLOC_ARRAY(&ta, i32, FF_BUFF_MAX);
-  for (i32 i = 0; i < bs->count; ++i) {
+  i32 *order = ALLOC_ARRAY(&ta, i32, FF_TOWN_BUFFS);
+  for (i32 i = 0; i < (i32)bs->count; ++i) {
     i32 j = i;
-    for (; j > 0 && cstr_compare(bs->items[order[j - 1]].spec->symbol, bs->items[i].spec->symbol) > 0; --j) order[j] = order[j - 1];
+    for (; j > 0 && cstr_compare(bs->row[order[j - 1]]->symbol, bs->row[i]->symbol) > 0; --j) order[j] = order[j - 1];
     order[j] = i;
   }
   sb_append(sb, "\"buffs\":[");
-  for (i32 i = 0; i < bs->count; ++i)
-    sb_append_format(sb, "%\"%\"", fmt_cstr(i ? "," : ""), fmt_cstr(bs->items[order[i]].spec->symbol));
+  for (i32 i = 0; i < (i32)bs->count; ++i) sb_append_format(sb, "%\"%\"", fmt_cstr(i ? "," : ""), fmt_cstr(bs->row[order[i]]->symbol));
   sb_append(sb, "],\"buff_remaining_ms\":{");
-  for (i32 i = 0; i < bs->count; ++i)
-    sb_append_format(sb, "%\"%\":%", fmt_cstr(i ? "," : ""), fmt_cstr(bs->items[order[i]].spec->symbol),
-                     fmt_u32(ff_buff_remain(bs, &bs->items[order[i]])));
+  for (i32 i = 0; i < (i32)bs->count; ++i)
+    sb_append_format(sb, "%\"%\":%", fmt_cstr(i ? "," : ""), fmt_cstr(bs->row[order[i]]->symbol), fmt_u32(bs->remaining_ms[order[i]]));
   sb_append(sb, "},");
 }
 

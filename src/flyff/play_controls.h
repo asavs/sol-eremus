@@ -120,26 +120,23 @@ static void ff_town_refused(FlyffRuntime *s, u32 tid, i32 op) {
   if (text) ff_hud_message(&s->hud, &s->play, text);
 }
 
-// the server's character over the client's combat state: level, job, sex, experience, stats, points and job skills
-static void ff_town_character(FlyffRuntime *s, const FfCharacter *c, const FfProgress *g) {
+// the server's character over the client's combat state, then its job skills
+static void ff_town_character(FlyffRuntime *s, const FfCharacter *c, const FfProgress *g, const FfBuffs *buffs) {
   FfPlay *p = &s->play;
-  p->level = c->level;
-  p->job = c->job, p->sex = c->sex, p->assist = c->job == FF_JOB_ASSIST;
-  p->xp = g->xp;
-  p->next_xp = p->level < ff_play_cap(p) ? ff_level_specs[p->level + 1].xp : 0;
-  i32 *const stat[FF_STAT_COUNT] = {&p->strength, &p->stamina, &p->dexterity, &p->intelligence};
-  const i32 base[FF_STAT_COUNT] = {g->str, g->sta, g->dex, g->intl};
-  for (i32 k = 0; k < FF_STAT_COUNT; ++k) *stat[k] = base[k] + s->items.bonus[k];
-  p->stat_points = g->stat_points;
-  p->skill_points = g->skill_points;
-  p->hp = c->hp, p->mp = g->mp, p->fp = g->fp;
+  ff_town_play_character(p, s->items.bonus, c, g, buffs);
   FfSkills *sk = &s->build.skills;
   for (i32 i = 0; i < FF_JOB_SKILL_COUNT; ++i) {
     sk->level[i] = g->skill[i];
     if (ff_job_skills[i].id == ff_skill_specs[0].id) p->clean_hit = sk->level[i] > 0;
   }
   if (!sk->warning) ff_skills_open(sk, p);
-  ff_play_pools(p, false);
+}
+
+// what the buff window shows: the server's rows at its tick in network play, the solo list otherwise
+static FfTownBuffView ff_town_buffs_shown(FlyffRuntime *s) {
+  if (!s->net) return ff_build_buff_view(&s->build.buffs);
+  f32 fraction;
+  return ff_town_buff_view(&s->seen.said.buffs, netcode_client_server_tick(netcode_client(s->net), &fraction));
 }
 
 // main lane: this machine's guest key from its store (IndexedDB in a browser). A missing one is made from the OS's
@@ -285,6 +282,9 @@ static void ff_town_client(FlyffRuntime *s) {
     }
     if (feed->kind[at] == FF_FEED_QUEST)
       log_info("Flaris: server quest % state %", fmt_u32(feed->a[at]), fmt_i32(feed->b[at]));
+    if (feed->kind[at] == FF_FEED_BUFF) log_info("Flaris: npc buff % level % landed", fmt_u32(feed->a[at]), fmt_i32(feed->b[at]));
+    if (feed->kind[at] == FF_FEED_BUFF_LEVEL || feed->kind[at] == FF_FEED_BUFF_FAILED)
+      ff_hud_buff_said(&s->hud, &s->play, feed->kind[at], feed->a[at], feed->b[at]);
   }
   s->seen.feed_seq = feed->seq;
   // the client shows only what the server holds; a refusal reloads all of it
@@ -300,9 +300,10 @@ static void ff_town_client(FlyffRuntime *s) {
     ff_town_quests_load(&s->quests, log, s->quests.host);
   }
   ff_npc_quest_answer(&s->town, &s->applets, feed);
-  if (refused || memcmp(&s->seen.character, character, sizeof *character) || memcmp(&s->seen.progress, progress, sizeof *progress)) {
-    s->seen.character = *character, s->seen.progress = *progress;
-    ff_town_character(s, character, progress);
+  if (refused || memcmp(&s->seen.character, character, sizeof *character) || memcmp(&s->seen.progress, progress, sizeof *progress) ||
+      memcmp(&s->seen.buffs, &s->seen.said.buffs, sizeof s->seen.buffs)) {
+    s->seen.character = *character, s->seen.progress = *progress, s->seen.buffs = s->seen.said.buffs;
+    ff_town_character(s, character, progress, &s->seen.buffs);
   }
 }
 
@@ -315,7 +316,7 @@ static b32 ff_play_line_blocked(void *context, v3 from, v3 to) {
 
 static void ff_play_start_session(FlyffRuntime *s, b32 assist) {
   s->play = (FfPlay){0};
-  s->hud = (FfPlayHud){0};
+  s->hud = (FfPlayHud){.said = ff_town_buff_said};
   s->queued = (FfMotionInput){0};
   s->interact = (FfInteraction){0};
   s->player_seq = 0;

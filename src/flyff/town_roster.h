@@ -4,7 +4,7 @@
 #include "lib/array.h"
 #include "lib/hzmath.h"
 
-// The v5 file contract. These widths and field names belong to the file, not the net components.
+// The v6 file contract: v5 and the buffs after it. These widths and field names belong to the file, not the net components.
 #define FF_TOWN_ROSTER 1024
 
 HZ_REFLECT()
@@ -21,6 +21,14 @@ typedef struct FfRosterQuest {
   u16 time;
   i16 kills0, kills1;
 } FfRosterQuest;
+
+// a held buff and the ticks it has left (CBuffMgr's save, buff.cpp:124-145)
+HZ_REFLECT()
+typedef struct FfRosterBuff {
+  u16 skill;
+  u8 level;
+  u32 remaining;
+} FfRosterBuff;
 
 HZ_REFLECT()
 typedef struct FfRosterEntry {
@@ -44,6 +52,7 @@ typedef struct FfRosterEntry {
   FixedArray(FfRosterQuest, 100) quests;
   FixedArray(u16, 300) completed;
   u64 rng;
+  FixedArray(FfRosterBuff, 28) buffs;
 } FfRosterEntry;
 
 HZ_REFLECT()
