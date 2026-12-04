@@ -109,4 +109,10 @@ void test_app_register(void) {
   REGISTER_TEST_MULTICORE(test_ff_party_loot_window);
   REGISTER_TEST_MULTICORE(test_ff_party_gold);
   REGISTER_TEST_MULTICORE(test_ff_party_items);
+  REGISTER_TEST_MULTICORE(test_ff_party_third_join);
+  REGISTER_TEST_MULTICORE(test_ff_party_two_inviters);
+  REGISTER_TEST_MULTICORE(test_ff_party_kill_invite);
+  REGISTER_TEST_MULTICORE(test_ff_party_same_tick);
+  REGISTER_TEST_MULTICORE(test_ff_party_quest_conditions);
+  REGISTER_TEST_MULTICORE(test_ff_party_dead_sharer);
 }
