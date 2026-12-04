@@ -20,6 +20,7 @@ void test_app_register(void) {
   REGISTER_TEST(test_ff_ground_pick_pose);
   REGISTER_GFX_TEST(test_ff_ground_cooked_dispatch);
   REGISTER_TEST(test_ff_ground_nowalk_oracle);
+  REGISTER_TEST(test_ff_route_long_grid);
   REGISTER_TEST_MULTICORE(test_ff_town_refusals);
   REGISTER_TEST_MULTICORE(test_ff_town_shop_preflight);
   REGISTER_TEST_MULTICORE(test_ff_town_vagrant);

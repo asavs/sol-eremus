@@ -444,7 +444,6 @@ hz_internal void ft_run(FtSim *s, u32 ticks) {
 }
 
 #define FT_CELL 1.5f // metres between the route grid's points
-#define FT_GRID 200  // route grid points a side at most
 #define FT_MARGIN 80.0f // metres the grid reaches past the trip
 #define FT_ROUTE 64  // clicks a walk takes at most
 #define FT_EXPAND 6000 // grid points a search opens before it settles for the nearest one
@@ -478,23 +477,45 @@ hz_internal b32 ft_clear(v3 a, v3 b, b32 wide) {
   }
 }
 
+typedef struct { f32 origin; i32 count, from, to; } FtRouteAxis;
+
+static FtRouteAxis ft_route_axis(f32 from, f32 to) {
+  f32 origin = m_minf(from, to) - FT_MARGIN;
+  return (FtRouteAxis){origin, (i32)((m_maxf(from, to) + FT_MARGIN - origin) / FT_CELL) + 1,
+                       (i32)((from - origin) / FT_CELL + .5f), (i32)((to - origin) / FT_CELL + .5f)};
+}
+
+void test_ff_route_long_grid(void) {
+  // Both axes span more than the old 200 cells, including each possible orientation of the two ends.
+  for (u32 dir = 0; dir < 4; ++dir) {
+    v3 from = {dir & 1 ? 540.25f : 12, 0, dir & 2 ? -483 : -20.5f};
+    v3 to = {dir & 1 ? 12 : 540.25f, 0, dir & 2 ? -20.5f : -483};
+    FtRouteAxis x = ft_route_axis(from.x, to.x), z = ft_route_axis(from.z, to.z);
+    i32 start = z.from * x.count + x.from, goal = z.to * x.count + x.to;
+    test_check_true(start >= 0 && start < x.count * z.count && goal >= 0 && goal < x.count * z.count);
+    test_check_true(m_absf(x.origin + (start % x.count) * FT_CELL - from.x) <= .5f * FT_CELL);
+    test_check_true(m_absf(z.origin + (start / x.count) * FT_CELL - from.z) <= .5f * FT_CELL);
+    test_check_true(m_absf(x.origin + (goal % x.count) * FT_CELL - to.x) <= .5f * FT_CELL);
+    test_check_true(m_absf(z.origin + (goal / x.count) * FT_CELL - to.z) <= .5f * FT_CELL);
+  }
+}
+
 // v15 walks a click in a straight line, so a test client clicks its way around walls: A* (its estimate weighted 1.5
 // for speed) over a grid around the trip
 // whose steps ft_clear passes (out of the start and into the goal a line from or to the point itself will do), pulled straight between the points
 // it can see; returns the clicks, the last one to, by way of the nearest point it reaches when to is walled in
 hz_internal u32 ft_route(Allocator *a, v3 from, v3 to, v3 *out) {
   if (ft_clear(from, to, true)) return out[0] = to, 1u;
-  f32 x0 = m_minf(from.x, to.x) - FT_MARGIN, z0 = m_minf(from.z, to.z) - FT_MARGIN;
-  i32 nx = MIN(FT_GRID, (i32)((m_maxf(from.x, to.x) + FT_MARGIN - x0) / FT_CELL) + 1);
-  i32 nz = MIN(FT_GRID, (i32)((m_maxf(from.z, to.z) + FT_MARGIN - z0) / FT_CELL) + 1);
-  i32 n = nx * nz;
+  FtRouteAxis x = ft_route_axis(from.x, to.x), z = ft_route_axis(from.z, to.z);
+  f32 x0 = x.origin, z0 = z.origin;
+  i32 nx = x.count, nz = z.count;
+  i32 n = nx * nz, capacity = 8 * MIN(n, FT_EXPAND) + 1;
   f32 *g = ALLOC_ARRAY(a, f32, n);
-  i32 *came = ALLOC_ARRAY(a, i32, n), *heap = ALLOC_ARRAY(a, i32, n * 8 + 1);
-  f32 *key = ALLOC_ARRAY(a, f32, n * 8 + 1);
+  i32 *came = ALLOC_ARRAY(a, i32, n), *heap = ALLOC_ARRAY(a, i32, capacity);
+  f32 *key = ALLOC_ARRAY(a, f32, capacity);
   u8 *closed = ALLOC_ARRAY(a, u8, n);
   for (i32 i = 0; i < n; ++i) g[i] = 1e30f, came[i] = -1, closed[i] = 0;
-  i32 start = (i32)((from.z - z0) / FT_CELL + 0.5f) * nx + (i32)((from.x - x0) / FT_CELL + 0.5f);
-  i32 goal = (i32)((to.z - z0) / FT_CELL + 0.5f) * nx + (i32)((to.x - x0) / FT_CELL + 0.5f);
+  i32 start = z.from * nx + x.from, goal = z.to * nx + x.to;
   i32 count = 0, best = start;
   f32 best_left = 1e30f;
   g[start] = 0;
@@ -523,7 +544,7 @@ hz_internal u32 ft_route(Allocator *a, v3 from, v3 to, v3 *out) {
     if (left < best_left) best_left = left, best = at;
     for (i32 d = 0; d < 9; ++d) {
       i32 bx = ax + d % 3 - 1, bz = az + d / 3 - 1, b = bz * nx + bx;
-      if (d == 4 || bx < 0 || bz < 0 || bx >= nx || bz >= nz || closed[b] || count >= n * 8) continue;
+      if (d == 4 || bx < 0 || bz < 0 || bx >= nx || bz >= nz || closed[b] || count >= capacity) continue;
       v3 pb = {x0 + (f32)bx * FT_CELL, 0, z0 + (f32)bz * FT_CELL};
       f32 cost = g[at] + v3_length(v3_sub(pb, pa));
       if (cost >= g[b] || !ft_clear(at == start ? from : pa, b == goal ? to : pb, at != start && b != goal)) continue;
