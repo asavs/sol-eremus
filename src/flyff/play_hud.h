@@ -43,6 +43,9 @@ typedef struct {
   String (*said)(Allocator *a, u32 kind, u32 skill, i32 row); // the game's words for an NPC buff refusal
   u32 item_slots;
   b32 revive, revival_down; // the Lodestar button was clicked since the runtime last asked; pressed on it
+  f32 cast;                    // network play: how much of the server's item cast has run, 0 when none runs
+  b32 cast_shown;              // the avatar is on screen: the gauge stands over the top of its bounds at cast_x, cast_y
+  f32 cast_x, cast_y;
 } FfPlayHud;
 
 static FfPlayHudRect ff_hud_box(FfPlayHudRect parent, f32 x, f32 y, f32 w, f32 h) {
@@ -210,6 +213,7 @@ static b32 ff_play_hud_input(FfPlayHud *hud, FfPlay *p, const InputSystem *in, f
   if (launch && (ff_hud_busy(hud) || hud->drafting || p->swing.active || p->jumping)) launch = false;
   if (launch) {
     if (!hud->count) ff_hud_message(hud,p,"Drag a skill from the shortcut bar into the action slot.");
+    else if (p->casting) hud->launch = hud->intent = true;
     else if (p->target < 0 || (u32)p->target >= p->count) ff_hud_message(hud,p,"Select a target for the action slot.");
     else if (p->remote) hud->launch = hud->intent = true;
     else {
@@ -359,6 +363,17 @@ static void ff_play_hud_draw(const FfPlayHud *hud, const FfMedia *m, const FfPla
     ff_hud_label(ff_hud_box(r,0,-20,r.w,18),
       str_format(&a,"% <Lvl %>",fmt_cstr(target->name),fmt_i32(target->level)),14,z+2);
     ff_hud_label(r,str_format(&a,"% / %",fmt_i32(target->hp),fmt_i32(target->max_hp)),11,z+2);
+  }
+  // CMover::RenderCasting (MoverRender.cpp:1962-2010): an 80-pixel gauge 48 pixels over the projected top of the
+  // avatar's bounds, framed two pixels round, filling as the cast runs
+  if (hud->cast > 0 && hud->cast_shown) {
+    FfPlayHudRect frame = {hud->cast_x - 42, hud->cast_y - 48 - 5, 84, 9, UI_ATTACH_POINT_LEFT_TOP};
+    HzUIElementDesc back = ff_hud_element(frame,z+2);
+    back.background_color = (HzUIColor){20,24,40,210};
+    ui_element_of(&back) {}
+    HzUIElementDesc fill = ff_hud_element(ff_hud_box(frame,2,2,80*hud->cast,5),z+3);
+    fill.background_color = (HzUIColor){230,190,60,255};
+    ui_element_of(&fill) {}
   }
   if (!(hud->hidden & 4)) {
     ff_hud_map(hud,m,p,pos,yaw,z);

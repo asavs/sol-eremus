@@ -11,7 +11,7 @@ typedef struct {
   i32 target,hp,mp,fp,max_hp,max_mp,max_fp,level,next_action,cmd,cmd_target,pending_slot,request_slot,queue_slot;
   i64 xp,next_xp;
   u32 count;
-  b32 assist, remote, jumping;
+  b32 assist, remote, jumping, casting;
   f32 time;
   struct { b32 active; } swing;
 } FfPlay;

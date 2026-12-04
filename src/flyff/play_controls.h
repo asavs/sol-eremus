@@ -65,6 +65,7 @@ static void ff_game_cue(void *context, u32 actor, i32 cue, CString motion, u32 a
 }
 
 #include "town_play.h"
+#include "town_hud.h"
 
 // the server's mobs over the sim's: spawn, position, HP, the hits that landed, the death and both corpse phases, animated
 // as they change; a slot empties only when the server's ghost does or leaves relevance
@@ -97,10 +98,9 @@ static void ff_town_mobs_client(FlyffRuntime *s) {
   tctx_temp_allocator_end(ta);
 }
 
-// the server's answer to a request it turned down, as the v15 client shows it
-static void ff_town_refused(FlyffRuntime *s, u32 tid, i32 op) {
-  log_info("Flaris: server refused request % (reason %)", fmt_i32(op), fmt_u32(tid));
-  CString text = tid == FF_TID_LACKMONEY       ? "You do not have enough Penya."
+// what the v15 client shows for a FF_TID_*, NULL when it shows nothing
+static CString ff_town_tid_text(u32 tid) {
+  return tid == FF_TID_LACKMONEY       ? "You do not have enough Penya."
                  : tid == FF_TID_LACKSPACE     ? "There is no room in your inventory."
                  : tid == FF_TID_QUEST_NOSPACE ? ff_quest_text.no_space
                  : tid == FF_TID_SLOTFULL      ? "Your inventory is full."
@@ -109,9 +109,19 @@ static void ff_town_refused(FlyffRuntime *s, u32 tid, i32 op) {
                  : tid == FF_TID_REQFP         ? (CString)ff_skill_reqfp_text
                  : tid == FF_TID_BLOCKTARGETING ? (CString)ff_skill_block_text
                  : tid == FF_TID_RESKILLPOINT  ? (CString)ff_skill_points_text
+                 : tid == FF_TID_BLINK_LIMIT   ? (CString)ff_blink_limit_text
                  // DoUseSkill's AddText of a raw string, never looked up in textClient (MoverSkill.cpp:638-646)
                  : tid == FF_TID_SKILLLEVEL1   ? "SkillLevel1 "
+                 : tid == FF_TID_LIMITHP       ? (CString)ff_limit_hp_text
+                 : tid == FF_TID_LIMITMP       ? (CString)ff_limit_mp_text
+                 : tid == FF_TID_LIMITFP       ? (CString)ff_limit_fp_text
                                                : ff_party_refused_text(tid);
+}
+
+// the server's answer to a request it turned down, as the v15 client shows it
+static void ff_town_refused(FlyffRuntime *s, u32 tid, i32 op) {
+  log_info("Flaris: server refused request % (reason %)", fmt_i32(op), fmt_u32(tid));
+  CString text = ff_town_tid_text(tid);
   if (text) ff_hud_message(&s->hud, &s->play, text);
 }
 
@@ -198,48 +208,7 @@ static b32 ff_town_predicted(FlyffRuntime *s, FfMotion *m) {
   return true;
 }
 
-static b32 ff_town_ask_stop(void *asks) { return ff_town_ask(asks, FF_REQ_SKILL_STOP, 0, 0, 0, 0) != 0; }
-
 // main lane, before the netcode samples input: the owned avatar's input, then what the server says it holds
-// the Action Slot as the server holds it: the HUD draws its slots and points, and an edit, a start or a stop of it is
-// a request (OnSkillTaskBar, OnUseSkill's SUT_QUEUESTART, OnEndSkillQueue)
-static void ff_town_client_bar(FlyffRuntime *s) {
-  FfPlayHud *hud = &s->hud;
-  FfPlay *p = &s->play;
-  const FfSkillBar *bar = &s->seen.said.skill_bar;
-  if (hud->bar_dirty) {
-    u32 packed = 0;
-    b32 jobs = true;
-    for (i32 i = 0; i < hud->draft_count; ++i) {
-      u32 job = ff_town_job_of_slot(hud->draft[i]);
-      jobs = jobs && job, packed |= job << (3 * i);
-    }
-    if (!jobs) ff_hud_message(hud, p, "The action slot accepts Vagrant skills.");
-    if (!jobs || ff_town_ask(&s->asks, FF_REQ_SKILL_BAR, packed, 0, 0, 0)) hud->bar_dirty = false;
-  }
-  hud->drafting = hud->bar_dirty || ff_town_asking(&s->asks, FF_REQ_SKILL_BAR);
-  hud->count = 0;
-  for (i32 i = 0; i < FF_TOWN_ACTION_SLOTS && bar->slot[i]; ++i) hud->queue[hud->count++] = ff_town_slot_of_job(bar->slot[i]);
-  hud->action_point = bar->action_point;
-  p->bar_running = bar->queue >= 0;
-  ff_hud_remote_intent(hud, p, bar->queue >= 0, s->seen.attack_request != 0, ff_town_ask_stop, &s->asks);
-  // the server runs each later slot from where the avatar stands: out of the skill's reach it follows the target
-  // until the server's arrival test starts it (MoverMsg.cpp:389-419, MoverMove.cpp:279-325)
-  if (bar->queue >= 0 && bar->approach && !hud->halting && !hud->stop && p->cmd_target < 0 && p->hp > 0 &&
-      bar->target < p->count && p->mobs[bar->target].serial == bar->serial && ff_play_targetable(&p->mobs[bar->target])) {
-    p->cmd = FF_PLAY_FOLLOW, p->cmd_target = (i32)bar->target, p->cmd_serial = bar->serial;
-    p->dest_slot = ff_town_slot_of_job(bar->slot[bar->queue]);
-  }
-  if (!hud->launch) return;
-  hud->launch = false;
-  // the approach runs as the slot's own shortcut, and its request is the one that starts the bar
-  if (bar->queue < 0 && hud->count && ff_play_use(p, hud->queue[0])) p->queue_slot = hud->queue[0];
-  else {
-    hud->intent = false;
-    ff_hud_message(hud, p, "Action unavailable: check target, skill and resources.");
-  }
-}
-
 static void ff_town_client(FlyffRuntime *s) {
   if (!s->net) return;
   for (u32 i = 0; i < s->play.picked_count; ++i) {
@@ -250,6 +219,8 @@ static void ff_town_client(FlyffRuntime *s) {
   s->play.picked_count = 0;
   // a request the full queue declined is not waiting for any answer: the player is told and may ask again
   if (s->asks.declined) ff_hud_message(&s->hud, &s->play, "Too many requests are waiting. Try again."), s->asks.declined = false;
+  // the cast shows only while the owned avatar's newest snapshot says it runs
+  s->hud.cast = 0, s->play.casting = false;
   EcsEntity own = 0, waiting = 0;
   ecs_query_foreach(ecs_query(s->ecs, EcsIn(NetGhost), EcsWith(FfInput)), it) {
     const NetGhost *g = ecs_iter_get_component(&it, NetGhost, 0);
@@ -291,13 +262,19 @@ static void ff_town_client(FlyffRuntime *s) {
     }
   }
   ff_party_nearby(&s->party, s->ecs, own);
-  ff_town_client_bar(s);
+  ff_town_client_bar(&s->seen, &s->asks, &s->hud, &s->play);
   ff_town_client_combat(&s->seen, &s->asks, &s->play, &s->interact);
   if (ff_town_client_bank(&s->seen, &s->asks, body->pos, s->items.bank_closing)) ff_item_ui_moved(&s->items, &s->applets);
   s->items.bank_closing = false;
   ff_town_client_input(&s->seen, &s->asks, in, netcode_client_input_tick(netcode_client(s->net)));
   f32 fraction = 0;
   s->play.server_time = (f32)netcode_client_server_tick(netcode_client(s->net), &fraction) / 60.0f;
+  // the server's item cast as its gauge fills: the time since it began over dwSkillReadyType (MoverRender.cpp:1997-2003)
+  const FfCast *cast = &s->seen.said.cast;
+  const FfItemProp *casting = cast->slot ? ff_item_prop(cast->item) : NULL;
+  s->hud.cast = casting && casting->ready_ms
+                    ? m_clampf(1.0f - ((f32)cast->end / 60.0f - s->play.server_time) * 1000.0f / (f32)casting->ready_ms, .01f, 1)
+                    : 0;
   ff_town_client_ground(s->ecs, &s->play, feed);
   ff_town_mobs_client(s);
   // a returning character's guide resumes after the chapter the server kept, which the quest precheck reads
@@ -338,6 +315,8 @@ static void ff_town_client(FlyffRuntime *s) {
       refused = true;
       ff_town_refused(s, feed->a[at], feed->b[at]);
     }
+    if (feed->kind[at] == FF_FEED_NOTICE && ff_town_tid_text(feed->a[at]))
+      ff_hud_message(&s->hud, &s->play, ff_town_tid_text(feed->a[at]));
     ff_item_ui_bank_said(&s->items, &s->applets, feed->kind[at], feed->a[at], feed->b[at], feed->req[at]);
     ff_party_said(&s->party, &s->hud, &s->play, feed->kind[at], feed->a[at], feed->b[at]);
     if (feed->kind[at] == FF_FEED_QUEST)
