@@ -9,7 +9,7 @@ run from the server log and the clients' "Flaris: parity" lines. Its logs and sc
 content, so keep OUT_DIR private.
 
 Checks (each needs fresh level-one characters, which a fresh roster gives):
-  12  buying the Wooden Sword at 0 Penya is refused with "You do not have enough Penya."; then sell the
+  12  dragging a sword into the bag at 0 Penya is refused with "Not enough penya."; then sell the
       biscuit (+8), buy the Wooden Sword (-8), restart the server on the same roster and rejoin on a new
       ticket: the same character comes back with the sword and 0 Penya
   3   client A kills a Small Aibatt and both clients see its Penya; client B clicks it inside the 7 s loot
@@ -52,8 +52,7 @@ SWORD, TO_BAG, BUY_OK = (790, 368), [(850, 390), (1000, 420), (1100, 450)], (588
 BISCUIT, TO_SHOP, SELL_OK = (1084, 576), [(1000, 500), (900, 450), (850, 450)], (584, 408)
 SCRIPT_1 = ";".join([
     SHOP, "32.5:screenshot:shots/c1_shop.png",
-    drag(33, SWORD, *TO_BAG), "34.6:screenshot:shots/c1_confirm.png",
-    taps((35, *BUY_OK)), "35.6:screenshot:shots/c1_refused.png",
+    drag(33, SWORD, *TO_BAG), "34.6:screenshot:shots/c1_refused.png",
     drag(37, BISCUIT, *TO_SHOP), "38.8:screenshot:shots/c2_sellconfirm.png",
     taps((39.5, *SELL_OK)), "40.8:screenshot:shots/c2_sold.png",
     drag(41.5, SWORD, *TO_BAG), "43.2:screenshot:shots/c2_buyconfirm.png",
@@ -121,17 +120,17 @@ class Session:
 
 def check_12(s):
     t1 = s.start_server("server1")
-    s.client("client1", s.binary, t1[0], SCRIPT_1).wait()
+    s.client("client1", s.binary, t1[0], SCRIPT_1, ["--offscreen"]).wait()
     time.sleep(2)
     s.stop_server()
     t2 = s.start_server("server2")
-    s.client("client2", s.binary, t2[1], SCRIPT_2).wait()
+    s.client("client2", s.binary, t2[1], SCRIPT_2, ["--offscreen"]).wait()
     time.sleep(1)
     s.stop_server()
     c1, c2 = s.text("client1"), s.text("client2")
     penya = [p["penya"] for p in parity(c1, "player")]
     return {
-        "1 refused at 0 Penya": "notice You do not have enough Penya." in c1,
+        "1 refused at 0 Penya": "notice Not enough penya." in c1,
         "2 sold the biscuit for 8": 8 in penya,
         "2 bought the sword back to 0": 8 in penya and penya[-1] == 0,
         "2 server1 kept the character": "character 0 kept (level 1, 0 Penya)" in s.text("server1"),
