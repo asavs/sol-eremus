@@ -1,0 +1,52 @@
+#pragma once
+
+#include "lib/reflect.h"
+#include "lib/array.h"
+#include "lib/hzmath.h"
+
+// The v5 file contract. These widths and field names belong to the file, not the net components.
+#define FF_TOWN_ROSTER 1024
+
+HZ_REFLECT()
+typedef struct FfRosterStack {
+  u32 slot, item;
+  i32 count, hitpoint;
+} FfRosterStack;
+
+HZ_REFLECT()
+typedef struct FfRosterQuest {
+  u16 id;
+  i8 state;
+  u8 patrol;
+  u16 time;
+  i16 kills0, kills1;
+} FfRosterQuest;
+
+HZ_REFLECT()
+typedef struct FfRosterEntry {
+  u32 kind;
+  FixedArray(u8, 64) player;
+  u64 guest;
+  v3 position;
+  f32 yaw;
+  i32 level, job, sex, hp, max_hp;
+  i64 xp;
+  i32 stat_points, skill_points, str, sta, dex, intl;
+  i32 skill[4];
+  i32 mp, fp, tutorial, penya;
+  FixedArray(FfRosterStack, 42) bag;
+  FixedArray(FfRosterStack, 31) gear;
+  FixedArray(FfRosterStack, 126) bank;
+  i32 bank_penya[3];
+  u32 bank_pin;
+  f32 cooldown_remaining[4];
+  f32 maintain_remaining[2];
+  FixedArray(FfRosterQuest, 100) quests;
+  FixedArray(u16, 300) completed;
+  u64 rng;
+} FfRosterEntry;
+
+HZ_REFLECT()
+typedef struct FfRosterFile {
+  FixedArray(FfRosterEntry, FF_TOWN_ROSTER) characters;
+} FfRosterFile;

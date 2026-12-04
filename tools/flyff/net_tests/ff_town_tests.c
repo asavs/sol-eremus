@@ -1015,7 +1015,7 @@ void test_ff_town_restart(void) {
   local_shared f64 cool_left;
   const u64 guest = 0x1234567890abcdefull, other = 0x0fedcba987654321ull;
   if (is_main_thread()) {
-    path = "out/ff_town_roster_test.bin";
+    path = "out/ff_town_roster_test.hzt";
     ft_roster_clear(path);
     s = ft_create(path);
     ft_client_open(s, 0, 6001u, guest);
@@ -1086,7 +1086,7 @@ void test_ff_town_roster_damage(void) {
   local_shared CString path;
   const u64 guest = 0x2222333344445555ull;
   if (is_main_thread()) {
-    path = "out/ff_town_roster_damage.bin";
+    path = "out/ff_town_roster_damage.hzt";
     ft_roster_clear(path);
     s = ft_create(path);
     ft_client_open(s, 0, 8001u, guest);
@@ -1100,6 +1100,47 @@ void test_ff_town_roster_damage(void) {
     TempAllocator ta = tctx_temp_allocator_begin(NULL);
     PlatformFileData f = os_read_file(path, &ta.allocator);
     test_check_true(f.success && f.buffer_len > 64);
+    String text = STR(f.buffer, f.buffer_len);
+    test_check_true(str_starts_with(text, STR_FROM_CSTR("type FfRosterFile\nversion 5\n")) &&
+                    str_contains(text, STR_FROM_CSTR("cooldown_remaining")) && !str_contains(text, STR_FROM_CSTR("connection")) &&
+                    !str_contains(text, STR_FROM_CSTR("live ")) && !str_contains(text, STR_FROM_CSTR("open ")) &&
+                    !str_contains(text, STR_FROM_CSTR("locked ")));
+    FfRoster disk = {.path = path, .saves = ALLOC_ARRAY(&ta.allocator, FfTownSave, FF_TOWN_ROSTER)};
+    test_check_true(ff_town_roster_parse(&disk, "tests/fixtures/roster-v4-import.hzt") == FF_ROSTER_OK && disk.count == 1);
+    const FfTownSave *import = &disk.saves[0];
+    test_check_true(import->kind == FF_TOWN_KEY_PLAYER && import->player_len == 3 &&
+                    import->player[0] == 241 && import->player[1] == 0 && import->player[2] == 165);
+    test_check_true(import->rng == 0xf0123456789abcdfull && import->character.level == 2 && import->character.hp == 210 &&
+                    import->body.pos.x == 1.25f && import->body.pos.z == -10.5f && import->body.yaw == 1.5f);
+    test_check_true(import->purse.penya == 125 && import->purse.item[41] == 2800 && import->purse.count[41] == 3 &&
+                    import->gear.hitpoint[10] == 999 && import->bank.item[125] == 23 && import->bank.penya[2] == 95);
+    test_check_true(import->bank_pin == 3456 && !import->bank.open && !import->bank.locked && !import->live && !import->connection &&
+                    import->relative && import->purse.cool_until[3] == 1.25f && import->purse.maintain_until[1] == 4.5f);
+    test_check_true(import->progress.skill[1] == 2 && import->progress.tutorial == 7 && import->quests.count == 1 &&
+                    import->quests.id[0] == 25 && import->quests.kills1[0] == 6 && import->quests.done_count == 2 &&
+                    import->quests.done[1] == 456);
+    test_check_true(ff_town_roster_read(&disk, &ta.allocator));
+    i32 penya = disk.saves[0].purse.penya;
+    disk.saves[0].purse.penya = penya + 1, disk.due = true;
+    CString tmp = str_to_cstr(str_format(&ta.allocator, "%.%-%.hztmp", fmt_cstr(path), fmt_u32(os_process_id()),
+                                         fmt_u64(os_thread_current_id())), &ta.allocator);
+    test_check_true(os_create_dir(tmp));
+    test_check_true(!ff_town_roster_write(&disk, 100) && disk.retry_at == 105 && disk.due);
+    test_check_true(os_directory_remove(tmp));
+    os_file_lock_release(&disk.lock);
+    test_check_true(ff_town_roster_read(&disk, &ta.allocator) && disk.saves[0].purse.penya == penya);
+    os_file_lock_release(&disk.lock);
+    PlatformFileData preserved = os_read_file(path, &ta.allocator);
+    test_check_true(preserved.success && preserved.buffer_len == f.buffer_len && !memcmp(preserved.buffer, f.buffer, f.buffer_len));
+    // A valid backup must not silently downgrade a newer primary.
+    u8 *version = f.buffer + STR_FROM_CSTR("type FfRosterFile\nversion ").len;
+    *version = '9';
+    test_check_true(os_write_file_atomic(path, f.buffer, f.buffer_len, 0) == OS_WRITE_OK);
+    test_check_true(!ff_town_roster_read(&disk, &ta.allocator) && disk.broken && !ff_town_roster_write(&disk, 100));
+    os_file_lock_release(&disk.lock);
+    preserved = os_read_file(path, &ta.allocator);
+    test_check_true(preserved.success && preserved.buffer_len == f.buffer_len && !memcmp(preserved.buffer, f.buffer, f.buffer_len));
+    *version = '5';
     f.buffer[f.buffer_len / 2] ^= 0x5a;
     test_check_true(os_write_file_atomic(path, f.buffer, f.buffer_len, 0) == OS_WRITE_OK);
     s = ft_create(path);
@@ -1119,7 +1160,6 @@ void test_ff_town_roster_damage(void) {
     main.buffer[main.buffer_len / 2] ^= 0x5a, copy.buffer[8] ^= 0x01;
     os_write_file_atomic(path, main.buffer, main.buffer_len, 0);
     os_write_file_atomic(bak, copy.buffer, copy.buffer_len, 0);
-    u64 before = ff_town_fnv(main.buffer, main.buffer_len);
     EcsWorld *w = ecs_world_create();
     ArenaAllocator *arena = arena_create(MB(16), MB(1));
     Allocator al = make_arena_allocator(arena);
@@ -1128,7 +1168,7 @@ void test_ff_town_roster_damage(void) {
     ecs_world_destroy(w);
     arena_destroy(arena);
     PlatformFileData after = os_read_file(path, &ta.allocator);
-    test_check_true(after.success && ff_town_fnv(after.buffer, after.buffer_len) == before);
+    test_check_true(after.success && after.buffer_len == main.buffer_len && !memcmp(after.buffer, main.buffer, main.buffer_len));
     tctx_temp_allocator_end(ta);
   }
   lane_sync();

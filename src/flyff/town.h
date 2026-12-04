@@ -19,13 +19,17 @@
 #include "collision.h"
 #include "player_motion.h"
 #include "motion_world.h"
+#include "lib/hztext.h"
+#include "generated/flyff/town_roster.gen.h"
 
 _Static_assert(FF_TOWN_BAG == FF_INVENTORY_MAX && FF_TOWN_PARTS == FF_PARTS_MAX, "town bag and parts");
 _Static_assert(FF_TOWN_BANK == FF_BANK_SLOTS * FF_BANK_MAX && FF_TOWN_BANKS == FF_BANK_SLOTS, "town bank");
 _Static_assert(FF_TOWN_DONE == FF_MAX_COMPLETE_QUEST && FF_TOWN_QUESTS == FF_MAX_QUEST, "town quests");
 _Static_assert(FF_JOB_SKILL_COUNT <= FF_TOWN_SKILLS, "town skills");
+_Static_assert(NETCODE_PLAYER_ID_MAX == 64 && FF_TOWN_BAG == 42 && FF_TOWN_PARTS == 31 && FF_TOWN_BANK == 126 &&
+               FF_TOWN_BANKS == 3 && FF_TOWN_SKILLS == 4 && FF_TOWN_QUESTS == 100 && FF_TOWN_DONE == 300,
+               "update the roster migration when changing its capacities");
 
-#define FF_TOWN_ROSTER 1024 // characters a server keeps; a new player past it is refused with FF_TID_FULL
 #define FF_TOWN_SPACE ((aabb){{0.0f, -1000.0f, -16384.0f}, {16384.0f, 4000.0f, 0.0f}}) // Madrigal: x east, z south of 0
 #define FF_TOWN_MENU_RANGE_SQ 1024.0f // MAX_LEN_MOVER_MENU (npchecker.h:4), squared metres
 #define FF_TOWN_DROP_SECONDS 180.0f
@@ -68,21 +72,9 @@ typedef struct FfRoster {
   f64 retry_at;    // after a failed write
 } FfRoster;
 
-#define FF_TOWN_ROSTER_MAGIC 0x53524646u // "FFRS"
-#define FF_TOWN_ROSTER_VERSION 4u
+#define FF_TOWN_ROSTER_VERSION 5u
 #define FF_TOWN_ROSTER_SECONDS 30.0 // between two writes while anyone plays
 #define FF_TOWN_ROSTER_RETRY 5.0    // after a failed write
-
-typedef struct {
-  u32 magic, version, save_size, count;
-  u64 checksum; // FNV-1a of the records
-} FfTownRosterHeader;
-
-static u64 ff_town_fnv(const u8 *p, u64 n) {
-  u64 h = 1469598103934665603ull;
-  for (u64 i = 0; i < n; ++i) h = (h ^ p[i]) * 1099511628211ull;
-  return h;
-}
 
 static b32 ff_town_stack_valid(u32 item, i32 count, i32 hitpoint) {
   if (!item) return count == 0;
@@ -95,8 +87,8 @@ static b32 ff_town_finite(v3 v) { return v.x == v.x && v.y == v.y && v.z == v.z 
 // a record a server could play: an owner, a level the tables hold, and stacks of items that exist
 static b32 ff_town_save_valid(const FfTownSave *s) {
   if (s->kind == FF_TOWN_KEY_NONE) return true;
-  if (s->kind == FF_TOWN_KEY_PLAYER ? !s->player_len || s->player_len > NETCODE_PLAYER_ID_MAX
-                                    : s->kind != FF_TOWN_KEY_GUEST || !s->guest)
+  if (s->player_len > NETCODE_PLAYER_ID_MAX ||
+      (s->kind == FF_TOWN_KEY_PLAYER ? !s->player_len : s->kind != FF_TOWN_KEY_GUEST || !s->guest))
     return false;
   const FfCharacter *c = &s->character;
   const FfProgress *g = &s->progress;
@@ -107,7 +99,11 @@ static b32 ff_town_save_valid(const FfTownSave *s) {
     return false;
   for (u32 i = 0; i < FF_TOWN_SKILLS; ++i)
     if (g->skill[i] < 0 || g->skill[i] > 20) return false;
-  if (s->purse.penya < 0 || !ff_town_finite(s->body.pos)) return false;
+  if (s->purse.penya < 0 || !ff_town_finite(s->body.pos) || !m_isfinitef(s->body.yaw)) return false;
+  for (u32 i = 0; i < ARRAY_SIZE(s->purse.cool_until); ++i)
+    if (!m_isfinitef(s->purse.cool_until[i]) || s->purse.cool_until[i] < 0) return false;
+  for (u32 i = 0; i < ARRAY_SIZE(s->purse.maintain_until); ++i)
+    if (!m_isfinitef(s->purse.maintain_until[i]) || s->purse.maintain_until[i] < 0) return false;
   for (u32 i = 0; i < FF_TOWN_BAG; ++i)
     if (!ff_town_stack_valid(s->purse.item[i], s->purse.count[i], s->purse.hitpoint[i])) return false;
   for (u32 i = 0; i < FF_TOWN_BANK; ++i)
@@ -123,28 +119,100 @@ static CString ff_town_beside(CString path, CString suffix, Allocator *a) {
   return str_to_cstr(str_format(a, "%%", fmt_cstr(path), fmt_cstr(suffix)), a);
 }
 
-// the roster on disk: the file it replaces kept as <path>.bak, then a header and every character, written whole,
-// atomically and durably. Purse timers go out as seconds left: they do not run while the server is down
+static u32 ff_town_store_stacks(FfRosterStack *out, const u32 *item, const i32 *count, const i32 *hp, u32 cap) {
+  u32 n = 0;
+  for (u32 i = 0; i < cap; ++i)
+    if (item[i]) out[n++] = (FfRosterStack){i, item[i], count[i], hp[i]};
+  return n;
+}
+
+static b32 ff_town_restore_stacks(const FfRosterStack *in, u32 n, u32 *item, i32 *count, i32 *hp, u32 cap) {
+  if (n > cap) return false;
+  for (u32 i = 0; i < n; ++i) {
+    u32 slot = in[i].slot;
+    if (slot >= cap || item[slot] || !in[i].item) return false;
+    item[slot] = in[i].item, count[slot] = in[i].count, hp[slot] = in[i].hitpoint;
+  }
+  return true;
+}
+
+static void ff_town_store_entry(FfRosterEntry *d, const FfTownSave *s, f64 now) {
+  const FfProgress *p = &s->progress;
+  d->kind = s->kind, d->guest = s->guest, d->player.len = s->player_len;
+  mem_cpy(d->player.items, s->player, s->player_len);
+  d->position = s->body.pos, d->yaw = s->body.yaw;
+  d->level = s->character.level, d->job = s->character.job, d->sex = s->character.sex;
+  d->hp = s->character.hp, d->max_hp = s->character.max_hp;
+  d->xp = p->xp, d->stat_points = p->stat_points, d->skill_points = p->skill_points;
+  d->str = p->str, d->sta = p->sta, d->dex = p->dex, d->intl = p->intl;
+  mem_cpy(d->skill, p->skill, sizeof d->skill);
+  d->mp = p->mp, d->fp = p->fp, d->tutorial = p->tutorial, d->penya = s->purse.penya;
+  d->bag.len = ff_town_store_stacks(d->bag.items, s->purse.item, s->purse.count, s->purse.hitpoint, FF_TOWN_BAG);
+  d->gear.len = ff_town_store_stacks(d->gear.items, s->gear.item, s->gear.count, s->gear.hitpoint, FF_TOWN_PARTS);
+  d->bank.len = ff_town_store_stacks(d->bank.items, s->bank.item, s->bank.count, s->bank.hitpoint, FF_TOWN_BANK);
+  mem_cpy(d->bank_penya, s->bank.penya, sizeof d->bank_penya);
+  d->bank_pin = s->bank_pin, d->rng = s->rng;
+  f64 base = s->relative ? 0.0 : now;
+  for (u32 i = 0; i < ARRAY_SIZE(d->cooldown_remaining); ++i)
+    d->cooldown_remaining[i] = (f32)MAX(0.0, (f64)s->purse.cool_until[i] - base);
+  for (u32 i = 0; i < ARRAY_SIZE(d->maintain_remaining); ++i)
+    d->maintain_remaining[i] = (f32)MAX(0.0, (f64)s->purse.maintain_until[i] - base);
+  const FfQuestLog *q = &s->quests;
+  d->quests.len = q->count, d->completed.len = q->done_count;
+  for (u32 i = 0; i < q->count; ++i)
+    d->quests.items[i] = (FfRosterQuest){q->id[i], q->state[i], q->patrol[i], q->time[i], q->kills0[i], q->kills1[i]};
+  mem_cpy(d->completed.items, q->done, q->done_count * sizeof *q->done);
+}
+
+static b32 ff_town_restore_entry(FfTownSave *s, const FfRosterEntry *d) {
+  if (d->player.len > sizeof s->player || d->quests.len > FF_TOWN_QUESTS || d->completed.len > FF_TOWN_DONE) return false;
+  s->kind = d->kind, s->guest = d->guest, s->player_len = d->player.len;
+  mem_cpy(s->player, d->player.items, d->player.len);
+  s->body = (FfBody){.pos = d->position, .yaw = d->yaw};
+  s->character = (FfCharacter){.level = d->level, .job = d->job, .sex = d->sex, .hp = d->hp, .max_hp = d->max_hp};
+  FfProgress *p = &s->progress;
+  p->xp = d->xp, p->stat_points = d->stat_points, p->skill_points = d->skill_points;
+  p->str = d->str, p->sta = d->sta, p->dex = d->dex, p->intl = d->intl;
+  mem_cpy(p->skill, d->skill, sizeof d->skill);
+  p->mp = d->mp, p->fp = d->fp, p->tutorial = d->tutorial, s->purse.penya = d->penya;
+  if (!ff_town_restore_stacks(d->bag.items, d->bag.len, s->purse.item, s->purse.count, s->purse.hitpoint, FF_TOWN_BAG) ||
+      !ff_town_restore_stacks(d->gear.items, d->gear.len, s->gear.item, s->gear.count, s->gear.hitpoint, FF_TOWN_PARTS) ||
+      !ff_town_restore_stacks(d->bank.items, d->bank.len, s->bank.item, s->bank.count, s->bank.hitpoint, FF_TOWN_BANK))
+    return false;
+  mem_cpy(s->bank.penya, d->bank_penya, sizeof d->bank_penya);
+  s->bank_pin = d->bank_pin, s->rng = d->rng, s->relative = true;
+  mem_cpy(s->purse.cool_until, d->cooldown_remaining, sizeof d->cooldown_remaining);
+  mem_cpy(s->purse.maintain_until, d->maintain_remaining, sizeof d->maintain_remaining);
+  FfQuestLog *q = &s->quests;
+  q->count = d->quests.len, q->done_count = d->completed.len;
+  for (u32 i = 0; i < q->count; ++i) {
+    const FfRosterQuest *v = &d->quests.items[i];
+    q->id[i] = v->id, q->state[i] = v->state, q->patrol[i] = v->patrol, q->time[i] = v->time;
+    q->kills0[i] = v->kills0, q->kills1[i] = v->kills1;
+  }
+  mem_cpy(q->done, d->completed.items, q->done_count * sizeof *q->done);
+  return ff_town_save_valid(s);
+}
+
 static b32 ff_town_roster_write(FfRoster *r, f64 now) {
   if (!r->path || r->broken) return false;
   TempAllocator ta = tctx_temp_allocator_begin(NULL);
-  u64 len = sizeof(FfTownRosterHeader) + (u64)r->count * sizeof(FfTownSave);
-  u8 *buf = ALLOC_ARRAY(&ta.allocator, u8, len);
-  FfTownSave *out = (FfTownSave *)(buf + sizeof(FfTownRosterHeader));
-  for (u32 i = 0; i < r->count; ++i) {
-    FfTownSave *s = &out[i];
-    *s = r->saves[i], s->live = false, s->connection = 0;
-    if (!s->relative) {
-      for (u32 k = 0; k < 4; ++k) s->purse.cool_until[k] = (f32)MAX(0.0, (f64)s->purse.cool_until[k] - now);
-      for (u32 k = 0; k < 2; ++k) s->purse.maintain_until[k] = (f32)MAX(0.0, (f64)s->purse.maintain_until[k] - now);
-      s->relative = true;
-    }
+  FfRosterFile *file = ALLOC(&ta.allocator, FfRosterFile);
+  file->characters.len = r->count;
+  b32 ok = r->count <= FF_TOWN_ROSTER;
+  for (u32 i = 0; ok && i < r->count; ++i) {
+    if (r->saves[i].kind == FF_TOWN_KEY_NONE) continue;
+    ok = ff_town_save_valid(&r->saves[i]);
+    if (ok) ff_town_store_entry(&file->characters.items[i], &r->saves[i], now);
   }
-  *(FfTownRosterHeader *)buf = (FfTownRosterHeader){FF_TOWN_ROSTER_MAGIC, FF_TOWN_ROSTER_VERSION, sizeof(FfTownSave), r->count,
-                                                    ff_town_fnv((const u8 *)out, len - sizeof(FfTownRosterHeader))};
-  if (os_file_exists(r->path) && !os_copy_file(r->path, ff_town_beside(r->path, ".bak", &ta.allocator)))
-    log_warn("Flaris: % could not be kept as its .bak before the write", fmt_cstr(r->path));
-  b32 ok = os_write_file_atomic(r->path, buf, len, OS_WRITE_ATOMIC_DURABLE) == OS_WRITE_OK;
+  StringBuilder sb = sb_create(4096, &ta.allocator);
+  if (ok) hzt_write_file_generated(&sb, &FfRosterFile_typeinfo, file, FF_TOWN_ROSTER_VERSION);
+  if (ok && os_file_exists(r->path)) {
+    PlatformFileData old = os_read_file(r->path, &ta.allocator);
+    ok = old.success && os_write_file_atomic(ff_town_beside(r->path, ".bak", &ta.allocator), old.buffer,
+                                             old.buffer_len, OS_WRITE_ATOMIC_DURABLE) == OS_WRITE_OK;
+  }
+  ok = ok && os_write_file_atomic(r->path, (const u8 *)sb_get(&sb), sb_length(&sb), OS_WRITE_ATOMIC_DURABLE) == OS_WRITE_OK;
   tctx_temp_allocator_end(ta);
   if (ok) {
     r->saved_at = now, r->due = false;
@@ -155,24 +223,41 @@ static b32 ff_town_roster_write(FfRoster *r, f64 now) {
   return ok;
 }
 
-// a roster file into r when every byte of it is one this build wrote and every record is playable
-static b32 ff_town_roster_parse(FfRoster *r, CString path, Allocator *a) {
-  PlatformFileData f = os_read_file(path, a);
-  if (!f.success) return false;
-  const FfTownRosterHeader *h = (const FfTownRosterHeader *)f.buffer;
-  const FfTownSave *in = (const FfTownSave *)(f.buffer + sizeof *h);
-  b32 ok = f.buffer_len >= sizeof *h && h->magic == FF_TOWN_ROSTER_MAGIC && h->version == FF_TOWN_ROSTER_VERSION &&
-           h->save_size == sizeof(FfTownSave) && h->count <= FF_TOWN_ROSTER &&
-           f.buffer_len == sizeof *h + (u64)h->count * sizeof(FfTownSave) &&
-           h->checksum == ff_town_fnv((const u8 *)in, f.buffer_len - sizeof *h);
-  for (u32 i = 0; ok && i < h->count; ++i) ok = ff_town_save_valid(&in[i]);
-  if (ok) {
-    mem_cpy(r->saves, in, h->count * sizeof(FfTownSave));
-    r->count = h->count;
-    for (u32 i = 0; i < r->count; ++i) r->saves[i].live = false, r->saves[i].connection = 0;
+typedef enum { FF_ROSTER_DAMAGED, FF_ROSTER_OK, FF_ROSTER_INCOMPATIBLE } FfRosterRead;
+
+static FfRosterRead ff_town_roster_parse(FfRoster *r, CString path) {
+  if (!os_file_exists(path) || os_file_size(path) > MB(128)) return FF_ROSTER_DAMAGED;
+  TempAllocator ta = tctx_temp_allocator_begin(NULL);
+  PlatformFileData f = os_read_file(path, &ta.allocator);
+  FfRosterRead result = FF_ROSTER_DAMAGED;
+  if (f.success) {
+    String text = STR(f.buffer, f.buffer_len);
+    LineIter it = line_iter_create(text.value, text.len);
+    Line line;
+    b32 typed = line_iter_next(&it, &line) && str_equal(STR(line.start, line.len), STR_FROM_CSTR("type FfRosterFile"));
+    b32 versioned = typed && line_iter_next(&it, &line) && str_starts_with(STR(line.start, line.len), STR_FROM_CSTR("version "));
+    if (str_starts_with(text, STR_FROM_CSTR("FFRS"))) {
+      result = FF_ROSTER_INCOMPATIBLE;
+    } else if (versioned && !str_equal(STR(line.start, line.len), STR_FROM_CSTR("version 5"))) {
+      result = FF_ROSTER_INCOMPATIBLE;
+    } else if (versioned) {
+      u64 hash;
+      FfRosterFile *file = ALLOC(&ta.allocator, FfRosterFile);
+      u32 version = 0;
+      b32 ok = hzt_generated_hash(f.buffer, text.len, &hash) && !hzt_edited_since_generated(f.buffer, text.len) &&
+               hzt_read_file(text, &FfRosterFile_typeinfo, file, &version, NULL) && version == FF_TOWN_ROSTER_VERSION &&
+               file->characters.len <= FF_TOWN_ROSTER;
+      FfTownSave *saves = ok && file->characters.len ? ALLOC_ARRAY(&ta.allocator, FfTownSave, file->characters.len) : NULL;
+      for (u32 i = 0; ok && i < file->characters.len; ++i) ok = ff_town_restore_entry(&saves[i], &file->characters.items[i]);
+      if (ok) {
+        r->count = file->characters.len;
+        if (r->count) mem_cpy(r->saves, saves, r->count * sizeof *saves);
+        result = FF_ROSTER_OK;
+      }
+    }
   }
-  if (f.buffer) ALLOC_FREE(a, f.buffer);
-  return ok;
+  tctx_temp_allocator_end(ta);
+  return result;
 }
 
 // the roster a server starts with. Only one server writes a roster file; one that cannot be read is never written
@@ -191,11 +276,17 @@ static b32 ff_town_roster_read(FfRoster *r, Allocator *a) {
     log_info("Flaris: no roster at %; the town starts empty", fmt_cstr(r->path));
     return true;
   }
-  if (ff_town_roster_parse(r, r->path, a)) {
+  FfRosterRead primary = ff_town_roster_parse(r, r->path);
+  if (primary == FF_ROSTER_OK) {
     log_info("Flaris: % characters from %", fmt_u32(r->count), fmt_cstr(r->path));
     return true;
   }
-  if (ff_town_roster_parse(r, bak, a)) {
+  if (primary == FF_ROSTER_INCOMPATIBLE) {
+    r->broken = true;
+    log_error("Flaris: incompatible roster %; no files changed. Use the matching server or migrate the roster offline.", fmt_cstr(r->path));
+    return false;
+  }
+  if (ff_town_roster_parse(r, bak) == FF_ROSTER_OK) {
     CString bad = ff_town_beside(r->path, ".bad", a);
     b32 kept = !os_file_exists(r->path) || os_rename(r->path, bad);
     log_error("Flaris: % is damaged; % characters from its .bak, the damaged file kept as %", fmt_cstr(r->path),
@@ -1413,7 +1504,7 @@ static u32 ff_town_bind(FfRoster *r, u32 kind, const NetcodeIdentity *who, u64 g
     s->kind = kind, s->guest = guest;
     if (kind == FF_TOWN_KEY_PLAYER) s->player_len = (u32)who->player.len, mem_cpy(s->player, who->player.value, s->player_len);
     u64 seed = 0;
-    if (!os_random_bytes(&seed, sizeof seed)) seed = guest ^ ff_town_fnv(s->player, s->player_len);
+    if (!os_random_bytes(&seed, sizeof seed)) seed = guest ^ fnv1a_hash_64_n((const char *)s->player, s->player_len);
     s->rng = seed | 1u;
     r->count = MAX(r->count, slot + 1);
   }
@@ -1547,7 +1638,11 @@ static CString ff_town_roster_path(u32 argc, const char *const *argv, Allocator 
     if (cstr_equal((CString)argv[i], "--roster")) return str_to_cstr(str_format(a, "%", fmt_cstr((CString)argv[i + 1])), a);
   char *dir = ALLOC_ARRAY(a, char, 1024);
   u32 n = os_app_data_dir("flaris", dir, 1000);
-  return n ? str_to_cstr(str_format(a, "%/roster.bin", fmt_cstr(dir)), a) : "flaris-roster.bin";
+  CString path = n ? str_to_cstr(str_format(a, "%/roster.hzt", fmt_cstr(dir)), a) : "flaris-roster.hzt";
+  CString legacy = n ? str_to_cstr(str_format(a, "%/roster.bin", fmt_cstr(dir)), a) : "flaris-roster.bin";
+  if (!os_file_exists(path) && !os_file_exists(ff_town_beside(path, ".bak", a)) &&
+      (os_file_exists(legacy) || os_file_exists(ff_town_beside(legacy, ".bak", a)))) return legacy;
+  return path;
 }
 
 // the server world's resources and its mobs: one ghost per spawn slot, empty until its region's first wave

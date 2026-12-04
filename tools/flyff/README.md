@@ -96,6 +96,18 @@ It starts `--server --offscreen` on a fresh roster in the output directory and j
 
 Click positions assume the native Flaris start and a 1280x720 canvas. The logs and the `shots/` it moves into the output directory show pack content, so keep that directory private.
 
+## Server rosters
+
+The default save is `roster.hzt` under the server's Flaris app-data directory; `--roster <path>` overrides it. Keep the directory private: guest identities are bearer credentials. Version 5 stores reflected, named character fields, occupied slots and remaining consumable durations, not connection IDs, open bank sessions or native component bytes. An exclusive lock protects each roster. Checkpoints replace the primary atomically after saving the previous primary as `.bak`; recovery keeps a damaged primary as `.bad`. An unsupported version refuses startup even if an older backup could be read.
+
+To carry forward a **v4** roster, stop the server and run:
+
+```sh
+python3 tools/flyff/migrate_roster.py /private/flaris/roster.bin /private/flaris/roster.hzt
+```
+
+The importer accepts the v4 little-endian release layout and verifies its checksum. It leaves the input alone and refuses an existing destination or backup. Supply the v4 `.bak` as input if the primary is damaged. Restart on the new path and verify a character before archiving the old files. Without an HZT primary or backup, default startup notices a legacy roster rather than silently creating an empty town. For any other version, retain the original and use its matching server until there is an explicit migration.
+
 ## Fonts
 
 The original client draws text with Windows system fonts (Arial, Arial Black, and Gulim at sizes 8, 9, 13 and 20). Those fonts are not part of the game's files, so the one sanctioned substitute is the metric-compatible free set bundled under `assets/fonts/`, each with its licence beside it. `tools/flyff/fonts.py` maps a client font name to a bundled face (`resolve(name, bold)`): Arial to Liberation Sans, Arial Black to Liberation Sans Bold, and Gulim (`굴림`) to Nanum Gothic. Any other name is refused rather than guessed. Each directory also holds a family manifest (`liberation-sans.hzt`, `nanum-gothic.hzt`, Regular 400 and Bold 700) that the cook turns into a `UIFontFamilyBlobAsset`; the root cook finds them under `assets/`, and `prepare` copies the faces, manifests and licences into the private project's `assets/fonts/`. The client loads Liberation Sans as its default UI family with Nanum Gothic as the per-glyph fallback for Hangul, and logs `default font family Liberation Sans ready` once its faces are drawable. Do not add Windows fonts or other substitutes.

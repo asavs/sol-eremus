@@ -1,0 +1,58 @@
+type FfRosterFile
+version 5
+generated 14da386f84607969
+---
+characters 1
+  kind 1
+  player 3 241 0 165
+  guest 0
+  position
+    x 1.25
+    y 50.75
+    z -10.5
+  yaw 1.5
+  level 2
+  job 0
+  sex 0
+  hp 210
+  max_hp 230
+  xp 6
+  stat_points 2
+  skill_points 3
+  str 16
+  sta 15
+  dex 15
+  intl 15
+  skill 4 0 2 0 0
+  mp 50
+  fp 35
+  tutorial 7
+  penya 125
+  bag 1
+    slot 41
+    item 2800
+    count 3
+    hitpoint 0
+  gear 1
+    slot 10
+    item 21
+    count 1
+    hitpoint 999
+  bank 1
+    slot 125
+    item 23
+    count 1
+    hitpoint 101
+  bank_penya 3 0 0 95
+  bank_pin 3456
+  cooldown_remaining 4 0.0 0.0 0.0 1.25
+  maintain_remaining 2 0.0 4.5
+  quests 1
+    id 25
+    state 1
+    patrol 1
+    time 23
+    kills0 5
+    kills1 6
+  completed 2 123 456
+  rng 17298946664678735071

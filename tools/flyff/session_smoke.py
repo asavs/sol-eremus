@@ -96,7 +96,7 @@ class Session:
 
     def start_server(self, name):
         log = self.out / f"{name}.log"
-        self.server = subprocess.Popen([self.binary, "--server", "--offscreen", "--roster", self.out / "roster.bin"],
+        self.server = subprocess.Popen([self.binary, "--server", "--offscreen", "--roster", self.out / "roster.hzt"],
                                        cwd=self.project, stdout=log.open("w"), stderr=subprocess.STDOUT)
         for _ in range(80):
             tickets = TICKET.findall(log.read_text(errors="replace"))
@@ -192,7 +192,8 @@ def main():
             out = (args.out / f"check{check}-{attempt}").resolve()
             out.mkdir(parents=True, exist_ok=True)
             os.chmod(out, 0o700)
-            (out / "roster.bin").unlink(missing_ok=True)
+            for suffix in ("", ".bak", ".bad"):
+                (out / f"roster.hzt{suffix}").unlink(missing_ok=True)
             s = Session(project, out)
             got = {"12": check_12, "13": check_13}.get(check, lambda s: check_3(s, args.a_delay))(s)
             (out / "shots").mkdir(exist_ok=True)
