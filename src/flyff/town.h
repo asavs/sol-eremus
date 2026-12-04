@@ -1140,13 +1140,21 @@ static void ff_town_qh_event(void *c, CString kind, u32 quest, i32 a, i32 b) {
 }
 static i32 ff_town_qh_tutorial(void *c) { return ((FfTownCtx *)c)->p.progress->tutorial; }
 
-// g_PartyMng's party of the character as the world holds it: its published view, away members counted
+// g_PartyMng's party of the character: the server's row as this tick's party requests left it, away members counted
 static i32 ff_town_qh_party(void *ctx, b32 *leader) {
   FfTownCtx *x = ctx;
-  const FfParty *v = ecs_component_get(x->world, x->self, FfParty);
-  if (!v || !v->id) return 0;
-  *leader = v->member[0] == v->me;
-  return (i32)v->size;
+  const FfAvatar *a = ecs_component_get(x->world, x->self, FfAvatar);
+  const FfParties *ps = ecs_resource_get(x->world, FfParties);
+  u32 me = a ? a->slot + 1 : 0;
+  for (u32 k = 0; me && ps && k < FF_PARTIES; ++k) {
+    const FfPartyRow *r = ecs_component_get(x->world, ps->entity[k], FfPartyRow);
+    for (u32 i = 0; r && r->id && i < r->size; ++i) {
+      if (r->member[i] != me) continue;
+      *leader = r->member[0] == me;
+      return (i32)r->size;
+    }
+  }
+  return 0;
 }
 
 static FfQuestHost ff_town_host(FfTownCtx *x) {
@@ -1486,7 +1494,7 @@ static u32 ff_town_attack(FfTownCtx *x, u32 slot, u32 serial, u32 skill, u32 use
   ff_town_swing_begin(t, at, m->pos, clip, k ? 1 : ff_combat_attack_speed(&f), k != NULL);
   t->target = slot, t->serial = serial, t->skill = (i32)skill, t->rank = learned, t->combo = 0;
   // the attacker's m_nAtkCnt = 1 on OBJMSG_ATK (ActionMoverMsg.cpp:685): IsAttackMode for ten seconds (Mover.cpp:9227-9233)
-  x->p.avatar->atk_cnt = 1;
+  x->p.avatar->atk_cnt = 1, x->p.avatar->battle_tick = (u32)x->tick;
   // SUT_QUEUESTART starts the Action Slot at its first slot against this mob (DPSrvrLux.cpp:84-87; m_idSetTarget)
   if (use == FF_SKILL_USE_QUEUESTART) {
     FfSkillBar *bar = x->p.bar;
@@ -1585,7 +1593,7 @@ static void ff_town_contacts(FfTownCtx *x) {
   FfAvatar *a = x->p.avatar;
   if (a->releases == t->releases) return;
   a->releases = t->releases;
-  if (t->combo && (t->flags & FF_STRIDE_SWING)) a->atk_cnt = 1;
+  if (t->combo && (t->flags & FF_STRIDE_SWING)) a->atk_cnt = 1, a->battle_tick = (u32)x->tick;
   if (t->skill && !(t->flags & FF_STRIDE_SWING) && x->p.bar->queue >= 0) ff_town_next_skill(x);
 }
 
@@ -1719,7 +1727,9 @@ static void ff_party_back(EcsWorld *w, FfParties *ps, u32 slot, EcsEntity e) {
 
 // the regular party requests in the core's order (DPSrvr.cpp:9787-9840; DPCacheSrvr.cpp:720-1102). A refusal v15 sends
 // the requester comes back as its own; one it sends the leader lands in the leader's feed; "silent" changes nothing
-static u32 ff_party_request(EcsWorld *w, FfParties *ps, EcsEntity self, const FfInput *in) {
+#define FF_PARTY_BATTLE_TICKS 600u // attack mode's 150 world frames at 15 a second, as ticks (spec 04 §9)
+
+static u32 ff_party_request(EcsWorld *w, FfParties *ps, EcsEntity self, const FfInput *in, u32 tick) {
   u32 me = ff_party_slot(w, self);
   FfPartyRow *mine = ff_party_of(w, ps, me);
   FfParty *view = ecs_component_get_mut(w, self, FfParty);
@@ -1732,8 +1742,9 @@ static u32 ff_party_request(EcsWorld *w, FfParties *ps, EcsEntity self, const Ff
     if (!to) return FF_TID_PARTY_OTHERSVR;
     FfPartyRow *theirs = ff_party_of(w, ps, in->a);
     if (theirs) return theirs == mine ? FF_TID_PARTY_EXISTCHR : FF_TID_PARTY_OTHER;
-    u32 atk = ecs_component_get(w, to, FfAvatar)->atk_cnt;
-    if (atk > 0 && atk < FF_TOWN_ATTACK_PROCESSES) return FF_TID_BATTLE_NOTPARTY;
+    // IsAttackMode (Mover.cpp:9227-9233) measured on ticks: a hit or swing 599 ticks back still refuses, 600 does not
+    const FfAvatar *ta = ecs_component_get(w, to, FfAvatar);
+    if (ta->atk_cnt && tick - ta->battle_tick < FF_PARTY_BATTLE_TICKS) return FF_TID_BATTLE_NOTPARTY;
     FfParty *invited = ecs_component_get_mut(w, to, FfParty);
     if (invited->invite_from) return 0;
     const FfCharacter *c = ecs_component_get(w, self, FfCharacter);
@@ -2534,7 +2545,7 @@ ecs_system(ff_town_buffs, EcsInOut(FfAvatar), EcsInOut(FfBuffs), EcsInOut(FfChar
 ecs_system(ff_town_requests, EcsIn(FfInput), EcsInOut(FfAvatar), EcsInOut(FfBody), EcsInOut(FfStride), EcsInOut(FfGear),
            EcsInOut(FfCharacter), EcsInOut(FfProgress), EcsInOut(FfPurse), EcsInOut(FfBank), EcsInOut(FfQuestLog),
            EcsInOut(FfFeed), EcsInOut(FfBuffs), EcsInOut(FfSkillBar), EcsResIn(NetSimTime),
-           EcsResIn(FfTownMobs), EcsResIn(FfTownEventNpcs), ecs_deps(EcsExternIn(FfMob), EcsExternIn(FfParty))) {
+           EcsResIn(FfTownMobs), EcsResIn(FfTownEventNpcs), ecs_deps(EcsExternIn(FfMob), EcsExternIn(FfParties), EcsExternIn(FfPartyRow))) {
   NetTick tick = net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step);
   f32 now = (f32)tick / 60.0f;
   for (i32 i = 0; i < it->count; ++i) {
@@ -2568,13 +2579,14 @@ ecs_system(ff_town_pickups, EcsIn(FfInput), EcsInOut(FfAvatar), EcsInOut(FfFeed)
 
 // server: each avatar's party request in entity order; one may change another's party, invite or feed
 ecs_system(ff_town_party, EcsIn(FfInput), EcsInOut(FfAvatar), EcsInOut(FfFeed), EcsInOut(FfParty), EcsIn(FfCharacter),
-           EcsResInOut(FfParties), ecs_deps(EcsExternInOut(FfPartyRow))) {
+           EcsResInOut(FfParties), EcsResIn(NetSimTime), ecs_deps(EcsExternInOut(FfPartyRow))) {
   FfParties *ps = ecs_sys_get_resource_mut(FfParties);
+  u32 tick = net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step);
   for (i32 i = 0; i < it->count; ++i) {
     const FfInput *in = ecs_sys_get_component(FfInput, i);
     FfAvatar *a = ecs_sys_get_component_mut(FfAvatar, i);
     if (in->op < FF_REQ_PARTY_INVITE || in->op > FF_REQ_PARTY_EXP || !ff_town_requested(in, a->applied)) continue;
-    u32 refused = ff_town_valid_payload(in) ? ff_party_request(it->world, ps, it->entities[i], in) : FF_TID_INVALID;
+    u32 refused = ff_town_valid_payload(in) ? ff_party_request(it->world, ps, it->entities[i], in, tick) : FF_TID_INVALID;
     ff_town_ack(a, ecs_sys_get_component_mut(FfFeed, i), in, refused);
   }
 }
@@ -3025,7 +3037,7 @@ ecs_system(ff_town_struck, EcsInOut(FfCharacter), EcsInOut(FfFeed), EcsInOut(FfA
       if (t->move == FF_MOVE_FORWARD || t->move == FF_MOVE_BACK) t->move = FF_MOVE_STAND;
       c->hp -= damage;
       a->save_dirty = true;
-      if (c->hp > 0) a->atk_cnt = 1;
+      if (c->hp > 0) a->atk_cnt = 1, a->battle_tick = (u32)tick;
       else ff_town_died(a, feed, t, c, ecs_sys_get_component(FfProgress, i), ecs_sys_get_component(FfGear, i),
                         ecs_sys_get_component_mut(FfBuffs, i), k);
     }
@@ -3298,8 +3310,8 @@ static void ff_town_schedule(EcsWorld *w, b32 server) {
   if (!server) return;
   ecs_schedule(w, ff_town_arrival);
   ecs_schedule_single(w, ff_town_markers); // append reached markers in order before a request can change its target
+  ecs_schedule_single(w, ff_town_party);   // a request may change other members' parties, before swings, quests and loot
   ecs_schedule(w, ff_town_requests);
-  ecs_schedule_single(w, ff_town_party);   // a request may change other members' parties, before combat and loot
   ecs_schedule(w, ff_town_recover);
   ecs_schedule(w, ff_town_action_points);
   ecs_schedule_single(w, ff_town_resolve); // one ordered damage ledger and dice stream
