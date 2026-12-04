@@ -296,7 +296,8 @@ static void ff_town_client(FlyffRuntime *s) {
     ff_town_items_load(&s->items.items, purse, bank, gear);
     ff_item_ui_stats(&s->items, &s->play);
   }
-  ff_item_ui_bank(&s->items, &s->applets, bank->open, bank->locked);
+  ff_item_ui_bank(&s->items, &s->applets, s->seen.bank_leave ? 0 : bank->open, bank->locked);
+  ff_item_ui_settle(&s->items);
   if (refused || memcmp(&s->seen.quests, log, sizeof *log)) {
     s->seen.quests = *log;
     ff_town_quests_load(&s->quests, log, s->quests.host);

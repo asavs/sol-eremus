@@ -306,7 +306,8 @@ typedef struct FfAvatar {
   f64 attack_mode;  // until when IsAttackMode holds: no standing recovery before it (Mover.cpp:8384-8405)
   u32 bank_pin;     // CUser::m_szBankPass as a number, 0 for the default 0000
   u32 bank_npc;     // the banker npc + 1 of the open bank session, 0 when none
-  u32 pin_tick;     // the tick + 1 of the last PIN the server compared, 0 before any (the one-a-second throttle)
+  u32 pin_tick;     // the tick + 1 of the last PIN the server compared, 0 before any (the one-a-second throttle);
+                    // spawned from and published to the character's roster entry, so a rejoin keeps it
   u32 buff_phase;   // where its 64-tick buff check falls: m_nCount starts at xRandom(128) (Mover.cpp:232)
   b32 dead;         // the hit points were at 0 when the buffs last looked
 } FfAvatar;

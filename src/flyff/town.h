@@ -62,6 +62,7 @@ typedef struct FfTownSave {
   b32 relative;   // its purse timers are seconds left, as the file keeps them, not this server's clock
   u32 connection; // while live: the connection playing it
   b32 live;
+  u32 pin_tick;   // in memory only: the tick + 1 of the last PIN compared for it, kept across its connections
 } FfTownSave;
 
 // server: every character that ever joined
@@ -492,8 +493,8 @@ static b32 ff_town_valid_payload(const FfInput *in) {
   case FF_REQ_USE: return a < FF_TOWN_BAG && !b && !c && !d;
   case FF_REQ_TAKE_OFF: return a < FF_TOWN_PARTS && !b && !c && !d;
   case FF_REQ_BANK_PUT: case FF_REQ_BANK_GET:
-    return a < FF_NPC_COUNT && !b && c < (in->op == FF_REQ_BANK_PUT ? FF_TOWN_BAG : FF_BANK_MAX) && d <= INT16_MAX;
-  case FF_REQ_BANK_PENYA: return a < FF_NPC_COUNT && !b && c && c != (u32)INT32_MIN && !d;
+    return a < FF_NPC_COUNT + FF_TOWN_EVENT_NPCS && !b && c < (in->op == FF_REQ_BANK_PUT ? FF_TOWN_BAG : FF_BANK_MAX) && d <= INT16_MAX;
+  case FF_REQ_BANK_PENYA: return a < FF_NPC_COUNT + FF_TOWN_EVENT_NPCS && !b && c && c != (u32)INT32_MIN && !d;
   case FF_REQ_QUEST_BEGIN: case FF_REQ_QUEST_END: return a < FF_NPC_COUNT && ff_quest_prop(b) && !c && !d;
   case FF_REQ_ATTACK: return a < FF_SPAWN_POPULATION && b && c <= 1 && !d;
   case FF_REQ_PICKUP: return a && !b && !c && !d;
@@ -507,7 +508,7 @@ static b32 ff_town_valid_payload(const FfInput *in) {
   case FF_REQ_TUTORIAL: return a <= FF_TOWN_TUTORIAL_MAX && !b && !c && !d;
   case FF_REQ_GUEST: return !c && !d;
   case FF_REQ_REVIVE: case FF_REQ_BANK_CLOSE: return !a && !b && !c && !d;
-  case FF_REQ_BANK_OPEN: return a < FF_NPC_COUNT && b <= 9999 && !c && !d;
+  case FF_REQ_BANK_OPEN: return a < FF_NPC_COUNT + FF_TOWN_EVENT_NPCS && b <= 9999 && !c && !d;
   case FF_REQ_BANK_PIN: return a <= 9999 && b <= 9999 && !c && !d;
   case FF_REQ_NPC_BUFF: return !b && !c && !d;
   default: return false;
@@ -542,6 +543,20 @@ static u32 ff_town_ask(FfTownAsks *q, u32 op, u32 a, u32 b, u32 c, u32 d) {
   ++q->count;
   q->op[at] = op, q->a[at] = a, q->b[at] = b, q->c[at] = c, q->d[at] = d;
   return q->request[at] = ff_town_next_seq(previous);
+}
+
+// whether request seq still waits for the server's ack
+static b32 ff_town_asked(const FfTownAsks *q, u32 seq) {
+  for (u32 i = 0; i < q->count; ++i)
+    if (q->request[(q->first + i) % ARRAY_SIZE(q->op)] == seq) return true;
+  return false;
+}
+
+// whether a request of this op still waits for the server's ack
+static b32 ff_town_asking(const FfTownAsks *q, u32 op) {
+  for (u32 i = 0; i < q->count; ++i)
+    if (q->op[(q->first + i) % ARRAY_SIZE(q->op)] == op) return true;
+  return false;
 }
 
 // every input tick: the request the server has not answered yet, or the next one once ack reached the last
@@ -583,7 +598,8 @@ typedef struct FfTownSeen {
   b32 jump, clear;   // a Space press or a ClearDest since the last input tick
   u32 attack_request, swings_seen;
   v3 bank_at;        // where the avatar stood last frame: moving closes the bank (ff_town_client_bank)
-  u32 bank_closed;   // the session (banker npc + 1) whose close is already asked
+  b32 bank_leave;    // it moved with a session open or asked for: the bank is closing until its close is acked
+  u32 bank_close;    // that close request's sequence, 0 until it is queued
   struct {           // the newest snapshot's word on the avatar: its predicted entity is rewritten only on a rollback
     FfPurse purse;
     FfBank bank;
@@ -1456,7 +1472,7 @@ static u32 ff_town_revive(FfTownCtx *x) {
 }
 
 // approved departure: the server compares at most one PIN a second for a character (v15 has no limit, DPSrvr.cpp:4034-4039);
-// a faster attempt is ignored, with no refusal and no lockout
+// a faster attempt is ignored, with no refusal and no lockout. The roster keeps the clock across rejoins (ff_town_publish)
 static b32 ff_town_pin_turn(FfTownCtx *x) {
   FfAvatar *a = x->p.avatar;
   if (a->pin_tick && x->tick - (a->pin_tick - 1) < FF_TOWN_PIN_TICKS) return false;
@@ -1874,7 +1890,7 @@ ecs_system(ff_town_publish, EcsInOut(FfAvatar), EcsIn(FfBody), EcsIn(FfGear), Ec
     if (srv) netcode_server_set_view(srv, a->connection, b->pos, 400.0f);
     if (a->slot >= roster->count) continue;
     FfTownSave *s = &roster->saves[a->slot];
-    s->body = *b;
+    s->body = *b, s->pin_tick = MAX(s->pin_tick, a->pin_tick);
     if (!a->save_dirty) continue;
     s->gear = *ecs_sys_get_component(FfGear, i), s->character = *ecs_sys_get_component(FfCharacter, i);
     s->progress = *ecs_sys_get_component(FfProgress, i), s->purse = *ecs_sys_get_component(FfPurse, i);
@@ -1961,7 +1977,7 @@ static void ff_town_spawn(EcsWorld *w, NetcodeServer *srv, const FfRoster *roste
   ecs_component_set(w, e, FfStride, stride);
   ecs_component_set(w, e, FfInput, {.seq = applied});
   ecs_component_set(w, e, FfAvatar, {.connection = s->connection, .slot = slot, .applied = applied, .rng = s->rng,
-                                     .bank_pin = s->bank_pin, .buff_phase = ff_town_buff_phase(fight),
+                                     .bank_pin = s->bank_pin, .pin_tick = s->pin_tick, .buff_phase = ff_town_buff_phase(fight),
                                      .dead = s->character.hp <= 0});
   ecs_component_set(w, e, NetGhost, {.type = NET_GHOST_ID(FfAvatarGhost), .owner = NET_OWNER(s->connection)});
   if (srv) netcode_server_set_view(srv, s->connection, s->body.pos, 400.0f);

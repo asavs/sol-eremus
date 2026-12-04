@@ -287,7 +287,15 @@ static b32 ff_applet_chat_keys(FfApplets *a, const InputSystem *in) {
   return true;
 }
 
-b32 ff_applets_input(FfApplets *a, const FfAppletView *v, const InputSystem *in, f32 w, f32 h, b32 blocked) {
+static void ff_applets_chat_open(FfApplets *a) {
+  ff_applets_open(a, 1014);
+  a->typing = true;
+  a->chat[0] = 0;
+  a->history_at = a->history_count;
+}
+
+// keys false: another editor holds the keyboard this frame, so chat, hotkeys and Enter see nothing; the mouse still works
+b32 ff_applets_input(FfApplets *a, const FfAppletView *v, const InputSystem *in, f32 w, f32 h, b32 blocked, b32 keys) {
   (void)v;
   ff_applets_place(a, w, h);
   a->mouse[0] = in->mouse_pos.x;
@@ -299,9 +307,9 @@ b32 ff_applets_input(FfApplets *a, const FfAppletView *v, const InputSystem *in,
     return true;
   }
   if (blocked) { a->typing = false; a->menu = 0; a->drag = 0; return true; }
-  if (ff_applet_chat_keys(a, in)) return true;
+  if (keys && ff_applet_chat_keys(a, in)) return true;
   if (!a->menu && ff_applet_find_open(a, 228, NULL) >= 0 &&
-      (in->buttons[KEY_ESCAPE].pressed_this_frame || in->buttons[MOUSE_RIGHT].pressed_this_frame)) {
+      ((keys && in->buttons[KEY_ESCAPE].pressed_this_frame) || in->buttons[MOUSE_RIGHT].pressed_this_frame)) {
     ff_applets_close(a, 228);
     return true;
   }
@@ -310,7 +318,7 @@ b32 ff_applets_input(FfApplets *a, const FfAppletView *v, const InputSystem *in,
     a->menu_hover = -1;
     for (i32 i = 0; i < FF_APPLET_MENU_COUNT; ++i)
       if (ff_applet_inside(ff_applet_menu_row(box, i), a->mouse[0], a->mouse[1])) a->menu_hover = i;
-    if (in->buttons[KEY_ESCAPE].pressed_this_frame) { a->menu = 0; return true; }
+    if (keys && in->buttons[KEY_ESCAPE].pressed_this_frame) { a->menu = 0; return true; }
     if (in->buttons[MOUSE_LEFT].pressed_this_frame) {
       if (a->menu_hover >= 0) ff_applets_toggle(a, ff_applet_menu[a->menu_hover].id);
       a->menu = 0;
@@ -318,14 +326,11 @@ b32 ff_applets_input(FfApplets *a, const FfAppletView *v, const InputSystem *in,
     }
     return ff_applet_inside(box, a->mouse[0], a->mouse[1]);
   }
-  if (ff_applet_keys(a, in)) return true;
+  if (keys && ff_applet_keys(a, in)) return true;
   i32 top = ff_applet_top(a, a->mouse[0], a->mouse[1]);
   // the HUD-drawn Condition and Navigator take no keys, so Enter over them still opens the chat line
-  if (in->buttons[KEY_ENTER].pressed_this_frame && (top < 0 || ff_applet_windows[top].owned)) {
-    ff_applets_open(a, 1014);
-    a->typing = true;
-    a->chat[0] = 0;
-    a->history_at = a->history_count;
+  if (keys && in->buttons[KEY_ENTER].pressed_this_frame && (top < 0 || ff_applet_windows[top].owned)) {
+    ff_applets_chat_open(a);
     return true;
   }
   if (top < 0) { a->drag = 0; return false; }
