@@ -253,10 +253,10 @@ static void ff_item_ui_type(FfItemUi *u, FfApplets *a) {
   u->typing = true, a->typing = false, a->chat[0] = 0;
 }
 
-// the player left the PIN request in flight: its answer replaces nothing, and an OPEN still unanswered owes a close
-// behind it (ff_town_client_bank), which also keeps the session it may win unseen
+// the player left the PIN request in flight: its answer replaces nothing, and a dropped OPEN owes a close
+// (ff_town_client_bank), which keeps any session it won unseen; with nothing open or asked for, none is sent
 static void ff_item_ui_drop_pin(FfItemUi *u) {
-  if (u->pin_pending && u->pending_open && ff_town_asked(u->asks, u->pin_pending)) u->bank_closing = true;
+  if (u->pin_pending && u->pending_open) u->bank_closing = true;
   u->pin_pending = 0;
 }
 
@@ -326,7 +326,7 @@ static i32 ff_item_pin_value(const char *text) {
 // CWndConfirmBank OK -> SendConfirmBank (WndBank.cpp:473-510): anything but four digits says TID_DIAG_0025 and sends
 // nothing; the server compares the PIN (CDPSrvr::OnConfirmBank, DPSrvr.cpp:3989)
 static void ff_item_ui_confirm_bank(FfItemUi *u, FfApplets *a) {
-  if (u->pin_pending) return;
+  if (u->pin_pending || u->bank_closing) return;
   i32 pin = ff_item_pin_value(u->entry);
   if (pin < 0) {
     u->entry[0] = 0;
@@ -396,11 +396,9 @@ static void ff_item_ui_moved(FfItemUi *u, FfApplets *a) {
 // is CDPSrvr::OnCloseBankWnd
 static void ff_item_ui_bank(FfItemUi *u, FfApplets *a, u32 open, b32 locked) {
   u->bank_locked = locked;
-  if (open && !u->bank_open && u->pin_pending && u->pending_open && !ff_item_ui_pin_open(a)) {
-    // the session came for an OPEN whose form the X closed since: it stays unseen and is closed
-    u->pin_pending = 0, u->bank_closing = true;
-    return;
-  }
+  if (u->pin_pending && !ff_item_ui_pin_open(a)) ff_item_ui_drop_pin(u);
+  // a session a dropped OPEN won stays unseen until its owed close ends it
+  if (open && !u->bank_open && u->bank_closing) return;
   if (open && !u->bank_open) {
     ff_applets_close(a, FF_APP_CONFIRM_BANK);
     u->typing = false, u->pin_pending = 0;

@@ -156,6 +156,21 @@ static void ui_frame(FfItemUi *u, FfApplets *a, InputSystem *in, u32 presses) { 
 static void step_moved(FfItemUi *u, FfApplets *a) { ff_item_ui_moved(u,a); ff_item_ui_bank(u,a,0,true); }
 static void step_opened(FfItemUi *u, FfApplets *a) { ff_item_ui_bank(u,a,1,true); }
 
+// the frame after an X: the OPEN's ack retires, an unrelated feed entry comes, then the session the OPEN won
+static void step_won_after_feed(FfItemUi *u, FfApplets *a) {
+  u->asks->acked = u->asks->count;
+  ff_item_ui_bank_said(u,a,FF_FEED_REFUSED,FF_TOWN_BANK_ASK_NONE,FF_REQ_USE,0);
+  ff_item_ui_bank(u,a,1,true);
+  ff_item_ui_settle(u);
+}
+
+// the same with no feed entry that frame
+static void step_won(FfItemUi *u, FfApplets *a) {
+  u->asks->acked = u->asks->count;
+  ff_item_ui_bank(u,a,1,true);
+  ff_item_ui_settle(u);
+}
+
 // Enter, the inventory's hotkey, a taskbar item's F1 and a character on the frame a snapshot step closes the editor
 static void dismissed(FfItemUi *u, FfApplets *a, void (*step)(FfItemUi *, FfApplets *)) {
   InputSystem in = frame(KEY_ENTER);
@@ -341,8 +356,10 @@ static void bank(void) {
   ff_item_ui_moved(&u,&a);
   assert(!is_open(&a,FF_APP_CONFIRM_BANK) && !is_open(&a,FF_APP_BANK_PASSWORD) && !u.typing);
   ff_item_ui_bank_said(&u,&a,FF_FEED_REFUSED,FF_TOWN_BANK_ASK_PIN,FF_REQ_BANK_OPEN,asks.count);
-  assert(!is_open(&a,FF_APP_CONFIRM_BANK) && !is_open(&a,FF_APP_MESSAGEBOX));
+  assert(!is_open(&a,FF_APP_CONFIRM_BANK) && !is_open(&a,FF_APP_MESSAGEBOX) && u.bank_closing);
   no_chat(&a,lines);
+  // the next frame's ff_town_client_bank takes the owed close
+  u.bank_closing = false;
   // the session opens: the bank and the inventory replace the prompt; Enter is chat's again
   ff_item_ui_npc(&u,&a,0,FF_MMI_BANKING);
   bank_keys(&u,&a,"1234",true);
@@ -438,6 +455,8 @@ static void bank(void) {
   bank_keys(&u,&a,"1234",true);
   u32 old = asks.count;
   dismissed(&u,&a,step_moved);
+  assert(u.bank_closing);
+  u.bank_closing = false;
   ff_item_ui_npc(&u,&a,0,FF_MMI_BANKING);
   bank_keys(&u,&a,"4321",true);
   u32 now = asks.count;
@@ -466,8 +485,8 @@ static void bank(void) {
   ff_item_ui_bank_said(&u,&a,FF_FEED_REFUSED,FF_TOWN_BANK_ASK_PIN,FF_REQ_BANK_OPEN,asks.count);
   assert(!is_open(&a,FF_APP_CONFIRM_BANK) && !is_open(&a,FF_APP_MESSAGEBOX));
   no_chat(&a,lines);
-  // an OPEN is answered by the session alone, with no feed entry: Cancel while it waits owes the server a close, which
-  // ff_town_client_bank queues behind it and which keeps that session unseen; one already answered owes none
+  // an OPEN is answered by the session alone, with no feed entry: dropping it while it waits owes the server a close,
+  // which ff_town_client_bank queues behind it and which keeps that session unseen; one already settled owes none
   u.bank_closing = false;
   ff_item_ui_npc(&u,&a,0,FF_MMI_BANKING);
   bank_keys(&u,&a,"1234",true);
@@ -478,26 +497,41 @@ static void bank(void) {
   ff_item_ui_npc(&u,&a,0,FF_MMI_BANKING);
   bank_keys(&u,&a,"1234",true);
   asks.acked = asks.count;
+  ff_item_ui_settle(&u);
   bank_key(&u,&a,KEY_ESCAPE);
   bank_key(&u,&a,0);
   assert(!u.bank_closing && !u.pin_pending);
-  // Cancel then a replacement: the replacement's OPEN waits behind the close, its form up with its own request
+  // the X closes the form as a frame ends; the next retires the OPEN's ack and brings an unrelated feed entry before
+  // the session it won (play_controls.h's order): nothing opens and the close stays owed
+  ff_item_ui_npc(&u,&a,0,FF_MMI_BANKING);
+  bank_keys(&u,&a,"1234",true);
+  ff_applets_close(&a,FF_APP_CONFIRM_BANK);
+  InputSystem idle = frame(0);
+  idle.mouse_pos = (v2){-100,-100};
+  app_frame(&u,&a,&idle,0,step_won_after_feed);
+  assert(!u.bank_open && !is_open(&a,FF_APP_BANK) && u.bank_closing && !u.pin_pending && !u.typing);
+  u.bank_closing = false;
+  ff_item_ui_npc(&u,&a,0,FF_MMI_BANKING);
+  bank_keys(&u,&a,"1234",true);
+  ff_applets_close(&a,FF_APP_CONFIRM_BANK);
+  app_frame(&u,&a,&idle,0,step_won);
+  assert(!u.bank_open && !is_open(&a,FF_APP_BANK) && u.bank_closing && !u.pin_pending && !u.typing);
+  // Cancel then a replacement: OK sends nothing while the close is owed; once ff_town_client_bank holds it (its latch
+  // keeps BANK_OPEN out of the queue until the close is acked) the form asks with its own request
+  u.bank_closing = false;
   ff_item_ui_npc(&u,&a,0,FF_MMI_BANKING);
   bank_keys(&u,&a,"1234",true);
   bank_click(&u,&a,FF_APP_CONFIRM_BANK,"WIDC_CANCEL");
   ff_item_ui_npc(&u,&a,0,FF_MMI_BANKING);
-  assert(u.bank_closing);
+  u32 held_back = asks.count;
   bank_keys(&u,&a,"4321",true);
-  u32 fresh = asks.count;
-  ff_item_ui_bank(&u,&a,0,true);
-  assert(is_open(&a,FF_APP_CONFIRM_BANK) && u.pin_pending==fresh && asks.op==FF_REQ_BANK_OPEN && asks.b==4321);
-  // the X closed the form and the session its OPEN won arrives before the next dispatch: nothing opens, a close is owed
+  assert(u.bank_closing && asks.count==held_back && !u.pin_pending && is_open(&a,FF_APP_CONFIRM_BANK));
   u.bank_closing = false;
-  ff_applets_close(&a,FF_APP_CONFIRM_BANK);
-  ff_item_ui_bank(&u,&a,1,true);
-  assert(!u.bank_open && !is_open(&a,FF_APP_BANK) && u.bank_closing && !u.pin_pending);
-  bank_key(&u,&a,0);
-  assert(!is_open(&a,FF_APP_BANK) && !is_open(&a,FF_APP_CONFIRM_BANK) && !u.typing);
+  bank_key(&u,&a,KEY_ENTER);
+  assert(asks.count==held_back+1 && asks.op==FF_REQ_BANK_OPEN && asks.b==4321 && u.pin_pending==asks.count);
+  ff_item_ui_bank(&u,&a,0,true);
+  assert(is_open(&a,FF_APP_CONFIRM_BANK) && u.pin_pending==asks.count);
+  ff_item_ui_moved(&u,&a);
   no_chat(&a,lines);
 }
 

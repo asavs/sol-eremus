@@ -54,6 +54,7 @@ typedef struct FtClient {
   u32 repress;    // input ticks left on which it presses its waiting request again under the same sequence
   b32 leave_bank; // its bank window closed this frame (FfItemUi.bank_closing)
   u32 open_req;   // the BANK_OPEN its PIN form waits on, 0 for none
+  u32 reopen;     // a replacement PIN form for banker reopen - 1 presses OK every frame until its OPEN queues (open_req)
   u32 shown;      // frames the stock client showed the session while open_req (or, with none, nothing) asked for it
 } FtClient;
 
@@ -250,6 +251,11 @@ hz_internal void ft_client_frame(FtSim *s, u32 k) {
       NetTick written = c->view.input_tick;
       b32 sent = c->asks.sent;
       ff_town_client_input(&c->view, &c->asks, in, tick);
+      // as the window dispatch after it: the frame an ack frees a slot is the first the replacement can take one
+      if (c->reopen && c->asks.count < ARRAY_SIZE(c->asks.op)) {
+        c->open_req = ff_town_ask(&c->asks, FF_REQ_BANK_OPEN, c->reopen - 1, 0, 0, 0);
+        if (c->open_req) c->reopen = 0;
+      }
       // as ff_town_client: the session ff_item_ui_bank is handed
       if (!c->view.bank_leave && c->view.said.bank.open && (!c->open_req || ff_town_asked(&c->asks, c->open_req)))
         ++c->shown;
@@ -4700,25 +4706,52 @@ void test_ff_town_bank_reach(void) {
     ft_bank_open_is(s, 0, 0);
   }
   lane_sync();
-  // ... and a replacement's OPEN, queued behind that close, opens the bank, shown only once it is answered
+  // ... and a replacement pressing OK from the cancel on queues its OPEN only once that close is acked: it opens the
+  // bank, shown only once it is answered
   if (is_main_thread()) {
     s->drop_snapshots = true;
     ff_town_ask(&s->c[0].asks, FF_REQ_BANK_OPEN, B, 0, 0, 0);
   }
   lane_sync();
   ft_run(s, 10);
-  if (is_main_thread()) s->c[0].leave_bank = true;
+  if (is_main_thread()) s->c[0].leave_bank = true, s->c[0].reopen = B + 1;
   lane_sync();
   ft_run(s, FF_TOWN_PIN_TICKS);
   if (is_main_thread()) {
-    test_check_true(s->c[0].view.bank_close && FT_SERVER(s, 0, FfBank)->open == B + 1);
-    s->c[0].open_req = ff_town_ask(&s->c[0].asks, FF_REQ_BANK_OPEN, B, 0, 0, 0);
+    test_check_true(s->c[0].view.bank_close && s->c[0].reopen && FT_SERVER(s, 0, FfBank)->open == B + 1);
     s->drop_snapshots = false;
   }
   lane_sync();
   ft_run(s, 240);
   if (is_main_thread()) {
-    test_check_true(!s->c[0].shown && !s->c[0].asks.count && !s->c[0].view.bank_leave);
+    test_check_true(!s->c[0].shown && !s->c[0].reopen && !s->c[0].asks.count && !s->c[0].view.bank_leave);
+    ft_bank_open_is(s, 0, B + 1);
+    s->c[0].open_req = 0;
+  }
+  lane_sync();
+  ft_ask(s, 0, FF_REQ_BANK_CLOSE, 0, 0, 0, 0);
+  ft_run(s, FF_TOWN_PIN_TICKS);
+  // 23e. the same with the queue full behind the open: the frame an ack first frees a slot, the replacement presses OK
+  // after the close's retry has missed it; the owed close still holds the OPEN out, so the close queues first and
+  // the replacement's session survives it
+  if (is_main_thread()) {
+    s->drop_snapshots = true, s->c[0].shown = 0, s->c[0].closes = 0;
+    ff_town_ask(&s->c[0].asks, FF_REQ_BANK_OPEN, B, 0, 0, 0);
+    while (s->c[0].asks.count < ARRAY_SIZE(s->c[0].asks.op)) ff_town_ask(&s->c[0].asks, FF_REQ_BANK_PENYA, B, 1, 1, 0);
+    s->c[0].leave_bank = true, s->c[0].reopen = B + 1;
+  }
+  lane_sync();
+  ft_run(s, FF_TOWN_PIN_TICKS);
+  if (is_main_thread()) {
+    test_check_true(s->c[0].view.bank_leave && !s->c[0].view.bank_close && s->c[0].reopen);
+    test_check_true(FT_SERVER(s, 0, FfBank)->open == B + 1);
+    s->drop_snapshots = false;
+  }
+  lane_sync();
+  ft_run(s, 240);
+  if (is_main_thread()) {
+    test_check_true(s->c[0].closes == 1 && !s->c[0].reopen && !s->c[0].asks.count && !s->c[0].view.bank_leave);
+    test_check_true(!s->c[0].shown);
     ft_bank_open_is(s, 0, B + 1);
     s->c[0].open_req = 0;
   }

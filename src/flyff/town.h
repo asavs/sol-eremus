@@ -474,6 +474,7 @@ typedef struct FfTownAsks {
   u32 seq;       // the sequence number of the last request sent
   b32 sent;      // the first is out under seq
   b32 declined;  // a request found the queue full: the HUD says so once
+  b32 bank_closing; // a bank close is owed (ff_town_client_bank): no BANK_OPEN queues until the server acks it
 } FfTownAsks;
 
 // the next request sequence: one past the last, never 0, which means no request
@@ -532,7 +533,7 @@ static u32 ff_town_bank_answer(u32 kind, u32 tid, i32 op) {
 
 // A queued action owns its sequence until acknowledged; zero means nothing was queued.
 static u32 ff_town_ask(FfTownAsks *q, u32 op, u32 a, u32 b, u32 c, u32 d) {
-  if (!q) return false;
+  if (!q || (op == FF_REQ_BANK_OPEN && q->bank_closing)) return false;
   if (q->count == ARRAY_SIZE(q->op)) {
     log_warn("Flaris: request % declined: % already waiting", fmt_u32(op), fmt_u32(q->count));
     q->declined = true;
