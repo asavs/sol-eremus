@@ -3216,7 +3216,7 @@ void test_ff_town_buff_pang(void) {
     ecs_resource_get_mut(s->sw, FfTownFight)->dice = 0x9102u;
     ft_client_open(s, 0, 9101u, 0x9101ull);
     npc = ft_npc(FT_HELPER);
-    test_check_true(npc >= 0 && ff_town_npc_close((u32)npc, FF_MMI_NPC_BUFF, ff_npcs[npc].position));
+    test_check_true(npc >= 0 && ff_town_npc_close(s->sw, (u32)npc, FF_MMI_NPC_BUFF, ff_npcs[npc].position));
   }
   lane_sync();
   ft_run(s, 60);
@@ -3422,7 +3422,8 @@ void test_ff_town_buff_pang(void) {
 // spec 01 tests 12-14: a level-61 character reads nine TID_GAME_NPCBUFF_LEVELLIMIT lines with the rows' range and gains
 // nothing; an index naming no NPC is acknowledged and changes nothing; beside the Buff Pang an event's MaFl_Helper, asked
 // by its own index with the Pang's Haste held, refuses its event Haste (TID_GAME_NPCBUFF_FAILED, by name) and casts its
-// other three, while the Pang's index casts only the Pang's rows; death takes every buff
+// other three, a helper of that character without the buff menu casts nothing, and the Pang's index casts only the
+// Pang's rows; death takes every buff
 void test_ff_town_buff_refusals(void) {
   local_shared FtSim *s;
   local_shared i32 npc;
@@ -3435,8 +3436,12 @@ void test_ff_town_buff_refusals(void) {
     npc = ft_npc(FT_HELPER);
     test_check_true(npc >= 0);
     near = ft_at_npc(npc);
-    // the event's helper stands three metres from the Pang, in reach of the same spot
-    test_check_true(ff_town_event_npc(s->sw, "MaFl_Helper", v3_add(ff_npcs[npc].position, (v3){0.0f, 0.0f, 3.0f})));
+    // an event's MaFl_Helper three metres from the Pang, offering MMI_NPC_BUFF as character.inc's does, and beside it
+    // another of that character that offers no buff menu; the Pang stays where the town has it
+    const u32 buff_menu = FF_MMI_NPC_BUFF;
+    test_check_true(ff_town_event_npc(s->sw, "MaFl_Helper", v3_add(ff_npcs[npc].position, (v3){0.0f, 0.0f, 3.0f}), &buff_menu, 1));
+    test_check_true(ff_town_event_npc(s->sw, "MaFl_Helper", v3_add(ff_npcs[npc].position, (v3){1.5f, 0.0f, 3.0f}), NULL, 0));
+    test_check_true(ff_town_npc_close(s->sw, FF_NPC_COUNT, FF_MMI_NPC_BUFF, near) && !ff_town_npc_close(s->sw, FF_NPC_COUNT + 1, FF_MMI_NPC_BUFF, near));
   }
   lane_sync();
   ft_run(s, 60);
@@ -3519,7 +3524,14 @@ void test_ff_town_buff_refusals(void) {
   }
   lane_sync();
   ft_run(s, 10);
-  // and again with only Haste held: its event Haste is refused, the other three land
+  // the helper without the menu casts nothing, though its character's rows would land three
+  ft_ask(s, 0, FF_REQ_NPC_BUFF, FF_NPC_COUNT + 1u, 0, 0, 0);
+  if (is_main_thread()) {
+    const FfFeed *feed = FT_SERVER(s, 0, FfFeed);
+    test_check_true(feed->ack == s->c[0].asks.seq && !feed->refused && feed->seq == seq && FT_SERVER(s, 0, FfBuffs)->count == 1);
+  }
+  lane_sync();
+  // and the one with it, with only Haste held: its event Haste is refused, the other three land
   ft_ask(s, 0, FF_REQ_NPC_BUFF, FF_NPC_COUNT, 0, 0, 0);
   if (is_main_thread()) {
     const FfFeed *feed = FT_SERVER(s, 0, FfFeed);

@@ -438,19 +438,23 @@ static b32 ff_town_roster_read(FfRoster *r, Allocator *a) {
   return false;
 }
 
-// server: NPCs an event stands in the town beside its own (CreateObj), each answering at FF_NPC_COUNT + its index
-enum { FF_TOWN_EVENT_NPCS = 8 };
+// server: NPCs an event stands in the town beside its own (CreateObj), each with its character key and menus (AddMenu),
+// answering at FF_NPC_COUNT + its index
+enum { FF_TOWN_EVENT_NPCS = 8, FF_TOWN_EVENT_MENUS = 4 };
 ECS_COMPONENT_TYPEDEF(FfTownEventNpcs);
 typedef struct FfTownEventNpcs {
   CString key[FF_TOWN_EVENT_NPCS];
   v3 position[FF_TOWN_EVENT_NPCS];
+  u32 menu[FF_TOWN_EVENT_NPCS][FF_TOWN_EVENT_MENUS], menu_count[FF_TOWN_EVENT_NPCS];
   u32 count;
 } FfTownEventNpcs;
 
-static b32 ff_town_event_npc(EcsWorld *w, CString key, v3 at) {
+static b32 ff_town_event_npc(EcsWorld *w, CString key, v3 at, const u32 *menus, u32 menu_count) {
   FfTownEventNpcs *e = ecs_resource_get_mut(w, FfTownEventNpcs);
-  if (!e || e->count == FF_TOWN_EVENT_NPCS) return false;
-  e->key[e->count] = key, e->position[e->count++] = at;
+  if (!e || e->count == FF_TOWN_EVENT_NPCS || menu_count > FF_TOWN_EVENT_MENUS) return false;
+  u32 k = e->count++;
+  e->key[k] = key, e->position[k] = at, e->menu_count[k] = menu_count;
+  mem_cpy(e->menu[k], menus, menu_count * sizeof *menus);
   return true;
 }
 
@@ -960,12 +964,26 @@ static u32 ff_town_pack_max(u32 item) {
 }
 
 // CNpcChecker::IsCloseNpc (npchecker.cpp:56) for the NPC the request names: it offers the menu and stands in reach
-static b32 ff_town_npc_close(u32 npc, u32 menu, v3 at) {
-  if (npc >= FF_NPC_COUNT) return false;
-  const FfNpc *n = &ff_npcs[npc];
+static b32 ff_town_npc_close(EcsWorld *w, u32 npc, u32 menu, v3 at) {
   b32 offers = menu == FF_MMI_DIALOG;
-  for (u32 m = 0; m < n->menu_count && !offers; ++m) offers = ff_npc_menus[n->first_menu + m].id == menu;
-  return offers && v3_distancesq(n->position, at) < FF_TOWN_MENU_RANGE_SQ;
+  v3 position;
+  if (npc < FF_NPC_COUNT) {
+    const FfNpc *n = &ff_npcs[npc];
+    for (u32 m = 0; m < n->menu_count && !offers; ++m) offers = ff_npc_menus[n->first_menu + m].id == menu;
+    position = n->position;
+  } else {
+    const FfTownEventNpcs *e = w ? ecs_resource_get(w, FfTownEventNpcs) : NULL;
+    u32 k = npc - FF_NPC_COUNT;
+    if (!e || k >= e->count) return false;
+    for (u32 m = 0; m < e->menu_count[k] && !offers; ++m) offers = e->menu[k][m] == menu;
+    position = e->position[k];
+  }
+  return offers && v3_distancesq(position, at) < FF_TOWN_MENU_RANGE_SQ;
+}
+
+// the character key of an NPC ff_town_npc_close found
+static CString ff_town_npc_key(EcsWorld *w, u32 npc) {
+  return npc < FF_NPC_COUNT ? ff_npcs[npc].key : ecs_resource_get(w, FfTownEventNpcs)->key[npc - FF_NPC_COUNT];
 }
 
 static b32 ff_town_quest_offered(u32 npc, u32 quest) {
@@ -1006,13 +1024,7 @@ static void ff_town_buff_rows(FfTownCtx *x, CString key) {
 
 // an unknown index is acknowledged and changes nothing, as the unknown key is (DPSrvr.cpp:11123-11129)
 static u32 ff_town_npc_buff(FfTownCtx *x, u32 npc) {
-  if (npc < FF_NPC_COUNT) {
-    if (ff_town_npc_close(npc, FF_MMI_NPC_BUFF, x->p.body->pos)) ff_town_buff_rows(x, ff_npcs[npc].key);
-    return 0;
-  }
-  const FfTownEventNpcs *e = ecs_resource_get(x->world, FfTownEventNpcs);
-  u32 k = npc - FF_NPC_COUNT;
-  if (e && k < e->count && v3_distancesq(e->position[k], x->p.body->pos) < FF_TOWN_MENU_RANGE_SQ) ff_town_buff_rows(x, e->key[k]);
+  if (ff_town_npc_close(x->world, npc, FF_MMI_NPC_BUFF, x->p.body->pos)) ff_town_buff_rows(x, ff_town_npc_key(x->world, npc));
   return 0;
 }
 
@@ -1021,7 +1033,7 @@ static u32 ff_town_npc_buff(FfTownCtx *x, u32 npc) {
 // rate 1.0 and no tax
 static u32 ff_town_buy(FfTownCtx *x, u32 npc, u32 entry, i32 count) {
   if (count < 1 || npc >= FF_NPC_COUNT) return FF_TID_INVALID;
-  if (!ff_town_npc_close(npc, FF_MMI_TRADE, x->p.body->pos)) return FF_TID_RANGE;
+  if (!ff_town_npc_close(x->world, npc, FF_MMI_TRADE, x->p.body->pos)) return FF_TID_RANGE;
   const FfShopItem *it = entry < ARRAY_SIZE(ff_shop_items) ? &ff_shop_items[entry] : NULL;
   const FfItemProp *p = it && cstr_equal(it->npc, ff_npcs[npc].key) ? ff_item_prop(it->item) : NULL;
   if (!p) return FF_TID_INVALID;
@@ -1426,7 +1438,7 @@ static u32 ff_town_revive(FfTownCtx *x) {
 // CDPSrvr::OnOpenBankWnd (DPSrvr.cpp:3198-3227) and OnConfirmBank (:3989-4038): a banker in reach and the PIN the
 // server keeps (0000 unless changed, 1. Database.sql:12539), then CUser::m_bBank holds the session at that banker
 static u32 ff_town_bank_open(FfTownCtx *x, u32 npc, u32 pin) {
-  if (!ff_town_npc_close(npc, FF_MMI_BANKING, x->p.body->pos)) return FF_TID_RANGE;
+  if (!ff_town_npc_close(x->world, npc, FF_MMI_BANKING, x->p.body->pos)) return FF_TID_RANGE;
   if (pin != x->p.avatar->bank_pin) return FF_TID_BANK_PIN;
   x->p.avatar->bank_npc = x->p.bank->open = npc + 1;
   return 0;
@@ -1434,12 +1446,12 @@ static u32 ff_town_bank_open(FfTownCtx *x, u32 npc, u32 pin) {
 
 // a bank request's session: open at that banker and still in its reach
 static b32 ff_town_bank_session(FfTownCtx *x, u32 npc) {
-  return x->p.avatar->bank_npc && x->p.avatar->bank_npc == npc + 1 && ff_town_npc_close(npc, FF_MMI_BANKING, x->p.body->pos);
+  return x->p.avatar->bank_npc && x->p.avatar->bank_npc == npc + 1 && ff_town_npc_close(x->world, npc, FF_MMI_BANKING, x->p.body->pos);
 }
 
 // __QuestBeginYes / __QuestEndComplete (ScriptHelper.cpp:756-880) may refuse after an earlier grant.
 static u32 ff_town_quest_request(FfTownCtx *x, const FfInput *in) {
-  if (!ff_town_npc_close(in->a, FF_MMI_DIALOG, x->p.body->pos)) return FF_TID_RANGE;
+  if (!ff_town_npc_close(x->world, in->a, FF_MMI_DIALOG, x->p.body->pos)) return FF_TID_RANGE;
   b32 begin = in->op == FF_REQ_QUEST_BEGIN;
   const FfQuestProp *prop = ff_quest_prop(in->b);
   if (!prop || (begin ? !ff_town_quest_offered(in->a, in->b) : !ff_quest_str_ieq(prop->end_character, ff_npcs[in->a].key)))
@@ -1474,7 +1486,7 @@ static u32 ff_town_request(FfTownCtx *x, const FfInput *in) {
   switch (in->op) {
   case FF_REQ_BUY: return ff_town_buy(x, in->a, in->b, (i32)in->d);
   case FF_REQ_SELL: {
-    if (!ff_town_npc_close(in->a, FF_MMI_TRADE, at)) return FF_TID_RANGE;
+    if (!ff_town_npc_close(x->world, in->a, FF_MMI_TRADE, at)) return FF_TID_RANGE;
     u32 item = in->b < FF_TOWN_BAG ? x->p.purse->item[in->b] : 0;
     i32 before = x->p.purse->penya, n = ff_slots_sell(ff_town_bag(x->p.purse), &x->p.purse->penya, in->b, (i32)in->c);
     if (!n) return FF_TID_INVALID;
@@ -1614,11 +1626,11 @@ static void ff_town_ack(FfAvatar *a, FfFeed *feed, const FfInput *in, u32 refuse
   feed->refused = refused;
 }
 
-ecs_system(ff_town_arrival, EcsIn(FfBody), EcsInOut(FfAvatar), EcsInOut(FfBank), EcsInOut(FfQuestLog)) {
+ecs_system(ff_town_arrival, EcsIn(FfBody), EcsInOut(FfAvatar), EcsInOut(FfBank), EcsInOut(FfQuestLog), EcsResIn(FfTownEventNpcs)) {
   for (i32 i = 0; i < it->count; ++i) {
     v3 pos = ecs_sys_get_component(FfBody, i)->pos;
     u32 npc = ecs_sys_get_component(FfAvatar, i)->bank_npc;
-    if (npc && !ff_town_npc_close(npc - 1, FF_MMI_BANKING, pos)) {
+    if (npc && !ff_town_npc_close(it->world, npc - 1, FF_MMI_BANKING, pos)) {
       ecs_sys_get_component_mut(FfAvatar, i)->bank_npc = 0;
       ecs_sys_get_component_mut(FfBank, i)->open = 0;
     }
