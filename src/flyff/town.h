@@ -145,6 +145,33 @@ static b32 ff_town_buff_held(const FfBuffs *bs, u32 skill) {
   return false;
 }
 
+// the owner's buff window (CWndBuffStatus) from its latest snapshot: each held row and what is left of it at the
+// server's tick; nothing ticks on the client
+typedef struct {
+  u32 count;
+  const FfNpcBuff *row[FF_TOWN_BUFFS];
+  u32 remaining_ms[FF_TOWN_BUFFS];
+} FfTownBuffView;
+
+static FfTownBuffView ff_town_buff_view(const FfBuffs *said, u32 server_tick) {
+  FfTownBuffView v = {0};
+  for (u32 k = 0; k < said->count && k < FF_TOWN_BUFFS; ++k) {
+    const FfNpcBuff *row = ff_town_buff_row(said->skill[k], said->level[k]);
+    if (!row) continue;
+    v.row[v.count] = row, v.remaining_ms[v.count++] = (u32)((u64)ff_town_buff_left(said, k, server_tick) * 1000 / 60);
+  }
+  return v;
+}
+
+// a refusal feed entry as the client shows it: TID_GAME_NPCBUFF_LEVELLIMIT with the row's range, TID_GAME_NPCBUFF_FAILED
+// with its name (DPSrvr.cpp:11142-11148, 11172-11177); empty for any other entry
+static String ff_town_buff_said(Allocator *a, u32 kind, u32 skill, i32 row) {
+  const FfNpcBuff *b = row >= 0 && row < FF_NPC_BUFF_COUNT && ff_npc_buffs[row].id == skill ? &ff_npc_buffs[row] : NULL;
+  if (b && kind == FF_FEED_BUFF_LEVEL) return str_format(a, ff_npc_buff_level_text, fmt_i32(b->min_level), fmt_i32(b->max_level));
+  if (b && kind == FF_FEED_BUFF_FAILED) return str_format(a, ff_npc_buff_failed_text, fmt_cstr(b->name));
+  return (String){0};
+}
+
 static void ff_town_buff_drop(FfBuffs *bs, u32 i) {
   for (u32 j = i; j + 1 < bs->count; ++j)
     bs->skill[j] = bs->skill[j + 1], bs->level[j] = bs->level[j + 1], bs->start[j] = bs->start[j + 1], bs->total[j] = bs->total[j + 1];

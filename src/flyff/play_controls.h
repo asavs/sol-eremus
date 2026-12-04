@@ -150,15 +150,11 @@ static void ff_town_character(FlyffRuntime *s, const FfCharacter *c, const FfPro
   p->hp = c->hp, p->max_hp = c->max_hp;
 }
 
-// TID_GAME_NPCBUFF_LEVELLIMIT ("%d %d \"%s\"": its level range and name) and TID_GAME_NPCBUFF_FAILED (DPSrvr.cpp:11141-11173)
-static void ff_town_buff_said(FlyffRuntime *s, u32 kind, u32 skill) {
-  const FfNpcBuff *b = NULL;
-  for (i32 i = 0; i < FF_NPC_BUFF_COUNT && !b; ++i) b = ff_npc_buffs[i].id == skill ? &ff_npc_buffs[i] : NULL;
-  if (!b) return;
-  log_info("Flaris: npc buff % refused (% % %)", fmt_cstr(b->symbol), fmt_cstr(kind == FF_FEED_BUFF_LEVEL ? "level" : "held"),
-           fmt_i32(b->min_level), fmt_i32(b->max_level));
-  ff_hud_message(&s->hud, &s->play, kind == FF_FEED_BUFF_LEVEL ? "Your level is outside this buff's range."
-                                                               : "A stronger buff is already active.");
+// what the buff window shows: the server's rows at its tick in network play, the solo list otherwise
+static FfTownBuffView ff_town_buffs_shown(FlyffRuntime *s) {
+  if (!s->net) return ff_build_buff_view(&s->build.buffs);
+  f32 fraction;
+  return ff_town_buff_view(&s->seen.said.buffs, netcode_client_server_tick(netcode_client(s->net), &fraction));
 }
 
 // main lane: this machine's guest key from its store (IndexedDB in a browser). A missing one is made from the OS's
