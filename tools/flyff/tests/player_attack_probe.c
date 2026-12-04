@@ -50,13 +50,18 @@ static b32 flyff_ground_step(v3 *p, v3 d, f32 n) { return false; }
 #define ALLOC_FREE(a, p) free(p)
 #include "play_sim.h"
 
+// every slot alive at full HP, as the server's first snapshot shows them
+static void spawn_all(FfPlay *p) {
+  for (u32 i = 0; i < p->count; i++) p->mobs[i].state = FF_MOB_IDLE, p->mobs[i].hp = p->mobs[i].max_hp, p->mobs[i].serial = 1;
+}
+
 static FfPlay p;
 static AssetSystem assets;
 
 static void ready(u32 seed) {
   ff_play_destroy(&p, NULL, &assets);
   ff_play_init(&p, &assets);
-  ff_play_population(&p);
+  spawn_all(&p);
   ff_play_display(&p, p.mobs, NULL, &assets);
   p.mobs[0].hp = p.mobs[0].max_hp = 1 << 30;
   p.target = 0;
@@ -162,14 +167,14 @@ int main(int argc, char **argv) {
   probe_clip = &fixture_clip;
   ff_play_destroy(&p, NULL, &assets);
   ff_play_init(&p, &assets);
-  ff_play_population(&p);
+  spawn_all(&p);
   ff_play_display(&p, p.mobs, NULL, &assets);
   p.target = 0;
   p.position = v3_add(p.mobs[0].pos, (v3){0.5f * (1 + .8f * (ra + rb)), 0, 0});
   printf("attack_started %d\n", ff_play_attack(&p,0,p.target));
   ff_play_destroy(&p, NULL, &assets);
   ff_play_init(&p, &assets);
-  ff_play_population(&p);
+  spawn_all(&p);
   ff_play_display(&p, p.mobs, NULL, &assets);
   p.target = 0;
   p.position = v3_add(p.mobs[0].pos, (v3){1.01f * (1 + .8f * (ra + rb)), 0, 0});

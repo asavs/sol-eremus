@@ -16,6 +16,7 @@
 #include "play_equipment.h"
 #include "models.h"
 #include "world.h"
+#include "navigation.h"
 #include "collision.h"
 #include "player_motion.h"
 #include "motion_world.h"
@@ -37,7 +38,9 @@ _Static_assert(NETCODE_PLAYER_ID_MAX == 64 && FF_TOWN_BAG == 42 && FF_TOWN_PARTS
 #define FF_TOWN_IGNORED 0xffffffffu // a request the server takes without acting on it or answering
 #define FF_TOWN_DROP_SECONDS 180.0f
 #define FF_TOWN_TUTORIAL_MAX 16 // the last chapter (nLevel) of the client's Guide.inc; S300 needs 16 (quests.h)
-#define FF_TOWN_ATTACK_MODE 10.0 // IsAttackMode: m_nAtkCnt under SEC1 * 10 (__RECOVERY10, Mover.cpp:9227-9233)
+#define FF_TOWN_ATTACK_PROCESSES 150 // IsAttackMode: m_nAtkCnt under SEC1 * 10 (__RECOVERY10, Mover.cpp:9227-9233)
+#define FF_TOWN_PROCESS 4 // ticks a world process spans: ProcessAI once, ProcessAction four times (Mover.cpp:3813-3819)
+#define FF_TOWN_REVIVAL_GUARD 75 // m_nDead = PROCESS_COUNT * 5 after OnRevivalLodestar (DPSrvr.cpp:1086)
 
 // whose a saved character is: a Kaigen verified player, or the guest key one browser or machine keeps
 enum { FF_TOWN_KEY_NONE, FF_TOWN_KEY_PLAYER, FF_TOWN_KEY_GUEST };
@@ -771,21 +774,74 @@ static void ff_town_new(FfTownSave *s) {
 
 // ---------- the mobs ----------
 
-#define FF_TOWN_CORPSE_SECONDS 4.0f
 #define FF_TOWN_FIGHT 64
 #define FF_TOWN_ENEMIES (2 * FF_TOWN_PLAYERS) // attackers a mob remembers by name; past them they still count in its total
 #define FF_TOWN_SHARE_RANGE 64.0f // IsValidArea(pEnemy, 64.0f) in AddExperienceKillMember (Mover.cpp:6110)
 
 _Static_assert(FF_SPAWN_POPULATION <= FF_TOWN_MOBS, "town mobs");
 
-// server: every spawn slot's entity, and the regions' wave timers (ff_play_population)
+#define FF_TOWN_RANGE_MOVE 30.0f    // RANGE_MOVE: how far from its anchor a mob wanders (AIMonster.cpp:19)
+#define FF_TOWN_RANGE_HOME 7.0f     // a mob walking home is back within this (AIMonster.cpp:334-338)
+#define FF_TOWN_LEASH_BEGIN 150.0f  // RANGE_RETURN_TO_BEGIN 120 + RANGE_MOVE from the anchor (AIMonster.cpp:1666-1695)
+#define FF_TOWN_LEASH_DAMAGE 120.0f // RANGE_RETURN_TO_BEGIN from where it was last hit (same)
+#define FF_TOWN_RAGE_MS 15000       // s_tmAttack = SEC(15) under __VER >= 9 (AIMonster.cpp:78)
+#define FF_TOWN_RETURN_MS 20000     // a walk home past this teleports to the anchor (AIMonster.cpp:367-372)
+#define FF_TOWN_STUCK 2.0f          // under this many metres a rage check warps it onto its target (AIMonster.cpp:1631-1650)
+#define FF_TOWN_CHASE 2.0f          // MoveToDst's m_fSpeedFactor (AIMonster.cpp:156-172)
+#define FF_TOWN_HOMEWARD 2.66f      // DoReturnToBegin's (AIMonster.cpp:286-299)
+#define FF_TOWN_CORPSE_STEPS 180    // m_nDeadCnt = 60 * 3 in OBJSTA_DEAD (ActionMoverMsg.cpp:974)
+#define FF_TOWN_GONE_STEPS 241      // then OBJSTA_DISAPPEAR until m_nCount > FRAME_PER_SEC (ActionMoverState.cpp:540-579)
+
+// the world's rates, Project.cpp:255-262 defaults; retail can load others from its database (DPDatabaseClient.cpp:1707)
+ECS_COMPONENT_TYPEDEF(FfRates);
+typedef struct FfRates {
+  f32 monster_hit; // m_fMonsterHitRate: GetATKMultiplier (MoverAttack.cpp:1153-1157)
+  f32 hitpoint;    // m_fMonsterHitpointRate (MoverParam.cpp:2876-2883)
+  f32 aggressive;  // m_fMonsterAggressiveRate (Respawn.cpp:620-633)
+  f32 respawn;     // m_fMonsterRespawnRate (Respawn.cpp:460-465)
+  f32 rebirth;     // m_fMonsterRebirthRate
+} FfRates;
+
+// server: every spawn slot's entity and its respawn rows (CRespawner, Respawn.cpp:375-660); rows is ff_spawn_specs
+// unless a test hands its own
 ECS_COMPONENT_TYPEDEF(FfTownMobs);
 typedef struct FfTownMobs {
   EcsEntity *entity;
-  f64 region_due[FF_SPAWN_SPEC_COUNT];
-  b32 half_wave[FF_SPAWN_SPEC_COUNT];
+  const FfSpawnSpec *rows;
+  u32 row_count, population;
+  i32 *countdown;  // m_cbTime: respawn calls left before the row fires
+  b32 *half;       // m_bHalf: every other fire refills only up to half the row
+  i32 *aggressive; // live mobs the row counted against its aggressive share
   u64 rng;
+  u32 dice;        // xRandom for the mobs' AI and strikes, apart from the avatars' swings
 } FfTownMobs;
+
+// server only: CAIMonster's members that decide what a mob does; times are ms on the sim clock (AIMonster.cpp:93-132)
+ECS_COMPONENT_TYPEDEF(FfMobBrain);
+typedef struct FfMobBrain {
+  u32 row;
+  v3 anchor;   // m_vPosBegin
+  v3 hit_at;   // m_vPosDamage: where it was last hit
+  v3 stuck_at; // m_vOldPos: where the last 15 s check found it
+  v3 dest;     // the point it walks to while idle or homeward
+  b32 has_dest, arrived, returning, active_attack, counted;
+  EcsEntity target;  // the avatar it chases
+  EcsEntity damaged; // AIMSG_DAMAGE: the first avatar that hurt it since its last AI process
+  i64 tm_move, tm_attack, tm_attack_delay, tm_return;
+  // the swing in flight: the tick its hit frame comes, its method, the hit roll made at its start, and its avatar
+  NetTick strike_tick;
+  u32 strike_method;
+  b32 striking, strike_hit;
+  EcsEntity strike_target;
+  NetTick died_tick;
+} FfMobBrain;
+
+// server: the avatars a mob can see and chase, in join order; written once a tick before the mobs think
+ECS_COMPONENT_TYPEDEF(FfTownAvatars);
+typedef struct FfTownAvatars {
+  EcsEntity entity[FF_TOWN_PLAYERS];
+  u32 count;
+} FfTownAvatars;
 
 // server only: who has hurt a mob in this life and by how much, as CMover::AddEnemy keeps it (Mover.cpp:5031,
 // MoverAttack.cpp:1689)
@@ -824,12 +880,21 @@ typedef struct {
   i32 total;
 } FfTownKill;
 
-// server: this tick's accepted swings, then the deaths they caused; one writer per step, in request order
+// a mob's swing at its hit frame on an avatar: what OnDamageMsgW hands that avatar (AttackArbiter.cpp:212-262)
+typedef struct {
+  EcsEntity avatar;
+  u32 mob, flags;
+  i32 damage;
+} FfTownStrike;
+
+// server: this tick's accepted swings, the deaths they caused, then the mobs' strikes on avatars; one writer per step,
+// in request order
 ECS_COMPONENT_TYPEDEF(FfTownFight);
 typedef struct FfTownFight {
   FfTownHit hits[FF_TOWN_FIGHT];
   FfTownKill kills[FF_TOWN_FIGHT];
-  u32 count, kill_count;
+  FfTownStrike struck[FF_TOWN_FIGHT];
+  u32 count, kill_count, struck_count;
   u32 dice; // xRand's g_next (xUtil.h:14-23): every swing advances the one stream
 } FfTownFight;
 
@@ -1212,16 +1277,18 @@ ecs_system(ff_town_stride, EcsIn(FfInput), EcsInOut(FfBody), EcsInOut(FfStride),
     FfStride *t = ecs_sys_get_component_mut(FfStride, i);
     FfMotion m = ff_town_motion(b, t);
     FfSwing w = ff_town_swing_of(t);
-    if (!(in->keys & FF_KEY_DEST)) {
+    // a dead mover's action state refuses every move message (OBJSTA_DEAD, ActionMoverMsg.cpp ~963)
+    u32 held = ecs_sys_get_component(FfCharacter, i)->hp > 0 ? in->keys : 0;
+    if (!(held & FF_KEY_DEST)) {
       if (m.has_dest && m.jump == FF_JUMP_NONE) m.move = FF_MOVE_STAND;
       m.has_dest = false;
     } else if (in->click != t->click) {
       t->click = in->click;
       ff_motion_set_dest(&m, in->dest);
     }
-    FfMotionInput keys = ff_motion_keys(in->keys & FF_KEY_AHEAD, in->keys & FF_KEY_BACK, in->keys & FF_KEY_LEFT,
-                                        in->keys & FF_KEY_RIGHT, in->keys & FF_KEY_WALK, in->keys & FF_KEY_JUMP);
-    keys.clear = (in->keys & FF_KEY_CLEAR) != 0;
+    FfMotionInput keys = ff_motion_keys(held & FF_KEY_AHEAD, held & FF_KEY_BACK, held & FF_KEY_LEFT,
+                                        held & FF_KEY_RIGHT, held & FF_KEY_WALK, held & FF_KEY_JUMP);
+    keys.clear = (held & FF_KEY_CLEAR) != 0;
     const FfBuffs *buffs = ecs_sys_get_component(FfBuffs, i);
     f32 speed = ff_town_run_speed(buffs);
     // ProcessAniSpeed: a running ATKn advances at this tick's GetAttackSpeed, cursor, pause and markers kept
@@ -1236,12 +1303,12 @@ ecs_system(ff_town_stride, EcsIn(FfInput), EcsInOut(FfBody), EcsInOut(FfStride),
       m.died = m.blocked = false;
       if (ff_swing_step(&w, ff_town_contact, t) == FF_SWING_RELEASED) {
         ++t->releases;
-        if (!w.skill && (!(in->keys & FF_KEY_CHAIN) ||
+        if (!w.skill && (!(held & FF_KEY_CHAIN) ||
             !ff_town_chain(it->world, t, &m, &w, ecs_sys_get_component(FfCharacter, i),
                            ecs_sys_get_component(FfProgress, i), ecs_sys_get_component(FfGear, i), buffs)))
           ff_swing_hit(&w, ff_town_contact, t);
       }
-      keys.locked = (in->keys & FF_KEY_LOCKED) || w.active;
+      keys.locked = (held & FF_KEY_LOCKED) || w.active;
       ff_motion_command(&m, keys);
       keys.clear = false;
     }
@@ -1254,7 +1321,7 @@ ecs_system(ff_town_stride, EcsIn(FfInput), EcsInOut(FfBody), EcsInOut(FfStride),
 // and for Clean Hit its learned level, the character's level and the FP and MP it spends; the swing then runs on the
 // tick and each marker it reaches lands in ff_town_resolve
 static u32 ff_town_attack(FfTownCtx *x, u32 slot, u32 serial, u32 skill) {
-  if (slot >= FF_SPAWN_POPULATION || skill > 1) return FF_TID_INVALID;
+  if (slot >= x->mobs->population || skill > 1) return FF_TID_INVALID;
   const FfMob *m = ecs_component_get(x->world, x->mobs->entity[slot], FfMob);
   if (!m || m->state != FF_TOWN_MOB_ALIVE || m->serial != serial) return FF_TID_TARGET;
   FfCharacter *c = x->p.character;
@@ -1295,13 +1362,13 @@ static u32 ff_town_attack(FfTownCtx *x, u32 slot, u32 serial, u32 skill) {
   ff_town_swing_begin(t, at, m->pos, clip, k ? 1 : ff_combat_attack_speed(&f), k != NULL);
   t->target = slot, t->serial = serial, t->skill = learned, t->combo = 0;
   // the attacker's m_nAtkCnt = 1 on OBJMSG_ATK (ActionMoverMsg.cpp:685): IsAttackMode for ten seconds (Mover.cpp:9227-9233)
-  x->p.avatar->attack_mode = x->now + 10;
+  x->p.avatar->atk_cnt = 1;
   return 0;
 }
 
 // a live mob in this life, by its spawn slot
 static const FfMob *ff_town_live(const FfTownCtx *x, u32 slot, u32 serial) {
-  if (slot >= FF_SPAWN_POPULATION) return NULL;
+  if (slot >= x->mobs->population) return NULL;
   const FfMob *m = ecs_component_get(x->world, x->mobs->entity[slot], FfMob);
   return m && m->state == FF_TOWN_MOB_ALIVE && m->serial == serial ? m : NULL;
 }
@@ -1318,7 +1385,7 @@ static void ff_town_contacts(FfTownCtx *x) {
   FfAvatar *a = x->p.avatar;
   if (a->releases == t->releases) return;
   a->releases = t->releases;
-  if (t->combo && (t->flags & FF_STRIDE_SWING)) a->attack_mode = x->now + 10;
+  if (t->combo && (t->flags & FF_STRIDE_SWING)) a->atk_cnt = 1;
 }
 
 // AddExperienceSolo for one enemy's part of fExpValue (Mover.cpp:6150): its share of all the damage, 70%, 40% or 10% at
@@ -1457,17 +1524,46 @@ static u32 ff_town_pickup(FfTownCtx *x, u32 serial) {
 // CDPSrvr::OnRevivalLodestar (DPSrvr.cpp:1059-1184) for Madrigal: only a dead character (IsDie, :1067), back at
 // the revival point with the pools at fRate 0.2 of their maxima (__S_9_ADD, :1096 and :1124-1133). The experience
 // SubDieDecExp takes (:1088) is not ported yet
+// GetNearRevivalPos (worldmng.cpp:627-657): the key point of a non-chao revival rect the position lies in, else the
+// non-chao Lodestar nearest by 3D squared distance truncated to long. A CRect holds its left and top edges; the glTF z
+// is v15's negated
+static v3 ff_town_revival_at(v3 at) {
+  for (u32 i = 0; i < FF_REVIVAL_RECT_COUNT; ++i) {
+    const FfRevivalRect *r = &ff_revival_rects[i];
+    if (at.x >= r->xmin && at.x < r->xmax && at.z > r->zmin && at.z <= r->zmax) return (v3){r->x, r->y, r->z};
+  }
+  v3 best = ff_play_revival;
+  i64 nearest = -1;
+  for (u32 i = 0; i < FF_REVIVAL_SPEC_COUNT; ++i) {
+    v3 p = {ff_revival_specs[i].x, ff_revival_specs[i].y, ff_revival_specs[i].z};
+    i64 d = (i64)v3_distancesq(at, p);
+    if (nearest < 0 || d < nearest) nearest = d, best = p;
+  }
+  return best;
+}
+
+// CWorld::GetRegionAttr(pos) & RA_SAFETY: a town region no monster follows into (AIMonster.cpp:1610-1615)
+static b32 ff_town_safe(v3 at) {
+  for (u32 i = 0; i < FF_SAFETY_RECT_COUNT; ++i) {
+    const FfSafetyRect *r = &ff_safety_rects[i];
+    if (at.x >= r->xmin && at.x < r->xmax && at.z > r->zmin && at.z <= r->zmax) return true;
+  }
+  return false;
+}
+
 static u32 ff_town_revive(FfTownCtx *x) {
   FfCharacter *c = x->p.character;
   FfProgress *g = x->p.progress;
-  if (c->hp > 0) return FF_TID_INVALID;
+  // a live character's request does nothing at all (DPSrvr.cpp:1067-1070)
+  if (c->hp > 0) return 0;
   FfFighter f = ff_town_gear_fighter(c, g, x->p.gear, x->p.buffs);
   i32 hp, mp, fp;
   ff_combat_max_pools(&f, &hp, &mp, &fp);
   c->hp = (i32)(hp * 0.2f), g->mp = (i32)(mp * 0.2f), g->fp = (i32)(fp * 0.2f);
-  x->p.body->pos = ff_play_revival;
+  x->p.body->pos = ff_town_revival_at(x->p.body->pos);
   ff_town_stand(x->stride);
   x->p.avatar->bank_npc = x->p.bank->open = 0;
+  x->p.avatar->dead_guard = FF_TOWN_REVIVAL_GUARD;
   ff_town_feed(x->p.feed, FF_FEED_REVIVED, 0, 0);
   return 0;
 }
@@ -1626,41 +1722,67 @@ static u32 ff_town_request(FfTownCtx *x, const FfInput *in) {
                  .feed = ecs_sys_get_component_mut(FfFeed, i), .buffs = ecs_sys_get_component_mut(FfBuffs, i),         \
                  .avatar = ecs_sys_get_component_mut(FfAvatar, i)})
 
-// server: the spawn regions' waves (ff_play_population, standing on the terrain where it has one)
-// and the corpses' end; the fight list starts each tick empty
-ecs_system(ff_town_mobs, EcsInOut(FfMob), EcsResInOut(FfTownMobs), EcsResInOut(FfTownFight), EcsResIn(NetSimTime)) {
+static i64 ff_town_ms(NetTick tick) { return (i64)tick * 1000 / 60; }
+
+static f32 ff_town_xz(v3 a, v3 b) {
+  f32 dx = a.x - b.x, dz = a.z - b.z;
+  return dx * dx + dz * dz;
+}
+
+// one spawn as CRespawner::Spawn makes it (Respawn.cpp:500-655): a point of the row's rect dropped to the ground, HP
+// at the rate, STATE_IDLE anchored where it stands; the row's aggressive share counts it, but only a prop of level 7
+// or more ever attacks first (:620-633)
+static void ff_town_spawn_mob(FfTownMobs *ms, const FfRates *rates, FfMob *m, FfMobBrain *b, u32 row, i64 now) {
+  const FfSpawnSpec *g = &ms->rows[row];
+  const FfMobSpec *spec = &ff_mob_specs[m->spec];
+  m->pos = (v3){g->xmin + (i32)ff_town_roll(&ms->rng, (u32)MAX(1, (i32)(g->xmax - g->xmin))), g->y,
+                g->zmax - (i32)ff_town_roll(&ms->rng, (u32)MAX(1, (i32)(g->zmax - g->zmin)))};
+  flyff_world_height(m->pos.x, m->pos.z, &m->pos.y);
+  b32 counted = ms->aggressive[row] < (i32)(g->count * rates->respawn * rates->aggressive);
+  ms->aggressive[row] += counted;
+  *b = (FfMobBrain){.row = row, .anchor = m->pos, .hit_at = m->pos, .stuck_at = m->pos, .counted = counted,
+                    .active_attack = counted && spec->level >= 7, .tm_move = now, .tm_attack = now,
+                    .tm_attack_delay = now, .tm_return = now};
+  m->state = FF_TOWN_MOB_ALIVE, m->act = FF_TOWN_ACT_IDLE, m->speed = 1, m->target = 0, m->moving = false;
+  m->max_hp = m->hp = (i32)(spec->hp * rates->hitpoint);
+  ++m->serial;
+}
+
+// server: the fight lists start each tick empty. Once a second (timeoutRespawn, ThreadMng.cpp:327, 394-397) each row
+// counts m_cbTime down; below zero it rolls the next wait, m_uTime * xRandom(50,150) / 100, and fills its empty slots up
+// to the row, or up to half of it on every other fire (Respawn.cpp:425-486)
+ecs_system(ff_town_mobs, EcsInOut(FfMob), EcsInOut(FfMobBrain), EcsResInOut(FfTownMobs), EcsResInOut(FfTownFight),
+           EcsResInOut(FfTownAvatars), EcsResIn(FfRates), EcsResIn(NetSimTime)) {
   FfTownMobs *ms = ecs_sys_get_resource_mut(FfTownMobs);
   FfTownFight *fight = ecs_sys_get_resource_mut(FfTownFight);
-  fight->count = fight->kill_count = 0;
-  f64 now = (f64)net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step) / 60.0;
+  fight->count = fight->kill_count = fight->struck_count = 0;
+  ecs_sys_get_resource_mut(FfTownAvatars)->count = 0;
+  NetTick tick = net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step);
+  if (tick % 60) return;
+  const FfRates *rates = ecs_sys_get_resource(FfRates);
   TempAllocator ta = tctx_temp_allocator_begin(NULL);
-  FfMob **by = ALLOC_ARRAY(&ta.allocator, FfMob *, FF_SPAWN_POPULATION);
+  i32 *by = ALLOC_ARRAY(&ta.allocator, i32, ms->population);
+  for (u32 k = 0; k < ms->population; ++k) by[k] = -1;
   for (i32 i = 0; i < it->count; i++) {
-    FfMob *m = ecs_sys_get_component_mut(FfMob, i);
-    if (m->slot < FF_SPAWN_POPULATION) by[m->slot] = m;
-    if (m->state == FF_TOWN_MOB_CORPSE && now >= m->died + FF_TOWN_CORPSE_SECONDS) m->state = FF_TOWN_MOB_EMPTY;
+    u32 slot = ecs_sys_get_component(FfMob, i)->slot;
+    if (slot < ms->population) by[slot] = i;
   }
   u32 base = 0;
-  for (i32 k = 0; k < FF_SPAWN_SPEC_COUNT; k++) {
-    const FfSpawnSpec *g = &ff_spawn_specs[k];
-    if (now >= ms->region_due[k]) {
-      ms->region_due[k] = now + 1 + (i32)(g->seconds * (50 + (i32)ff_town_roll(&ms->rng, 100)) / 100);
-      i32 avail = ms->half_wave[k] ? g->count / 2 : g->count;
-      ms->half_wave[k] = !ms->half_wave[k];
-      for (i32 j = 0; j < g->count; j++) avail -= by[base + j] && by[base + j]->state != FF_TOWN_MOB_EMPTY;
-      for (i32 j = 0; j < g->count && avail > 0; j++) {
-        FfMob *m = by[base + j];
-        if (!m || m->state != FF_TOWN_MOB_EMPTY) continue;
-        m->pos = (v3){g->xmin + (i32)ff_town_roll(&ms->rng, (u32)MAX(1, (i32)(g->xmax - g->xmin))), g->y,
-                      g->zmax - (i32)ff_town_roll(&ms->rng, (u32)MAX(1, (i32)(g->zmax - g->zmin)))};
-        flyff_world_height(m->pos.x, m->pos.z, &m->pos.y);
-        m->state = FF_TOWN_MOB_ALIVE;
-        m->hp = m->max_hp;
-        ++m->serial;
-        --avail;
-      }
+  for (u32 k = 0; k < ms->row_count; base += (u32)ms->rows[k].count, k++) {
+    const FfSpawnSpec *g = &ms->rows[k];
+    if (--ms->countdown[k] >= 0) continue;
+    ms->countdown[k] = (i32)((i32)(g->seconds * (50 + (i32)ff_town_roll(&ms->rng, 100)) / 100) * rates->rebirth);
+    i32 most = (i32)(g->count * rates->respawn), alive = 0;
+    for (i32 j = 0; j < g->count; j++) alive += by[base + j] >= 0 && ecs_sys_get_component(FfMob, by[base + j])->state != FF_TOWN_MOB_EMPTY;
+    i32 avail = (ms->half[k] ? most / 2 : most) - alive;
+    ms->half[k] = !ms->half[k];
+    for (i32 j = 0; j < g->count && avail > 0; j++) {
+      i32 i = by[base + j];
+      if (i < 0 || ecs_sys_get_component(FfMob, i)->state != FF_TOWN_MOB_EMPTY) continue;
+      ff_town_spawn_mob(ms, rates, ecs_sys_get_component_mut(FfMob, i), ecs_sys_get_component_mut(FfMobBrain, i), k,
+                        ff_town_ms(tick));
+      --avail;
     }
-    base += (u32)g->count;
   }
   tctx_temp_allocator_end(ta);
 }
@@ -1778,27 +1900,33 @@ ecs_system(ff_town_pickups, EcsIn(FfInput), EcsInOut(FfAvatar), EcsInOut(FfFeed)
   }
 }
 
-// NEXT_TICK_RECOVERYSTAND (Mover.h:112); in attack mode its clock restarts instead (Mover.cpp:8384-8405).
+// one world process of an avatar (Mover.cpp:3529-3530, 3872-3873, 8384-8405): the revival guard counts down, attack
+// mode ages, and standing outside it recovers every NEXT_TICK_RECOVERYSTAND (Mover.h:112) while attack mode keeps
+// pushing that clock; a dead character's ProcessRecovery returns at once, so its clock stands still (:8167-8169)
 ecs_system(ff_town_recover, EcsInOut(FfAvatar), EcsInOut(FfCharacter), EcsInOut(FfProgress), EcsIn(FfGear), EcsIn(FfBuffs),
            EcsResIn(NetSimTime)) {
-  f64 now = (f64)net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step) / 60.0;
+  NetTick tick = net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step);
+  if (tick % FF_TOWN_PROCESS) return;
+  f64 now = (f64)tick / 60.0;
   for (i32 i = 0; i < it->count; ++i) {
-    const FfAvatar *a = ecs_sys_get_component(FfAvatar, i);
-    if (now < a->attack_mode) {
-      ecs_sys_get_component_mut(FfAvatar, i)->recovery_at = now + 3;
+    FfAvatar *a = ecs_sys_get_component_mut(FfAvatar, i);
+    if (a->dead_guard) --a->dead_guard;
+    if (a->atk_cnt) ++a->atk_cnt;
+    FfCharacter *c = ecs_sys_get_component_mut(FfCharacter, i);
+    if (c->hp <= 0) continue;
+    if (a->atk_cnt && a->atk_cnt < FF_TOWN_ATTACK_PROCESSES) {
+      a->recovery_at = now + 3;
       continue;
     }
     if (now < a->recovery_at) continue;
-    ecs_sys_get_component_mut(FfAvatar, i)->recovery_at = now + 3;
-    FfCharacter *c = ecs_sys_get_component_mut(FfCharacter, i);
-    if (c->hp <= 0) continue;
+    a->recovery_at = now + 3;
     FfProgress *g = ecs_sys_get_component_mut(FfProgress, i);
     FfFighter f = ff_town_gear_fighter(c, g, ecs_sys_get_component(FfGear, i), ecs_sys_get_component(FfBuffs, i));
     i32 hp, mp, fp;
     ff_combat_max_pools(&f, &hp, &mp, &fp);
     ff_combat_recovery(&f, hp, mp, fp, &c->hp, &g->mp, &g->fp);
     c->max_hp = hp;
-    ecs_sys_get_component_mut(FfAvatar, i)->save_dirty = true;
+    a->save_dirty = true;
   }
 }
 
@@ -1806,31 +1934,38 @@ ecs_system(ff_town_recover, EcsInOut(FfAvatar), EcsInOut(FfCharacter), EcsInOut(
 static i32 ff_town_swing(FfTownFight *f, FfTownHit *h, const FfMobSpec *spec) {
   h->fighter.seed = f->dice;
   i32 damage = h->skill ? ff_combat_skill_damage(&h->fighter, &ff_skill_specs[0], h->skill, spec)
-                        : ff_combat_basic(&h->fighter, spec, false);
+                        : ff_combat_basic(&h->fighter, spec);
   f->dice = h->fighter.seed;
   return damage;
 }
 
 // ff_play_strike on the server: this tick's swings against each mob in request order, every one drawing from the one
 // advancing stream; each landed hit joins the mob's enemies, and a death records who it rewards
-ecs_system(ff_town_resolve, EcsInOut(FfMob), EcsInOut(FfMobEnemies), EcsResInOut(FfTownFight), EcsResIn(NetSimTime)) {
+ecs_system(ff_town_resolve, EcsInOut(FfMob), EcsInOut(FfMobEnemies), EcsInOut(FfMobBrain), EcsResInOut(FfTownFight),
+           EcsResIn(NetSimTime)) {
   FfTownFight *f = ecs_sys_get_resource_mut(FfTownFight);
   if (!f->count) return;
-  f64 now = (f64)net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step) / 60.0;
+  NetTick tick = net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step);
   for (i32 i = 0; i < it->count; i++) {
     FfMob *m = ecs_sys_get_component_mut(FfMob, i);
     FfMobEnemies *e = ecs_sys_get_component_mut(FfMobEnemies, i);
+    FfMobBrain *b = ecs_sys_get_component_mut(FfMobBrain, i);
     for (u32 k = 0; k < f->count; k++) {
       FfTownHit *h = &f->hits[k];
       if (h->mob != m->slot || h->serial != m->serial || m->state != FF_TOWN_MOB_ALIVE) continue;
       // the damage is what the mob had left at most before it is anyone's share (AttackArbiter.cpp:687-698), so the
       // enemies' record and its total are the HP the hits took (OnAttacked :212-224, AddEnemy MoverAttack.cpp:1689)
       i32 rolled = ff_town_swing(f, h, &ff_mob_specs[m->spec]);
+      // a mob walking home takes nothing: OnAfterDamage turns the hit into a 0 AF_MISS, and its AI ignores it
+      // (AttackArbiter.cpp:424-428; AIMonster.cpp:485-488)
+      if (b->returning) rolled = 0, h->fighter.flags = FF_AF_MISS;
       i32 damage = MIN(rolled, m->hp);
       // every resolved swing is an outcome the viewers see, a miss or a block to nothing included (ATTACK_INFO flags)
       const FfAvatar *who = ecs_component_get(it->world, h->avatar, FfAvatar);
       u32 at = m->strike_seq++ % FF_MOB_STRIKES;
       m->strike_avatar[at] = who ? who->slot + 1 : 0, m->strike_damage[at] = damage, m->strike_flags[at] = h->fighter.flags;
+      // AIMSG_DAMAGE for every hit past CheckValidDamageMsg, a miss excepted (AttackArbiter.cpp:287-291; ActionMoverMsg.cpp:835)
+      if (!(h->fighter.flags & FF_AF_MISS) && !b->damaged) b->damaged = h->avatar;
       if (!damage) continue;
       if (e->serial != m->serial) *e = (FfMobEnemies){.serial = m->serial};
       u32 n = 0;
@@ -1841,7 +1976,8 @@ ecs_system(ff_town_resolve, EcsInOut(FfMob), EcsInOut(FfMobEnemies), EcsResInOut
       ++m->hits;
       if (m->hp > 0) continue;
       m->state = FF_TOWN_MOB_CORPSE;
-      m->died = (f32)now;
+      m->moving = false, m->target = 0;
+      b->died_tick = tick, b->striking = false, b->target = 0;
       if (f->kill_count == FF_TOWN_FIGHT) continue;
       // GetMaxEnemyHitID (Mover.cpp:4994-5005) walks m_idEnemies, a map by OBJID, keeping a strictly larger share: of
       // equal shares the lowest OBJID wins, here the lowest avatar entity
@@ -1852,6 +1988,272 @@ ecs_system(ff_town_resolve, EcsInOut(FfMob), EcsInOut(FfMobEnemies), EcsResInOut
         if ((u32)e->hit[j] > top || (top && (u32)e->hit[j] == top && e->enemy[j] < kill->loot))
           top = (u32)e->hit[j], kill->loot = e->enemy[j];
       }
+    }
+  }
+}
+
+// ---------- the mobs' AI ----------
+
+typedef struct {
+  EcsWorld *world;
+  FfTownFight *fight;
+  u32 *dice;
+  const FfRates *rates;
+  const FfTownAvatars *avatars;
+  NetTick tick;
+  i64 now;
+} FfMobCtx;
+
+// the avatar a mob chases while it still plays and lives (IsValidObj and IsLive, AIMonster.cpp:1573-1608)
+static const FfBody *ff_mob_quarry(const FfMobCtx *x, EcsEntity e) {
+  if (!e || !ecs_entity_is_alive(x->world, e)) return NULL;
+  const FfCharacter *c = ecs_component_get(x->world, e, FfCharacter);
+  const FfBody *b = ecs_component_get(x->world, e, FfBody);
+  return c && b && c->hp > 0 ? b : NULL;
+}
+
+// DoReturnToBegin: the target let go, homeward at 2.66 and immune until within 7 m of the anchor (AIMonster.cpp:286-299)
+static void ff_mob_go_home(const FfMobCtx *x, FfMob *m, FfMobBrain *b) {
+  b->returning = b->has_dest = true, b->arrived = false;
+  b->dest = b->anchor, b->target = 0, b->tm_return = x->now;
+  m->act = FF_TOWN_ACT_RETURN, m->speed = FF_TOWN_HOMEWARD, m->target = 0;
+}
+
+// STATE_IDLE after a lost target, without DoReturnToBegin: home only past RANGE_MOVE, else SetStop(0) where it stands
+// with the HP it has (AIMonster.cpp:462-468, 1573-1608)
+static void ff_mob_idle(const FfMobCtx *x, FfMob *m, FfMobBrain *b) {
+  b->target = 0, b->has_dest = false, b->tm_move = x->now;
+  m->act = FF_TOWN_ACT_IDLE, m->speed = 1, m->target = 0;
+  if (ff_town_xz(m->pos, b->anchor) > FF_TOWN_RANGE_MOVE * FF_TOWN_RANGE_MOVE) ff_mob_go_home(x, m, b);
+}
+
+// MoveToDst on the avatar, then STATE_RAGE's INIT: twice the speed, and the first swing has no delay
+// (AIMonster.cpp:156-172, 2063-2071)
+static void ff_mob_rage(const FfMobCtx *x, FfMob *m, FfMobBrain *b, EcsEntity who) {
+  const FfAvatar *a = ecs_component_get(x->world, who, FfAvatar);
+  b->target = who, b->has_dest = false, b->arrived = false, b->stuck_at = m->pos;
+  b->tm_attack = x->now + FF_TOWN_RAGE_MS, b->tm_attack_delay = x->now;
+  m->act = FF_TOWN_ACT_RAGE, m->speed = FF_TOWN_CHASE, m->target = a ? a->slot + 1 : 0;
+}
+
+static FfFighter ff_mob_defender(const FfMobCtx *x, EcsEntity e) {
+  return ff_town_gear_fighter(ecs_component_get(x->world, e, FfCharacter), ecs_component_get(x->world, e, FfProgress),
+                              ecs_component_get(x->world, e, FfGear));
+}
+
+// GetAtkMethod_Near's deathblow odds, 1 in this many: int(HP% / 4.5) with HP% MulDiv-rounded (AIMonster.cpp:1195-1225,
+// MoverParam.cpp:2939-2945); 0 is no deathblow
+static i32 ff_mob_deathblow_odds(i32 hp, i32 max_hp) {
+  i32 percent = (i32)(((i64)hp * 100 + max_hp / 2) / MAX(1, max_hp));
+  return (i32)(percent / 4.5f);
+}
+
+// SubAttackChance with the target in reach (AIMonster.cpp:1195-1225, 1259-1307, 1310-1395): GetAtkMethod_Near draws its
+// split, then the deathblow at 1 in HP% / 4.5; methods 1 and 2 both send OBJMSG_ATK1, which rolls the hit at the swing's
+// start (ActionMoverMsg.cpp:685-697), the deathblow never misses. The hit lands at the clip's hit frame
+static void ff_mob_swing(FfMobCtx *x, FfMob *m, FfMobBrain *b, const FfMobSpec *spec, v3 to) {
+  u32 *dice = x->dice;
+  u32 split = ff_xrandom(dice, 100);
+  i32 chance = ff_mob_deathblow_odds(m->hp, m->max_hp);
+  u32 method = chance > 0 && ff_xrandom(dice, (u32)chance) == 0 ? 3 : split < 60 ? 1 : 2;
+  FfFighter d = ff_mob_defender(x, b->target);
+  b->strike_hit = method == 3 || (i32)ff_xrandom(dice, 100) < ff_mob_hit_rate(spec, &d);
+  const FfMotionDef *clip = method == 3 ? ff_model_motion_def(ff_player_type, spec->id, "MTI_ATK3") : NULL;
+  if (!clip || clip->hit_time < 0) clip = ff_model_motion_def(ff_player_type, spec->id, "MTI_ATK1");
+  b->striking = true, b->strike_method = method, b->strike_target = b->target;
+  b->strike_tick = x->tick + (clip && clip->hit_time > 0 ? (u32)(clip->hit_time * 60.0f + 0.5f) : 0);
+  m->swing_seq++, m->swing_method = method;
+  m->yaw = m_atan2f(to.x - m->pos.x, to.z - m->pos.z);
+  b->tm_attack = x->now + FF_TOWN_RAGE_MS;
+  b->tm_attack_delay = x->now + spec->reattack_ms - 1000 + ff_xrandom(dice, 2000);
+}
+
+// the swing's hit frame (OnAttackMelee, MoverActEvent.cpp:1503-1572): its target, if still alive and past its revival
+// guard, takes a miss or ff_mob_hit with ATK1's item, or ATK3's for the deathblow
+static void ff_mob_strike(FfMobCtx *x, FfMob *m, FfMobBrain *b, const FfMobSpec *spec) {
+  b->striking = false;
+  EcsEntity e = b->strike_target;
+  if (!ff_mob_quarry(x, e) || ecs_component_get(x->world, e, FfAvatar)->dead_guard) return;
+  if (x->fight->struck_count == FF_TOWN_FIGHT) return;
+  FfTownStrike *s = &x->fight->struck[x->fight->struck_count++];
+  *s = (FfTownStrike){.avatar = e, .mob = m->slot, .flags = FF_AF_MISS};
+  if (!b->strike_hit) return;
+  FfFighter d = ff_mob_defender(x, e);
+  u32 raw[5], seed = *x->dice, used = 0;
+  for (u32 k = 0; k < ARRAY_SIZE(raw); ++k) raw[k] = seed = seed * 1103515245u + 12345u;
+  b32 blow = b->strike_method == 3;
+  s->damage = ff_mob_hit(spec, blow ? spec->atk3_min : spec->atk_min, blow ? spec->atk3_max : spec->atk_max,
+                         x->rates->monster_hit, &d, raw, &used, &s->flags);
+  for (u32 k = 0; k < used; ++k) ff_xrandom(x->dice, 1);
+}
+
+// one ProcessAI (AIMonster.cpp:311-572, 1561-1787, 2055-2199): the messages since the last one, then the state's move
+static void ff_mob_think(FfMobCtx *x, FfMob *m, FfMobBrain *b, FfMobEnemies *e) {
+  const FfMobSpec *spec = &ff_mob_specs[m->spec];
+  u32 *dice = x->dice;
+  EcsEntity hurt = b->damaged;
+  b->damaged = 0;
+  if (b->arrived) {
+    // AIMSG_ARRIVAL: a wander rests 5000 + xRandom(1000) ms, a walk home xRandom(1000) (AIMonster.cpp:520-528)
+    b->arrived = false;
+    b->tm_move = x->now + (b->returning ? 0 : 5000) + ff_xrandom(dice, 1000);
+  }
+  if (m->act != FF_TOWN_ACT_RAGE) {
+    if (b->returning) {
+      if (ff_town_xz(m->pos, b->anchor) >= FF_TOWN_RANGE_HOME * FF_TOWN_RANGE_HOME) {
+        if (x->now - b->tm_return > FF_TOWN_RETURN_MS) m->pos = b->anchor, b->tm_return = x->now;
+        return;
+      }
+      // DoReturnToBegin(FALSE): full HP, no enemies, normal speed (AIMonster.cpp:300-310, 334-338)
+      b->returning = false;
+      m->hp = m->max_hp, m->act = FF_TOWN_ACT_IDLE, m->speed = 1;
+      *e = (FfMobEnemies){0};
+    }
+    if (hurt && ecs_entity_is_alive(x->world, hurt)) {
+      ff_mob_rage(x, m, b, hurt);
+      b->hit_at = m->pos;
+      return;
+    }
+    // the generic scan, only for an aggressive mob: the first live avatar inside m_nAttackFirstRange (AIMonster.cpp:429-430;
+    // ScanTarget, AIInterface.cpp:166-256)
+    if (b->active_attack && spec->scan >= 1 && spec->scan <= 10) {
+      for (u32 k = 0; k < x->avatars->count; ++k) {
+        const FfBody *q = ff_mob_quarry(x, x->avatars->entity[k]);
+        if (!q || v3_distancesq(q->pos, m->pos) >= (f32)(spec->scan * spec->scan)) continue;
+        ff_mob_rage(x, m, b, x->avatars->entity[k]);
+        return;
+      }
+    }
+    // IsEndStop, then MoveToRandom(STATE_IDLE) (AIMonster.cpp:140-143, 174-217)
+    if (x->now <= b->tm_move || b->has_dest) return;
+    v3 to = m->pos;
+    to.x += (f32)((i32)ff_xrandom(dice, 21) - 10);
+    to.z += (f32)((i32)ff_xrandom(dice, 21) - 10);
+    if (ff_town_xz(to, b->anchor) <= FF_TOWN_RANGE_MOVE * FF_TOWN_RANGE_MOVE) b->dest = to, b->has_dest = true;
+    else if (ff_town_xz(m->pos, b->anchor) > FF_TOWN_RANGE_MOVE * FF_TOWN_RANGE_MOVE) ff_mob_go_home(x, m, b);
+    return;
+  }
+  const FfBody *quarry = ff_mob_quarry(x, b->target);
+  if (!quarry) {
+    // ScanTargetNext(15) looks only at the lost target's party, which this port has none of
+    ff_mob_idle(x, m, b);
+    return;
+  }
+  if (hurt) {
+    // DAMAGE in rage: a moving mob draws whether to step toward the new attacker, which the MoveToDst(target) of this
+    // same process supersedes; m_nRunawayHP is 0 and there is no helper AI (AIMonster.cpp:2103-2140)
+    if (m->moving) ff_xrandom(dice, 2);
+    b->hit_at = m->pos;
+  }
+  if (ff_town_safe(quarry->pos)) {
+    ff_mob_go_home(x, m, b);
+    return;
+  }
+  if (x->now > b->tm_attack) {
+    b->tm_attack = x->now + FF_TOWN_RAGE_MS;
+    if (ff_town_xz(m->pos, b->stuck_at) < FF_TOWN_STUCK * FF_TOWN_STUCK && spec->speed * m->speed > 0) m->pos = quarry->pos;
+    b->stuck_at = m->pos;
+  }
+  if (ff_town_xz(m->pos, b->anchor) > FF_TOWN_LEASH_BEGIN * FF_TOWN_LEASH_BEGIN ||
+      ff_town_xz(m->pos, b->hit_at) > FF_TOWN_LEASH_DAMAGE * FF_TOWN_LEASH_DAMAGE) {
+    ff_mob_go_home(x, m, b);
+    return;
+  }
+  if (x->now > b->tm_attack_delay && !b->striking &&
+      ff_combat_reach(m->pos, quarry->pos, spec->attack_range, spec->radius, ff_player_spec.radius))
+    ff_mob_swing(x, m, b, spec, quarry->pos);
+}
+
+// one ProcessMovePattern step: fSpeed, halved for AII_MONSTER at creation (CreateObj.cpp:644-651), times the speed
+// factor, toward the chased avatar until it is in reach, or toward the wander or home point until arrival
+static void ff_mob_step(const FfMobCtx *x, FfMob *m, FfMobBrain *b, const FfMobSpec *spec) {
+  m->moving = false;
+  v3 goal;
+  if (m->act == FF_TOWN_ACT_RAGE) {
+    const FfBody *q = ff_mob_quarry(x, b->target);
+    if (!q || b->striking || ff_combat_reach(m->pos, q->pos, spec->attack_range, spec->radius, ff_player_spec.radius)) return;
+    goal = q->pos;
+  } else if (b->has_dest) {
+    goal = b->dest;
+  } else {
+    return;
+  }
+  v3 from = m->pos;
+  flyff_ground_step(&m->pos, goal, spec->speed * m->speed);
+  m->moving = ff_town_xz(from, m->pos) > 0;
+  if (goal.x != from.x || goal.z != from.z) m->yaw = m_atan2f(goal.x - from.x, goal.z - from.z);
+  if (m->act != FF_TOWN_ACT_RAGE && (!m->moving || ff_town_xz(m->pos, goal) < 1e-6f)) b->has_dest = false, b->arrived = true;
+}
+
+// server: the avatars the mobs can see this tick
+ecs_system(ff_town_census, EcsIn(FfAvatar), EcsWith(FfBody), EcsResInOut(FfTownAvatars)) {
+  FfTownAvatars *v = ecs_sys_get_resource_mut(FfTownAvatars);
+  for (i32 i = 0; i < it->count && v->count < FF_TOWN_PLAYERS; ++i) v->entity[v->count++] = it->entities[i];
+}
+
+// server: every mob's action step each tick and its AI each world process; a corpse is OBJSTA_DEAD for 180 steps, then
+// disappears and is deleted on step 241, giving its row the slot back (ActionMoverState.cpp:540-579, Respawn.cpp:345-370)
+ecs_system(ff_town_mob_ai, EcsInOut(FfMob), EcsInOut(FfMobBrain), EcsInOut(FfMobEnemies), EcsResInOut(FfTownFight),
+           EcsResInOut(FfTownMobs), EcsResIn(FfRates), EcsResIn(FfTownAvatars), EcsResIn(NetSimTime),
+           ecs_deps(EcsExternIn(FfBody), EcsExternIn(FfCharacter), EcsExternIn(FfProgress), EcsExternIn(FfGear),
+                    EcsExternIn(FfAvatar))) {
+  NetTick tick = net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step);
+  FfMobCtx x = {.world = it->world, .fight = ecs_sys_get_resource_mut(FfTownFight), .rates = ecs_sys_get_resource(FfRates),
+                .avatars = ecs_sys_get_resource(FfTownAvatars), .tick = tick, .now = ff_town_ms(tick)};
+  FfTownMobs *ms = ecs_sys_get_resource_mut(FfTownMobs);
+  x.dice = &ms->dice;
+  for (i32 i = 0; i < it->count; i++) {
+    FfMob *m = ecs_sys_get_component_mut(FfMob, i);
+    FfMobBrain *b = ecs_sys_get_component_mut(FfMobBrain, i);
+    const FfMobSpec *spec = &ff_mob_specs[m->spec];
+    if (m->state == FF_TOWN_MOB_CORPSE || m->state == FF_TOWN_MOB_DISAPPEAR) {
+      u32 steps = (u32)(tick - b->died_tick);
+      if (steps >= FF_TOWN_GONE_STEPS) {
+        m->state = FF_TOWN_MOB_EMPTY;
+        if (b->counted) --ms->aggressive[b->row], b->counted = false;
+      } else if (steps >= FF_TOWN_CORPSE_STEPS) {
+        m->state = FF_TOWN_MOB_DISAPPEAR;
+      }
+      continue;
+    }
+    if (m->state != FF_TOWN_MOB_ALIVE) continue;
+    if (tick % FF_TOWN_PROCESS == 0) ff_mob_think(&x, m, b, ecs_sys_get_component_mut(FfMobEnemies, i));
+    if (b->striking && (i32)(tick - b->strike_tick) >= 0) ff_mob_strike(&x, m, b, spec);
+    ff_mob_step(&x, m, b, spec);
+  }
+}
+
+// every effect of a character's death (DoDie, Mover.cpp:5131-5470): it stands where it fell, out of attack mode, no
+// item or EXP lost, and its feed names the mob. Whatever clears on death, such as the common buffs (:5383), reads deaths
+static void ff_town_died(FfAvatar *a, FfFeed *f, FfStride *t, u32 mob) {
+  ff_town_stand(t);
+  a->atk_cnt = 0;
+  ++a->deaths;
+  a->save_dirty = true;
+  ff_town_feed(f, FF_FEED_DEATH, mob, 0);
+}
+
+// server: OnDamageMsgW on each struck avatar (AttackArbiter.cpp:212-262, 287-291): a miss changes nothing; a hit takes
+// at least 1 and at most the HP left, and turns attack mode on (OnDamaged, :753) unless it kills (OnDied, :764)
+ecs_system(ff_town_struck, EcsInOut(FfCharacter), EcsInOut(FfFeed), EcsInOut(FfAvatar), EcsInOut(FfStride),
+           EcsResIn(FfTownFight)) {
+  const FfTownFight *f = ecs_sys_get_resource(FfTownFight);
+  if (!f->struck_count) return;
+  for (i32 i = 0; i < it->count; ++i) {
+    for (u32 k = 0; k < f->struck_count; ++k) {
+      const FfTownStrike *s = &f->struck[k];
+      if (s->avatar != it->entities[i]) continue;
+      FfCharacter *c = ecs_sys_get_component_mut(FfCharacter, i);
+      FfAvatar *a = ecs_sys_get_component_mut(FfAvatar, i);
+      FfFeed *feed = ecs_sys_get_component_mut(FfFeed, i);
+      if (c->hp <= 0 || a->dead_guard) continue;
+      i32 damage = s->flags & FF_AF_MISS ? 0 : MIN(MAX(s->damage, 1), c->hp);
+      ff_town_feed(feed, FF_FEED_STRUCK, s->mob | (s->flags & 0xffffu) << 16, damage);
+      if (!damage) continue;
+      c->hp -= damage;
+      a->save_dirty = true;
+      if (c->hp > 0) a->atk_cnt = 1;
+      else ff_town_died(a, feed, ecs_sys_get_component_mut(FfStride, i), s->mob);
     }
   }
 }
@@ -2041,7 +2443,19 @@ ecs_system(ff_town_claim, EcsIn(FfInput), EcsIn(FfAvatar), EcsInOut(FfSession), 
 }
 
 // server: a leaving connection's character is already saved by the tick; it is written at the next frame. The
-// netcode destroys the ghosts the connection owned
+// netcode destroys the ghosts the connection owned. A character that leaves dead is saved alive at the Lodestar with
+// fRate 0.8 of its HP, and MP and FP raised to 0.8 of their maxima only if lower (DestroyPlayer, User.cpp:4004-4048)
+static void ff_town_logout_revive(FfTownSave *s) {
+  if (s->character.hp > 0) return;
+  FfFighter f = ff_town_gear_fighter(&s->character, &s->progress, &s->gear, &s->buffs);
+  i32 hp, mp, fp;
+  ff_combat_max_pools(&f, &hp, &mp, &fp);
+  s->character.hp = (i32)(hp * 0.8f);
+  s->progress.mp = MAX(s->progress.mp, (i32)(mp * 0.8f));
+  s->progress.fp = MAX(s->progress.fp, (i32)(fp * 0.8f));
+  s->body.pos = ff_town_revival_at(s->body.pos);
+}
+
 ecs_system(ff_town_leave, EcsIn(NetConnection), EcsWith(NetConnectionLeft), EcsResInOut(FfRoster), EcsResIn(NetSimTime)) {
   FfRoster *roster = ecs_sys_get_resource_mut(FfRoster);
   u32 tick = net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step);
@@ -2050,6 +2464,7 @@ ecs_system(ff_town_leave, EcsIn(NetConnection), EcsWith(NetConnectionLeft), EcsR
     for (u32 k = 0; k < roster->count; ++k) {
       FfTownSave *s = &roster->saves[k];
       if (!s->live || s->connection != c->id) continue;
+      ff_town_logout_revive(s);
       s->live = false, roster->due = true;
       for (u32 j = 0; j < s->buffs.count; ++j) s->buffs.total[j] = ff_town_buff_left(&s->buffs, j, tick), s->buffs.start[j] = 0;
       s->buffs_paused = true;
@@ -2078,6 +2493,9 @@ static void ff_town_schedule(EcsWorld *w, b32 server) {
   ecs_schedule_single(w, ff_town_pickups); // award each ground entity to only one claimant
   ecs_schedule(w, ff_town_recover);
   ecs_schedule_single(w, ff_town_resolve); // one ordered damage ledger and dice stream
+  ecs_schedule_single(w, ff_town_census);  // the avatar list every mob reads
+  ecs_schedule_single(w, ff_town_mob_ai);  // the mobs share their one dice stream, drawn in a fixed order
+  ecs_schedule(w, ff_town_struck);
   ecs_schedule_single(w, ff_town_credit);  // create the deaths' ground entities in reward order
   ecs_schedule_single(w, ff_town_publish); // consolidate dirty avatars into the shared roster and connection views
 }
@@ -2095,8 +2513,14 @@ static CString ff_town_roster_path(u32 argc, const char *const *argv, Allocator 
   return path;
 }
 
-// the server world's resources and its mobs: one ghost per spawn slot, empty until its region's first wave
-static b32 ff_town_server_init(EcsWorld *w, Allocator *al, CString roster_path) {
+// the server world's resources and its mobs: one ghost per slot of the respawn rows, empty until its row first fires
+static b32 ff_town_server_init_rows(EcsWorld *w, Allocator *al, CString roster_path, const FfSpawnSpec *rows, u32 row_count) {
+  u32 population = 0;
+  for (u32 k = 0; k < row_count; ++k) population += (u32)MAX(0, rows[k].count);
+  if (population > FF_SPAWN_POPULATION) {
+    log_error("Flaris: % spawn slots, past the % a request can name", fmt_u32(population), fmt_u32(FF_SPAWN_POPULATION));
+    return false;
+  }
   if (!ff_coll_ready) ff_collision_init();
   ecs_resource_set(w, FfRoster, {.saves = ALLOC_ARRAY(al, FfTownSave, FF_TOWN_ROSTER), .path = roster_path});
   if (!ff_town_roster_read(ecs_resource_get_mut(w, FfRoster), al)) return false;
@@ -2105,21 +2529,31 @@ static b32 ff_town_server_init(EcsWorld *w, Allocator *al, CString roster_path) 
   u32 dice = 0x5eed5eedu;
   os_random_bytes(&dice, sizeof dice);
   ecs_resource_set(w, FfTownFight, {.dice = dice});
-  EcsEntity *entity = ALLOC_ARRAY(al, EcsEntity, FF_SPAWN_POPULATION);
+  ecs_resource_set(w, FfRates, {.monster_hit = 1, .hitpoint = 1, .aggressive = 0.2f, .respawn = 1, .rebirth = 1});
+  ecs_resource_set(w, FfTownAvatars, {0});
+  EcsEntity *entity = ALLOC_ARRAY(al, EcsEntity, MAX(1u, population));
   u32 slot = 0;
-  for (i32 k = 0; k < FF_SPAWN_SPEC_COUNT; k++) {
-    const FfSpawnSpec *g = &ff_spawn_specs[k];
+  for (u32 k = 0; k < row_count; k++) {
+    const FfSpawnSpec *g = &rows[k];
     for (i32 j = 0; j < g->count; j++, slot++) {
       entity[slot] = ecs_entity_create(w);
       ecs_component_set(w, entity[slot], FfMob, {.pos = {g->x, g->y, g->z}, .slot = slot, .spec = (u32)g->spec,
-                                                .max_hp = ff_mob_specs[g->spec].hp});
+                                                .max_hp = ff_mob_specs[g->spec].hp, .speed = 1});
       ecs_component_set(w, entity[slot], FfMobEnemies, {0});
+      ecs_component_set(w, entity[slot], FfMobBrain, {.row = k});
       ecs_component_set(w, entity[slot], NetGhost, {.type = NET_GHOST_ID(FfMobGhost)});
     }
   }
-  ecs_resource_set(w, FfTownMobs, {.entity = entity, .rng = 0x6d6f6273ull});
+  ecs_resource_set(w, FfTownMobs, {.entity = entity, .rows = rows, .row_count = row_count, .population = population,
+                                   .countdown = ALLOC_ARRAY(al, i32, MAX(1u, row_count)),
+                                   .half = ALLOC_ARRAY(al, b32, MAX(1u, row_count)),
+                                   .aggressive = ALLOC_ARRAY(al, i32, MAX(1u, row_count)), .rng = 0x6d6f6273ull, .dice = 0x6d6f6273u});
   ecs_resource_set(w, FfTownGround, {.entity = dyn_arr_new_alloc(al, EcsEntity, 64)});
   return true;
+}
+
+static b32 ff_town_server_init(EcsWorld *w, Allocator *al, CString roster_path) {
+  return ff_town_server_init_rows(w, al, roster_path, ff_spawn_specs, FF_SPAWN_SPEC_COUNT);
 }
 
 // server, main lane after the simulate stage: the roster to disk when a character left, every half minute while
@@ -2139,7 +2573,10 @@ static void ff_town_server_shutdown(EcsWorld *w) {
   FfRoster *r = ecs_resource_get_mut(w, FfRoster);
   const NetSimTime *time = ecs_resource_get(w, NetSimTime);
   if (!r) return;
-  for (u32 i = 0; i < r->count; ++i) r->saves[i].live = false;
+  for (u32 i = 0; i < r->count; ++i) {
+    if (r->saves[i].live) ff_town_logout_revive(&r->saves[i]);
+    r->saves[i].live = false;
+  }
   if (r->path && !r->broken) ff_town_roster_write(r, time ? (f64)net_sim_tick(time, 0) / 60.0 : r->saved_at);
   if (r->lock.handle) os_file_lock_release(&r->lock);
 }

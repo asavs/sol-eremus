@@ -57,6 +57,11 @@ static b32 flyff_ground_step(v3 *p,v3 d,f32 n) {
 #define ALLOC_FREE(a,p) free(p)
 #include "play_sim.h"
 
+// every slot alive at full HP, as the server's first snapshot shows them
+static void spawn_all(FfPlay *p) {
+  for (u32 i=0;i<p->count;i++) p->mobs[i].state=FF_MOB_IDLE, p->mobs[i].hp=p->mobs[i].max_hp, p->mobs[i].serial=1;
+}
+
 static void cue(void *ctx,u32 id,i32 kind,CString token,u32 attacker) {
   if (kind==FF_CUE_HIT && attacker==ff_player_spec.id) ++hit_cues;
 }
@@ -70,12 +75,9 @@ int main(void) {
   assert(p.level==3 && p.xp==8 && p.skill_points==4 && p.stat_points==6);
   assert(!ff_play_allocate(&p,4) && ff_play_allocate(&p,1) && p.stamina==16 && p.stat_points==5);
   assert(ff_combat_final(200,8)==141 && ff_combat_final(200,25)==19);
-  ff_play_population(&p);
+  spawn_all(&p);
   FfPlayMob *m=p.mobs;
-  for (u32 i=0;i<p.count;i++) {
-    assert(!m[i].aggressive && m[i].pos.x>=20 && m[i].pos.x<40 && m[i].pos.z>-50 && m[i].pos.z<=-40);
-    ff_play_display(&p,m+i,NULL,&assets);
-  }
+  for (u32 i=0;i<p.count;i++) ff_play_display(&p,m+i,NULL,&assets);
   assert(starts==36);
   p.position=m->pos;
   p.target=0;
@@ -90,55 +92,17 @@ int main(void) {
   i32 ticks=0;
   while (p.swing.fired<0) ff_play_swing(&p), ++ticks;
   assert(ticks==19 && m->hp<100 && m->state==FF_MOB_CHASE);
-  m->pos=m->home=(v3){0,0,0};
-  m->damage_anchor=(v3){-120,200,0};
-  m->motion=NULL;
-  ff_play_brain(&p,m,0);
-  assert(m->state==FF_MOB_CHASE);
-  m->pos=(v3){.02f,0,0};
-  m->home=(v3){35,0,0};
-  ff_play_brain(&p,m,.1f);
-  assert(m->state==FF_MOB_RETURN && m->pos.x>.02f);
-  p.time+=20;
-  ff_play_brain(&p,m,.1f);
-  assert(m->state==FF_MOB_IDLE && m->hp==m->max_hp && m->pos.x==35);
-  // the cooked speed is fSpeed already halved for AII_MONSTER; one 16 ms step of roam, chase and return moves it
-  // times the AI's speed factor 1, 2 and 2.66 (AIMonster.cpp:156-164, 286-297, 2344-2350; MoverParam.cpp:3262-3264)
-  {
-    f32 base=m->spec->speed;
-    assert(base==.05f);
-    m->aggressive=false;
-    m->state=FF_MOB_IDLE;
-    m->pause_until=p.time;
-    m->pos=m->home=(v3){0,0,0};
-    m->destination=(v3){10,0,0};
-    p.position=(v3){500,0,500};
-    ff_play_brain(&p,m,FF_STEP_SECONDS);
-    f32 roam=m->pos.x;
-    m->state=FF_MOB_CHASE;
-    m->pos=m->home=m->damage_anchor=(v3){0,0,0};
-    p.position=(v3){50,0,0};
-    ff_play_brain(&p,m,FF_STEP_SECONDS);
-    f32 chase=m->pos.x;
-    m->state=FF_MOB_RETURN;
-    m->return_start=p.time;
-    m->pos=(v3){0,0,0};
-    m->home=(v3){30,0,0};
-    ff_play_brain(&p,m,FF_STEP_SECONDS);
-    f32 back=m->pos.x;
-    assert(m_absf(roam-base)<1e-6f && m_absf(chase-2*base)<1e-6f && m_absf(back-2.66f*base)<1e-6f);
-  }
   ff_play_destroy(&p,NULL,&assets);
   ff_play_init(&p,&assets);
   ff_play_preset(&p,true);
   assert(p.level==28 && p.assist);
   p.on_cue=cue;
   ff_play_tick(&p,NULL,&assets,(v3){0},0);
+  spawn_all(&p);
   m=p.mobs;
   for (u32 i=0;i<p.count;i++) {
-    m[i].pos=m[i].home=m[i].destination=(v3){1,0,0};
+    m[i].pos=(v3){1,0,0};
     m[i].hp=1;
-    m[i].pause_until=100;
   }
   m[34].pos.y=4.81f;
   m[35].pos.x=5.8f;
@@ -162,7 +126,8 @@ int main(void) {
   p.position=c->pos;
   assert(ff_play_pickup(&p) && p.picked_count==1 && p.picked[0]==77 && !c->amount);
   for (i32 i=0;i<200;i++) ff_play_tick(&p,NULL,&assets,p.position,.1f);
-  assert(m[0].hp==100 && m[0].serial==2 && p.kills==34 && releases>=70);
+  // the client spawns nothing: the dead stay gone until the server sends them again
+  assert(m[0].state==FF_MOB_EMPTY && m[35].state==FF_MOB_IDLE && p.kills==34 && releases>=34);
   p.hp=0;
   ff_play_revive(&p);
   assert(p.hp==p.max_hp/5 && p.mp==p.max_mp/5 && p.position.x==ff_play_revival.x);

@@ -75,14 +75,25 @@ static void ff_town_mobs_client(FlyffRuntime *s) {
       flyff_world_height(pos.x, pos.z, &pos.y);
       if (pm->serial != m->serial || pm->state == FF_MOB_EMPTY) {
         pm->serial = m->serial;
-        pm->state = m->state == FF_TOWN_MOB_CORPSE ? FF_MOB_CORPSE : FF_MOB_IDLE;
-        pm->pos = pm->home = pm->destination = pm->damage_anchor = pos;
+        pm->state = m->state == FF_TOWN_MOB_ALIVE ? FF_MOB_IDLE : FF_MOB_CORPSE;
+        pm->pos = pos, pm->heading = m->yaw;
         pm->hp = m->hp, pm->max_hp = m->max_hp, pm->impacts_seen = m->hits, pm->strikes_seen = m->strike_seq;
-        pm->motion = NULL, pm->restart = true, pm->moving = pm->pending = pm->swinging = false;
+        pm->swings_seen = m->swing_seq;
+        pm->motion = NULL, pm->restart = true, pm->moving = pm->swinging = false;
         continue;
       }
-      pm->pos = pos;
-      pm->hp = m->hp;
+      pm->pos = pos, pm->heading = m->yaw, pm->moving = m->moving;
+      pm->hp = m->hp, pm->max_hp = m->max_hp;
+      if (m->state == FF_TOWN_MOB_ALIVE)
+        pm->state = m->act == FF_TOWN_ACT_RAGE ? FF_MOB_CHASE : m->act == FF_TOWN_ACT_RETURN ? FF_MOB_RETURN : FF_MOB_IDLE;
+      // the server's newest swing: OBJMSG_ATK1 for methods 1 and 2, the deathblow's ATK3 (AIMonster.cpp:1259-1307)
+      if (m->swing_seq != pm->swings_seen && m->state == FF_TOWN_MOB_ALIVE) {
+        CString token = m->swing_method == 3 && ff_model_motion_def(ff_player_type, pm->spec->id, "MTI_ATK3") ? "MTI_ATK3" : "MTI_ATK1";
+        ff_play_mob_motion(p, pm, token);
+        pm->swinging = pm->motion != NULL;
+        ff_play_emit(p, pm->spec->id, FF_CUE_ATTACK, pm->motion, pm->spec->id);
+      }
+      pm->swings_seen = m->swing_seq;
       // each strike the server resolved since the last snapshot, oldest first: a landed one plays the damage motion
       // unless it was the killing blow; a miss or a block to nothing plays nothing
       u32 from = m->strike_seq - pm->strikes_seen > FF_MOB_STRIKES ? m->strike_seq - FF_MOB_STRIKES : pm->strikes_seen;
@@ -94,7 +105,7 @@ static void ff_town_mobs_client(FlyffRuntime *s) {
       }
       pm->strikes_seen = m->strike_seq;
       pm->impacts_seen = m->hits;
-      if (m->state == FF_TOWN_MOB_CORPSE && pm->state != FF_MOB_CORPSE) {
+      if ((m->state == FF_TOWN_MOB_CORPSE || m->state == FF_TOWN_MOB_DISAPPEAR) && pm->state != FF_MOB_CORPSE) {
         pm->state = FF_MOB_CORPSE;
         ff_play_mob_motion(p, pm, "MTI_DIE1");
         ff_play_emit(p, pm->spec->id, FF_CUE_DIE, pm->motion, ff_player_spec.id);
@@ -277,6 +288,20 @@ static void ff_town_client(FlyffRuntime *s) {
       s->focus = s->play.position = body->pos;
       s->motion = ff_motion_start(body->pos, s->heading);
       ff_play_revived(&s->play);
+    }
+    // a mob's strike: the damage motion unless a swing plays, or the death; a miss shows nothing (AddDamage AF_MISS)
+    if (feed->kind[at] == FF_FEED_STRUCK && feed->b[at] > 0) {
+      u32 slot = feed->a[at] & 0xffffu;
+      u32 mover = slot < s->play.count && s->play.mobs[slot].spec ? s->play.mobs[slot].spec->id : 0;
+      if (!s->play.swing.active) ff_play_player_reaction(&s->play, "MTI_DMG1");
+      ff_play_emit(&s->play, ff_player_spec.id, FF_CUE_HIT, !s->play.swing.active ? s->play.player_motion : NULL, mover);
+    }
+    if (feed->kind[at] == FF_FEED_DEATH) {
+      u32 slot = feed->a[at];
+      u32 mover = slot < s->play.count && s->play.mobs[slot].spec ? s->play.mobs[slot].spec->id : 0;
+      s->play.pending_slot = s->play.target = -1;
+      ff_play_player_reaction(&s->play, "MTI_DIE1");
+      ff_play_emit(&s->play, ff_player_spec.id, FF_CUE_DIE, s->play.player_motion, mover);
     }
     if (feed->kind[at] == FF_FEED_REFUSED) {
       refused = true;
