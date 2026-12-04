@@ -2527,7 +2527,7 @@ ecs_system(ff_town_markers, EcsInOut(FfAvatar), EcsInOut(FfStride), EcsInOut(FfC
     const FfStride *t = ecs_sys_get_component(FfStride, i);
     b32 approach = arrival && ecs_sys_get_component(FfSkillBar, i)->approach;
     if (a->contacts == t->contacts && a->releases == t->releases && !approach) continue;
-    FfTownCtx x = {.world = it->world, .self = it->entities[i], .now = now, .mobs = ecs_sys_get_resource(FfTownMobs),
+    FfTownCtx x = {.world = it->world, .self = it->entities[i], .now = now, .tick = tick, .mobs = ecs_sys_get_resource(FfTownMobs),
                    .fight = ecs_sys_get_resource_mut(FfTownFight), .stride = ecs_sys_get_component_mut(FfStride, i),
                    .p = {.avatar = ecs_sys_get_component_mut(FfAvatar, i), .character = ecs_sys_get_component_mut(FfCharacter, i),
                          .progress = ecs_sys_get_component_mut(FfProgress, i), .gear = ecs_sys_get_component_mut(FfGear, i),
