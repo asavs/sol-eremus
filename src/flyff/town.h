@@ -232,8 +232,11 @@ static b32 ff_town_save_valid(const FfTownSave *s) {
   for (u32 i = 0; i < FF_TOWN_PARTS; ++i)
     if (s->gear.item[i] && !ff_town_stack_valid(s->gear.item[i], MAX(1, s->gear.count[i]), s->gear.hitpoint[i])) return false;
   if (s->buffs.count > FF_TOWN_BUFFS) return false;
-  for (u32 i = 0; i < s->buffs.count; ++i)
+  for (u32 i = 0; i < s->buffs.count; ++i) {
     if (!ff_town_buff_row(s->buffs.skill[i], s->buffs.level[i])) return false;
+    for (u32 j = 0; j < i; ++j)
+      if (s->buffs.skill[j] == s->buffs.skill[i]) return false; // CBuffMgr keeps one buff per skill (buff.cpp:659-675)
+  }
   return s->quests.count <= FF_TOWN_QUESTS && s->quests.done_count <= FF_TOWN_DONE;
 }
 
