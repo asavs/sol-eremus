@@ -81,5 +81,10 @@ int main(void) {
     assert(chosen == 103+i && initial.scale.x == 2);
     ff_model_release(NULL, NULL, &drop);
   }
+  assert(!ff_equipment_ground_radius(103) && ff_equipment_ground_radius(102) == 2);
+  assert(!ff_equipment_ground_spawn(NULL, NULL, 0, (Transform){0}, &drop));
+  assert(ff_equipment_ground_spawn(NULL, NULL, 101, (Transform){0}, &drop));
+  assert(chosen == 101 && initial.scale.x == 2);
+  ff_model_release(NULL, NULL, &drop);
   return 0;
 }

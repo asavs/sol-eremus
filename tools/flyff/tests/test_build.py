@@ -1,0 +1,122 @@
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+from tools.flyff.build_data import prepare_build
+from tools.flyff.play_data import SCHEMA, _emit
+
+
+ROOT = Path(__file__).resolve().parents[3]
+SKILL_COLUMNS = ["dwItemKind1", "dwItemKind2", "dwItemJob", "dwReqDisLV", "ExpertMax", "dwExpertLV", "dwSubDefine",
+                 "dwReSkill1", "dwReSkillLevel1", "dwReSkill2", "dwReSkillLevel2"]
+RANK_COLUMNS = ["dwName", "dwSkillLvl", "dwDestParam1", "dwDestParam2", "nAdjParamVal1", "nAdjParamVal2"]
+BUFFS = [("SI_ASS_HEAL_PATIENCE", 46, "DST_HP_MAX", 80), ("SI_ASS_CHEER_QUICKSTEP", 114, "DST_SPEED", 16),
+         ("SI_ASS_CHEER_HASTE", 20, "DST_ATTACKSPEED", 240), ("SI_ASS_CHEER_CATSREFLEX", 115, "DST_BLOCK_MELEE", 4),
+         ("SI_ASS_CHEER_CANNONBALL", 50, "DST_DEX", 7), ("SI_ASS_CHEER_MENTALSIGN", 52, "DST_INT", 7),
+         ("SI_ASS_CHEER_HEAPUP", 49, "DST_STA", 14), ("SI_ASS_CHEER_BEEFUP", 53, "DST_STR", 7),
+         ("SI_ASS_CHEER_ACCURACY", 116, "DST_ADJ_HITRATE", 7)]
+
+
+class BuildPack:
+    """The few parsed tables prepare_build reads, authored with the reference values the scenarios check."""
+
+    def __init__(self):
+        skills, ranks = [], []
+
+        def skill(symbol, ident, kind, job, req, prev=None, sub=0, ref=None):
+            skills.append({"key": {"domain": "skill", "id": ident, "symbol": symbol},
+                           "values": [kind, job, job, req, 10 if kind == "JTYPE_BASE" else 20, 1, sub,
+                                      prev, 3 if prev else None, None, None],
+                           "references": {"dwSubDefine": {"domain": "skillRank", "id": ref}} if ref else {}})
+
+        skill("SI_VAG_ONE_CLEANHIT", 1, "JTYPE_BASE", "JOB_VAGRANT", 3)
+        skill("SI_VAG_ONE_BRANDISH", 2, "JTYPE_BASE", "JOB_VAGRANT", 5, "SI_VAG_ONE_CLEANHIT")
+        skill("SI_VAG_ONE_OVERCUTTER", 3, "JTYPE_BASE", "JOB_VAGRANT", 10, "SI_VAG_ONE_BRANDISH")
+        skill("SI_GEN_EVE_HASTE", 300, "JTYPE_BASE", "JOB_VAGRANT", None, sub=2000)
+        skill("SI_GEN_FLASH", 301, "JTYPE_COMMON", "JOB_VAGRANT", None)
+        skill("SI_GEN_EVE_HEAPUP", 302, "JTYPE_COMMON", "JOB_VAGRANT", None, sub="SA_EVE_HEAPUP_LV01", ref=2100)
+        ranks.append({"key": {"domain": "skillRank", "id": 2001}, "values": ["SI_GEN_EVE_HASTE", 2, "DST_ATTACKSPEED",
+                                                                            None, 300, None]})
+        ranks.append({"key": {"domain": "skillRank", "id": 2100}, "values": ["SI_GEN_EVE_HEAPUP", 1, "DST_STA",
+                                                                            None, 10, None]})
+        tokens = ["MaFl_Helper", "{", "setting", "{", "AddMenu", "(", "MMI_NPC_BUFF", ")", ";",
+                  "SetBuffSkill", "(", "SI_GEN_EVE_HASTE", ",", "2", ",", "1", ",", "30", ",", "3600000", ")", ";",
+                  "SetBuffSkill", "(", "SI_GEN_EVE_HEAPUP", ",", "1", ",", "1", ",", "30", ",", "3600000", ")", ";",
+                  "}", "}"]
+        tokens += ["MaFl_Helper_ver12", "{", "setting", "{", "AddMenu", "(", "MMI_NPC_BUFF", ")", ";"]
+        for n, (symbol, ident, dst, adj) in enumerate(BUFFS):
+            skill(symbol, ident, "JTYPE_EXPERT", "JOB_ASSIST", 20, sub=1000 + 20 * n)
+            ranks.append({"key": {"domain": "skillRank", "id": 1000 + 20 * n + 6},
+                          "values": [symbol, 7, dst, None, adj, None]})
+            tokens += ["SetBuffSkill", "(", symbol, ",", "7", ",", "1", ",", "60", ",", "3600000", ")", ";"]
+        tokens += ["}", "}"]
+
+        def table(category, data):
+            return {"category": category, "status": "parsed", "data": data}
+
+        self.tables = {
+            ("server", "Constant.inc"): table("constants", {"tokens": ["lang", "{", "dwVagSP", "=", "1", "dwExpertSP",
+                                                                       "=", "2", "dwProSP", "=", "3", "}"]}),
+            ("server", "propSkill.txt"): table("skills", {"columns": SKILL_COLUMNS, "records": skills}),
+            ("server", "propSkillAdd.csv"): table("skillRanks", {"columns": RANK_COLUMNS, "records": ranks}),
+            ("server", "character.inc"): table("characters", {"tokens": tokens}),
+            ("client", "defineNeuz.h"): table("definitions", {"symbols": {"MMI_NPC_BUFF": 74}}),
+        }
+
+
+def authored(label, **fields):
+    row = {key: ("fixture" if kind == "const char *" else 0)
+           for kind, names in SCHEMA[label].items() for key in names.split()}
+    row.update(fields)
+    return row
+
+
+class BuildDataTests(unittest.TestCase):
+    def test_tables(self):
+        inc = prepare_build(BuildPack())
+        self.assertIn("FF_JOB_SKILL_COUNT = 3, FF_NPC_BUFF_COUNT = 11", inc)
+        self.assertIn('{2u,"SI_VAG_ONE_BRANDISH",0,1,5,10,0,3,-1,0,"WIDC_CUSTOM3"}', inc)
+        self.assertIn('{49u,"SI_ASS_CHEER_HEAPUP",7,1,60,1,20,3600000u,{FF_BDST_STA,-1},{14,0},{"DST_STA",0},'
+                      '"MaFl_Helper_ver12",0u}', inc)
+        self.assertIn('{300u,"SI_GEN_EVE_HASTE",2,1,30,1,10,3600000u,{FF_BDST_OTHER,-1},{300,0},{"DST_ATTACKSPEED",0},'
+                      '"MaFl_Helper",20u}', inc)
+        self.assertIn('{302u,"SI_GEN_EVE_HEAPUP",1,1,30,1,20,3600000u,{FF_BDST_STA,-1},{10,0},{"DST_STA",0},'
+                      '"MaFl_Helper",49u}', inc)
+        self.assertIn("#define FF_MMI_NPC_BUFF 74u", inc)
+        self.assertNotIn('"SI_GEN_EVE_HASTE",0', inc)
+
+    def test_missing_rank_is_refused(self):
+        pack = BuildPack()
+        pack.tables["server", "propSkillAdd.csv"]["data"]["records"].pop()
+        with self.assertRaises(ValueError):
+            prepare_build(pack)
+
+
+@unittest.skipUnless(shutil.which("cc") and (ROOT / "hz/src/lib/hzmath.h").is_file(),
+                     "requires a host C compiler and Kaigen math headers")
+class BuildProbeTests(unittest.TestCase):
+    def test_stats_skills_buffs(self):
+        job = authored("Job", id=31, item_id=402, hp=.9, mp=.3, fp=.3, critical=1, weapon=2, reach=2,
+                       atk_min=3, atk_max=7, attack_motion="fixture-swing")
+        rows = dict(Mob=[authored("Mob", id=71, name="m", level=2, hp=100, reattack_ms=2000, speed=3, radius=.5,
+                                  scale=1, attack_range=2)],
+                    Spawn=[authored("Spawn", spec=0, count=1, seconds=2)],
+                    Job=[job, dict(job, id=33, item_id=404)],
+                    Skill=[authored("Skill", id=1, level=3, motion="fixture-skill", reach=2)],
+                    SkillRank=[authored("SkillRank", skill=1, rank=1)],
+                    Level=[authored("Level", xp=30 + i, cap=25, points=2) for i in range(61)],
+                    Player=[authored("Player", id=55, radius=.5, speed=6)])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "private").mkdir()
+            (root / "private/play.inc").write_text(_emit(rows, [(12, 0, -49), (14, 0, -53)]))
+            (root / "private/build.inc").write_text(prepare_build(BuildPack()))
+            for name in ("play_data.h", "combat.h", "play_sim.h", "player_motion.h", "build_rules.h", "stats.h", "skills.h", "buffs.h"):
+                shutil.copyfile(ROOT / "src/flyff" / name, root / name)
+            subprocess.run(["cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter",
+                            "-Wno-unused-function", "-isystem", str(ROOT / "hz/src"), "-I", str(root),
+                            str(Path(__file__).with_name("build_probe.c")), "-lm", "-o", str(root / "probe")],
+                           check=True)
+            subprocess.run([root / "probe"], check=True)

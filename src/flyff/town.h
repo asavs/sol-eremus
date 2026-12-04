@@ -1,0 +1,1798 @@
+#ifndef FLYFF_TOWN_H
+#define FLYFF_TOWN_H
+
+// The world server's half of Flaris: avatars are ghosts whose components hold the character, and one tick system
+// applies each client's requests in the order CDPSrvr checks them, through the rules of items.h and quests.h
+
+#include "ecs/ecs_netcode/ecs_netcode.h"
+#include "town_net.h"
+#include "generated/netcode_app.gen.h"
+#include "items.h"
+#include "quests.h"
+#include "play_data.h"
+#include "npc_data.h"
+#include "build_rules.h"
+#include "combat.h"
+#include "play_equipment.h"
+#include "models.h"
+#include "world.h"
+#include "collision.h"
+#include "player_motion.h"
+#include "motion_world.h"
+#include "lib/hztext.h"
+#include "generated/flyff/town_roster.gen.h"
+
+_Static_assert(FF_TOWN_BAG == FF_INVENTORY_MAX && FF_TOWN_PARTS == FF_PARTS_MAX, "town bag and parts");
+_Static_assert(FF_TOWN_BANK == FF_BANK_SLOTS * FF_BANK_MAX && FF_TOWN_BANKS == FF_BANK_SLOTS, "town bank");
+_Static_assert(FF_TOWN_DONE == FF_MAX_COMPLETE_QUEST && FF_TOWN_QUESTS == FF_MAX_QUEST, "town quests");
+_Static_assert(FF_JOB_SKILL_COUNT <= FF_TOWN_SKILLS, "town skills");
+_Static_assert(NETCODE_PLAYER_ID_MAX == 64 && FF_TOWN_BAG == 42 && FF_TOWN_PARTS == 31 && FF_TOWN_BANK == 126 &&
+               FF_TOWN_BANKS == 3 && FF_TOWN_SKILLS == 4 && FF_TOWN_QUESTS == 100 && FF_TOWN_DONE == 300,
+               "update the roster migration when changing its capacities");
+
+#define FF_TOWN_SPACE ((aabb){{0.0f, -1000.0f, -16384.0f}, {16384.0f, 4000.0f, 0.0f}}) // Madrigal: x east, z south of 0
+#define FF_TOWN_MENU_RANGE_SQ 1024.0f // MAX_LEN_MOVER_MENU (npchecker.h:4), squared metres
+#define FF_TOWN_DROP_SECONDS 180.0f
+#define FF_TOWN_TUTORIAL_MAX 16 // the last chapter (nLevel) of the client's Guide.inc; S300 needs 16 (quests.h)
+#define FF_TOWN_ATTACK_MODE 10.0 // IsAttackMode: m_nAtkCnt under SEC1 * 10 (__RECOVERY10, Mover.cpp:9227-9233)
+
+// whose a saved character is: a Kaigen verified player, or the guest key one browser or machine keeps
+enum { FF_TOWN_KEY_NONE, FF_TOWN_KEY_PLAYER, FF_TOWN_KEY_GUEST };
+
+// one character as the roster keeps it between connections
+typedef struct FfTownSave {
+  u32 kind;                         // FF_TOWN_KEY_*; NONE is a free slot
+  u32 player_len;
+  u8 player[NETCODE_PLAYER_ID_MAX]; // the verified player's id
+  u64 guest;                        // the guest key
+  FfBody body;
+  FfGear gear;
+  FfCharacter character;
+  FfProgress progress;
+  FfPurse purse;
+  FfBank bank;
+  FfQuestLog quests;
+  u32 bank_pin;   // CUser::m_szBankPass as a number: 0, the 0000 every new bank has (1. Database.sql:12539)
+  u64 rng;        // the character's dice, so a reconnect does not replay its rolls
+  b32 relative;   // its purse timers are seconds left, as the file keeps them, not this server's clock
+  u32 connection; // while live: the connection playing it
+  b32 live;
+} FfTownSave;
+
+// server: every character that ever joined
+ECS_COMPONENT_TYPEDEF(FfRoster);
+typedef struct FfRoster {
+  FfTownSave *saves;
+  u32 count;
+  CString path;    // where it is kept on disk (NULL: memory only)
+  OsFileLock lock; // <path>.lock, held while this server writes the roster
+  b32 broken;      // the file could not be read: nothing is written over it
+  b32 due;         // a character left: write at the next frame
+  f64 saved_at;    // server seconds of the last write
+  f64 retry_at;    // after a failed write
+} FfRoster;
+
+#define FF_TOWN_ROSTER_VERSION 5u
+#define FF_TOWN_ROSTER_SECONDS 30.0 // between two writes while anyone plays
+#define FF_TOWN_ROSTER_RETRY 5.0    // after a failed write
+
+static b32 ff_town_stack_valid(u32 item, i32 count, i32 hitpoint) {
+  if (!item) return count == 0;
+  const FfItemProp *p = ff_item_prop(item);
+  return p && count > 0 && count <= (i32)MAX(1u, p->pack_max) && hitpoint >= 0;
+}
+
+static b32 ff_town_finite(v3 v) { return v.x == v.x && v.y == v.y && v.z == v.z && m_absf(v.x) < 1e7f && m_absf(v.y) < 1e7f && m_absf(v.z) < 1e7f; }
+
+// a record a server could play: an owner, a level the tables hold, and stacks of items that exist
+static b32 ff_town_save_valid(const FfTownSave *s) {
+  if (s->kind == FF_TOWN_KEY_NONE) return true;
+  if (s->player_len > NETCODE_PLAYER_ID_MAX ||
+      (s->kind == FF_TOWN_KEY_PLAYER ? !s->player_len : s->kind != FF_TOWN_KEY_GUEST || !s->guest))
+    return false;
+  const FfCharacter *c = &s->character;
+  const FfProgress *g = &s->progress;
+  if (c->level < 1 || c->level >= FF_LEVEL_SPEC_COUNT || g->xp < 0 || (c->sex != FF_SEX_MALE && c->sex != FF_SEX_FEMALE) ||
+      c->job < 0 || c->job >= 32 || g->stat_points < 0 || g->skill_points < 0 || c->hp < 0 || g->mp < 0 || g->fp < 0 ||
+      g->str < 1 || g->sta < 1 || g->dex < 1 || g->intl < 1 || g->tutorial < 0 || g->tutorial > FF_TOWN_TUTORIAL_MAX ||
+      s->bank_pin > 9999)
+    return false;
+  for (u32 i = 0; i < FF_TOWN_SKILLS; ++i)
+    if (g->skill[i] < 0 || g->skill[i] > 20) return false;
+  if (s->purse.penya < 0 || !ff_town_finite(s->body.pos) || !m_isfinitef(s->body.yaw)) return false;
+  for (u32 i = 0; i < ARRAY_SIZE(s->purse.cool_until); ++i)
+    if (!m_isfinitef(s->purse.cool_until[i]) || s->purse.cool_until[i] < 0) return false;
+  for (u32 i = 0; i < ARRAY_SIZE(s->purse.maintain_until); ++i)
+    if (!m_isfinitef(s->purse.maintain_until[i]) || s->purse.maintain_until[i] < 0) return false;
+  for (u32 i = 0; i < FF_TOWN_BAG; ++i)
+    if (!ff_town_stack_valid(s->purse.item[i], s->purse.count[i], s->purse.hitpoint[i])) return false;
+  for (u32 i = 0; i < FF_TOWN_BANK; ++i)
+    if (!ff_town_stack_valid(s->bank.item[i], s->bank.count[i], s->bank.hitpoint[i])) return false;
+  for (u32 i = 0; i < FF_TOWN_BANKS; ++i)
+    if (s->bank.penya[i] < 0) return false;
+  for (u32 i = 0; i < FF_TOWN_PARTS; ++i)
+    if (s->gear.item[i] && !ff_town_stack_valid(s->gear.item[i], MAX(1, s->gear.count[i]), s->gear.hitpoint[i])) return false;
+  return s->quests.count <= FF_TOWN_QUESTS && s->quests.done_count <= FF_TOWN_DONE;
+}
+
+static CString ff_town_beside(CString path, CString suffix, Allocator *a) {
+  return str_to_cstr(str_format(a, "%%", fmt_cstr(path), fmt_cstr(suffix)), a);
+}
+
+static u32 ff_town_store_stacks(FfRosterStack *out, const u32 *item, const i32 *count, const i32 *hp, u32 cap) {
+  u32 n = 0;
+  for (u32 i = 0; i < cap; ++i)
+    if (item[i]) out[n++] = (FfRosterStack){i, item[i], count[i], hp[i]};
+  return n;
+}
+
+static b32 ff_town_restore_stacks(const FfRosterStack *in, u32 n, u32 *item, i32 *count, i32 *hp, u32 cap) {
+  if (n > cap) return false;
+  for (u32 i = 0; i < n; ++i) {
+    u32 slot = in[i].slot;
+    if (slot >= cap || item[slot] || !in[i].item) return false;
+    item[slot] = in[i].item, count[slot] = in[i].count, hp[slot] = in[i].hitpoint;
+  }
+  return true;
+}
+
+static void ff_town_store_entry(FfRosterEntry *d, const FfTownSave *s, f64 now) {
+  const FfProgress *p = &s->progress;
+  d->kind = s->kind, d->guest = s->guest, d->player.len = s->player_len;
+  mem_cpy(d->player.items, s->player, s->player_len);
+  d->position = s->body.pos, d->yaw = s->body.yaw;
+  d->level = s->character.level, d->job = s->character.job, d->sex = s->character.sex;
+  d->hp = s->character.hp, d->max_hp = s->character.max_hp;
+  d->xp = p->xp, d->stat_points = p->stat_points, d->skill_points = p->skill_points;
+  d->str = p->str, d->sta = p->sta, d->dex = p->dex, d->intl = p->intl;
+  mem_cpy(d->skill, p->skill, sizeof d->skill);
+  d->mp = p->mp, d->fp = p->fp, d->tutorial = p->tutorial, d->penya = s->purse.penya;
+  d->bag.len = ff_town_store_stacks(d->bag.items, s->purse.item, s->purse.count, s->purse.hitpoint, FF_TOWN_BAG);
+  d->gear.len = ff_town_store_stacks(d->gear.items, s->gear.item, s->gear.count, s->gear.hitpoint, FF_TOWN_PARTS);
+  d->bank.len = ff_town_store_stacks(d->bank.items, s->bank.item, s->bank.count, s->bank.hitpoint, FF_TOWN_BANK);
+  mem_cpy(d->bank_penya, s->bank.penya, sizeof d->bank_penya);
+  d->bank_pin = s->bank_pin, d->rng = s->rng;
+  f64 base = s->relative ? 0.0 : now;
+  for (u32 i = 0; i < ARRAY_SIZE(d->cooldown_remaining); ++i)
+    d->cooldown_remaining[i] = (f32)MAX(0.0, (f64)s->purse.cool_until[i] - base);
+  for (u32 i = 0; i < ARRAY_SIZE(d->maintain_remaining); ++i)
+    d->maintain_remaining[i] = (f32)MAX(0.0, (f64)s->purse.maintain_until[i] - base);
+  const FfQuestLog *q = &s->quests;
+  d->quests.len = q->count, d->completed.len = q->done_count;
+  for (u32 i = 0; i < q->count; ++i)
+    d->quests.items[i] = (FfRosterQuest){q->id[i], q->state[i], q->patrol[i], q->time[i], q->kills0[i], q->kills1[i]};
+  mem_cpy(d->completed.items, q->done, q->done_count * sizeof *q->done);
+}
+
+static b32 ff_town_restore_entry(FfTownSave *s, const FfRosterEntry *d) {
+  if (d->player.len > sizeof s->player || d->quests.len > FF_TOWN_QUESTS || d->completed.len > FF_TOWN_DONE) return false;
+  s->kind = d->kind, s->guest = d->guest, s->player_len = d->player.len;
+  mem_cpy(s->player, d->player.items, d->player.len);
+  s->body = (FfBody){.pos = d->position, .yaw = d->yaw};
+  s->character = (FfCharacter){.level = d->level, .job = d->job, .sex = d->sex, .hp = d->hp, .max_hp = d->max_hp};
+  FfProgress *p = &s->progress;
+  p->xp = d->xp, p->stat_points = d->stat_points, p->skill_points = d->skill_points;
+  p->str = d->str, p->sta = d->sta, p->dex = d->dex, p->intl = d->intl;
+  mem_cpy(p->skill, d->skill, sizeof d->skill);
+  p->mp = d->mp, p->fp = d->fp, p->tutorial = d->tutorial, s->purse.penya = d->penya;
+  if (!ff_town_restore_stacks(d->bag.items, d->bag.len, s->purse.item, s->purse.count, s->purse.hitpoint, FF_TOWN_BAG) ||
+      !ff_town_restore_stacks(d->gear.items, d->gear.len, s->gear.item, s->gear.count, s->gear.hitpoint, FF_TOWN_PARTS) ||
+      !ff_town_restore_stacks(d->bank.items, d->bank.len, s->bank.item, s->bank.count, s->bank.hitpoint, FF_TOWN_BANK))
+    return false;
+  mem_cpy(s->bank.penya, d->bank_penya, sizeof d->bank_penya);
+  s->bank_pin = d->bank_pin, s->rng = d->rng, s->relative = true;
+  mem_cpy(s->purse.cool_until, d->cooldown_remaining, sizeof d->cooldown_remaining);
+  mem_cpy(s->purse.maintain_until, d->maintain_remaining, sizeof d->maintain_remaining);
+  FfQuestLog *q = &s->quests;
+  q->count = d->quests.len, q->done_count = d->completed.len;
+  for (u32 i = 0; i < q->count; ++i) {
+    const FfRosterQuest *v = &d->quests.items[i];
+    q->id[i] = v->id, q->state[i] = v->state, q->patrol[i] = v->patrol, q->time[i] = v->time;
+    q->kills0[i] = v->kills0, q->kills1[i] = v->kills1;
+  }
+  mem_cpy(q->done, d->completed.items, q->done_count * sizeof *q->done);
+  return ff_town_save_valid(s);
+}
+
+static b32 ff_town_roster_write(FfRoster *r, f64 now) {
+  if (!r->path || r->broken) return false;
+  TempAllocator ta = tctx_temp_allocator_begin(NULL);
+  FfRosterFile *file = ALLOC(&ta.allocator, FfRosterFile);
+  file->characters.len = r->count;
+  b32 ok = r->count <= FF_TOWN_ROSTER;
+  for (u32 i = 0; ok && i < r->count; ++i) {
+    if (r->saves[i].kind == FF_TOWN_KEY_NONE) continue;
+    ok = ff_town_save_valid(&r->saves[i]);
+    if (ok) ff_town_store_entry(&file->characters.items[i], &r->saves[i], now);
+  }
+  StringBuilder sb = sb_create(4096, &ta.allocator);
+  if (ok) hzt_write_file_generated(&sb, &FfRosterFile_typeinfo, file, FF_TOWN_ROSTER_VERSION);
+  if (ok && os_file_exists(r->path)) {
+    PlatformFileData old = os_read_file(r->path, &ta.allocator);
+    ok = old.success && os_write_file_atomic(ff_town_beside(r->path, ".bak", &ta.allocator), old.buffer,
+                                             old.buffer_len, OS_WRITE_ATOMIC_DURABLE) == OS_WRITE_OK;
+  }
+  ok = ok && os_write_file_atomic(r->path, (const u8 *)sb_get(&sb), sb_length(&sb), OS_WRITE_ATOMIC_DURABLE) == OS_WRITE_OK;
+  tctx_temp_allocator_end(ta);
+  if (ok) {
+    r->saved_at = now, r->due = false;
+  } else {
+    r->retry_at = now + FF_TOWN_ROSTER_RETRY;
+    log_error("Flaris: the roster could not be written to %; trying again in % s", fmt_cstr(r->path), fmt_f64(FF_TOWN_ROSTER_RETRY));
+  }
+  return ok;
+}
+
+typedef enum { FF_ROSTER_DAMAGED, FF_ROSTER_OK, FF_ROSTER_INCOMPATIBLE } FfRosterRead;
+
+static FfRosterRead ff_town_roster_parse(FfRoster *r, CString path) {
+  if (!os_file_exists(path) || os_file_size(path) > MB(128)) return FF_ROSTER_DAMAGED;
+  TempAllocator ta = tctx_temp_allocator_begin(NULL);
+  PlatformFileData f = os_read_file(path, &ta.allocator);
+  FfRosterRead result = FF_ROSTER_DAMAGED;
+  if (f.success) {
+    String text = STR(f.buffer, f.buffer_len);
+    LineIter it = line_iter_create(text.value, text.len);
+    Line line;
+    b32 typed = line_iter_next(&it, &line) && str_equal(STR(line.start, line.len), STR_FROM_CSTR("type FfRosterFile"));
+    b32 versioned = typed && line_iter_next(&it, &line) && str_starts_with(STR(line.start, line.len), STR_FROM_CSTR("version "));
+    if (str_starts_with(text, STR_FROM_CSTR("FFRS"))) {
+      result = FF_ROSTER_INCOMPATIBLE;
+    } else if (versioned && !str_equal(STR(line.start, line.len), STR_FROM_CSTR("version 5"))) {
+      result = FF_ROSTER_INCOMPATIBLE;
+    } else if (versioned) {
+      u64 hash;
+      FfRosterFile *file = ALLOC(&ta.allocator, FfRosterFile);
+      u32 version = 0;
+      b32 ok = hzt_generated_hash(f.buffer, text.len, &hash) && !hzt_edited_since_generated(f.buffer, text.len) &&
+               hzt_read_file(text, &FfRosterFile_typeinfo, file, &version, NULL) && version == FF_TOWN_ROSTER_VERSION &&
+               file->characters.len <= FF_TOWN_ROSTER;
+      FfTownSave *saves = ok && file->characters.len ? ALLOC_ARRAY(&ta.allocator, FfTownSave, file->characters.len) : NULL;
+      for (u32 i = 0; ok && i < file->characters.len; ++i) ok = ff_town_restore_entry(&saves[i], &file->characters.items[i]);
+      if (ok) {
+        r->count = file->characters.len;
+        if (r->count) mem_cpy(r->saves, saves, r->count * sizeof *saves);
+        result = FF_ROSTER_OK;
+      }
+    }
+  }
+  tctx_temp_allocator_end(ta);
+  return result;
+}
+
+// the roster a server starts with. Only one server writes a roster file; one that cannot be read is never written
+// over: the server starts from its .bak and keeps the damaged file as <path>.bad, or does not start at all
+static b32 ff_town_roster_read(FfRoster *r, Allocator *a) {
+  if (!r->path) return true;
+  OsFileLockResult held = os_file_lock_try(ff_town_beside(r->path, ".lock", a), OS_FILE_LOCK_EXCLUSIVE, &r->lock);
+  if (held != OS_FILE_LOCK_ACQUIRED) {
+    r->broken = true;
+    log_error("Flaris: % is % ; this server will not start", fmt_cstr(r->path),
+              fmt_cstr(held == OS_FILE_LOCK_HELD ? "kept by another server" : "not lockable"));
+    return false;
+  }
+  CString bak = ff_town_beside(r->path, ".bak", a);
+  if (!os_file_exists(r->path) && !os_file_exists(bak)) {
+    log_info("Flaris: no roster at %; the town starts empty", fmt_cstr(r->path));
+    return true;
+  }
+  FfRosterRead primary = ff_town_roster_parse(r, r->path);
+  if (primary == FF_ROSTER_OK) {
+    log_info("Flaris: % characters from %", fmt_u32(r->count), fmt_cstr(r->path));
+    return true;
+  }
+  if (primary == FF_ROSTER_INCOMPATIBLE) {
+    r->broken = true;
+    log_error("Flaris: incompatible roster %; no files changed. Use the matching server or migrate the roster offline.", fmt_cstr(r->path));
+    return false;
+  }
+  if (ff_town_roster_parse(r, bak) == FF_ROSTER_OK) {
+    CString bad = ff_town_beside(r->path, ".bad", a);
+    b32 kept = !os_file_exists(r->path) || os_rename(r->path, bad);
+    log_error("Flaris: % is damaged; % characters from its .bak, the damaged file kept as %", fmt_cstr(r->path),
+              fmt_u32(r->count), fmt_cstr(kept ? bad : r->path));
+    r->broken = !kept;
+    return kept;
+  }
+  r->broken = true;
+  log_error("Flaris: neither % nor its .bak is a roster this build reads; this server will not start. Move both away "
+            "to start an empty town", fmt_cstr(r->path));
+  return false;
+}
+
+// server: the netcode the tick reports views to
+ECS_COMPONENT_TYPEDEF(FfTownSide);
+typedef struct FfTownSide {
+  NetcodeServer *srv;
+} FfTownSide;
+
+// client: requests waiting for the server, oldest first; the first goes out until the server's ack reaches it
+typedef struct FfTownAsks {
+  u32 request[16], op[16], a[16], b[16], c[16], d[16];
+  u32 first, count;
+  u32 seq;       // the sequence number of the last request sent
+  b32 sent;      // the first is out under seq
+  b32 declined;  // a request found the queue full: the HUD says so once
+} FfTownAsks;
+
+// the next request sequence: one past the last, never 0, which means no request
+static u32 ff_town_next_seq(u32 seq) { return seq + 1 ? seq + 1 : 1; }
+
+_Static_assert(FF_REQ_COUNT == 19 && (FF_KEY_DEST << 1) == 1024, "FfInput wire bounds");
+
+static b32 ff_town_requested(const FfInput *in, u32 applied) {
+  return in->action.count == 1 && in->seq == ff_town_next_seq(applied);
+}
+
+static b32 ff_town_valid_payload(const FfInput *in) {
+  u32 a = in->a, b = in->b, c = in->c, d = in->d;
+  switch (in->op) {
+  case FF_REQ_BUY: return a < FF_NPC_COUNT && b < ARRAY_SIZE(ff_shop_items) && !c && d && d <= INT16_MAX;
+  case FF_REQ_SELL: return a < FF_NPC_COUNT && b < FF_TOWN_BAG && c && c <= INT16_MAX && !d;
+  case FF_REQ_USE: return a < FF_TOWN_BAG && !b && !c && !d;
+  case FF_REQ_TAKE_OFF: return a < FF_TOWN_PARTS && !b && !c && !d;
+  case FF_REQ_BANK_PUT: case FF_REQ_BANK_GET:
+    return a < FF_NPC_COUNT && !b && c < (in->op == FF_REQ_BANK_PUT ? FF_TOWN_BAG : FF_BANK_MAX) && d && d <= INT16_MAX;
+  case FF_REQ_BANK_PENYA: return a < FF_NPC_COUNT && !b && c && c != (u32)INT32_MIN && !d;
+  case FF_REQ_QUEST_BEGIN: case FF_REQ_QUEST_END: return a < FF_NPC_COUNT && ff_quest_prop(b) && !c && !d;
+  case FF_REQ_ATTACK: return a < FF_SPAWN_POPULATION && b && c <= 1 && !d;
+  case FF_REQ_PICKUP: return a && !b && !c && !d;
+  case FF_REQ_STATS: return (a | b | c | d) <= INT32_MAX;
+  case FF_REQ_SKILLS:
+    for (u32 k = 0; k < FF_TOWN_SKILLS; ++k) {
+      u32 rank = k == 0 ? a : k == 1 ? b : k == 2 ? c : d;
+      if (rank > (k < FF_JOB_SKILL_COUNT ? (u32)ff_job_skills[k].expert_max : 0)) return false;
+    }
+    return true;
+  case FF_REQ_TUTORIAL: return a <= FF_TOWN_TUTORIAL_MAX && !b && !c && !d;
+  case FF_REQ_GUEST: return !c && !d;
+  case FF_REQ_REVIVE: case FF_REQ_BANK_CLOSE: return !a && !b && !c && !d;
+  case FF_REQ_BANK_OPEN: return a < FF_NPC_COUNT && b <= 9999 && !c && !d;
+  default: return false;
+  }
+}
+
+// A queued action owns its sequence until acknowledged; zero means nothing was queued.
+static u32 ff_town_ask(FfTownAsks *q, u32 op, u32 a, u32 b, u32 c, u32 d) {
+  if (!q) return false;
+  if (q->count == ARRAY_SIZE(q->op)) {
+    log_warn("Flaris: request % declined: % already waiting", fmt_u32(op), fmt_u32(q->count));
+    q->declined = true;
+    return false;
+  }
+  u32 at = (q->first + q->count) % ARRAY_SIZE(q->op);
+  u32 previous = q->count ? q->request[(at + ARRAY_SIZE(q->op) - 1) % ARRAY_SIZE(q->op)] : q->seq;
+  ++q->count;
+  q->op[at] = op, q->a[at] = a, q->b[at] = b, q->c[at] = c, q->d[at] = d;
+  return q->request[at] = ff_town_next_seq(previous);
+}
+
+// every input tick: the request the server has not answered yet, or the next one once ack reached the last
+static void ff_town_ask_send(FfTownAsks *q, FfInput *in, u32 ack) {
+  if (q->sent && ack == q->seq) {
+    q->first = (q->first + 1) % ARRAY_SIZE(q->op);
+    --q->count;
+    q->sent = false;
+  }
+  if (q->count && !q->sent) {
+    q->seq = q->request[q->first];
+    q->sent = true;
+    net_input_event_set(&in->action);
+  }
+  in->seq = q->seq;
+  if (!q->sent) return;
+  u32 at = q->first;
+  in->op = q->op[at], in->a = q->a[at], in->b = q->b[at], in->c = q->c[at], in->d = q->d[at];
+}
+
+// client: the server's last character, to notice what changed
+typedef struct FfTownSeen {
+  b32 joined;
+  NetTick input_tick; // the tick whose input was last written
+  u32 feed_seq;
+  FfPurse purse;
+  FfBank bank;
+  FfGear gear;
+  FfQuestLog quests;
+  FfCharacter character;
+  FfProgress progress;
+  i32 tutorial; // the guide chapter last sent
+  b32 guest_sent;   // the waiting session has named the guest key
+  b32 session_shown; // why the server refused the session is on the HUD
+  EcsEntity own;     // the avatar this client predicts, 0 before it plays
+  u32 keys, click;   // the movement FfInput carries: FF_KEY_* levels and the destinations set so far
+  v3 dest;
+  b32 jump, clear;   // a Space press or a ClearDest since the last input tick
+  u32 attack_request, swings_seen;
+  struct {           // the newest snapshot's word on the avatar: its predicted entity is rewritten only on a rollback
+    FfPurse purse;
+    FfBank bank;
+    FfGear gear;
+    FfCharacter character;
+    FfProgress progress;
+    FfQuestLog quests;
+    FfFeed feed;
+    FfStride stride;
+  } said;
+} FfTownSeen;
+
+// ---------- the components as the rules' state ----------
+
+static void ff_town_items_load(FfItems *s, const FfPurse *p, const FfBank *b, const FfGear *g) {
+  ff_items_init(s);
+  s->penya = p->penya;
+  for (u32 i = 0; i < FF_TOWN_BAG; ++i) s->bag.slots[i] = (FfItemElem){p->item[i], p->count[i], p->hitpoint[i]};
+  for (u32 i = 0; i < FF_TOWN_PARTS; ++i) s->equip[i] = (FfItemElem){g->item[i], g->item[i] ? MAX(1, g->count[i]) : 0, g->hitpoint[i]};
+  for (u32 k = 0; k < FF_TOWN_BANKS; ++k) {
+    s->bank_penya[k] = b->penya[k];
+    for (u32 i = 0; i < FF_BANK_MAX; ++i) {
+      u32 at = k * FF_BANK_MAX + i;
+      s->bank[k].slots[i] = (FfItemElem){b->item[at], b->count[at], b->hitpoint[at]};
+    }
+  }
+  for (u32 i = 0; i < 4; ++i) s->cool_until[i] = p->cool_until[i];
+  for (u32 i = 0; i < 2; ++i) s->maintain_until[i] = p->maintain_until[i];
+}
+
+static FfItemSlots ff_town_bag(FfPurse *p) {
+  return (FfItemSlots){.size = FF_TOWN_BAG, .item = p->item, .count = p->count, .hitpoint = p->hitpoint};
+}
+
+static FfItemSlots ff_town_worn(FfGear *g) {
+  return (FfItemSlots){.size = FF_TOWN_PARTS, .item = g->item, .count = g->count, .hitpoint = g->hitpoint};
+}
+
+static void ff_town_quests_load(FfQuests *q, const FfQuestLog *l, FfQuestHost host) {
+  ff_quests_init(q, host);
+  q->quest_count = MIN(l->count, (u32)FF_TOWN_QUESTS);
+  for (u32 i = 0; i < q->quest_count; ++i)
+    q->quests[i] = (FfQuest){.id = l->id[i], .state = l->state[i], .patrol = l->patrol[i], .time = l->time[i],
+                             .kills = {l->kills0[i], l->kills1[i]}};
+  q->completed_count = MIN(l->done_count, (u32)FF_TOWN_DONE);
+  for (u32 i = 0; i < q->completed_count; ++i) q->completed[i] = l->done[i];
+}
+
+// false when more quests run than the log carries: the change is not kept
+static b32 ff_town_quests_store(const FfQuests *q, FfQuestLog *l) {
+  if (q->quest_count > FF_TOWN_QUESTS) return false;
+  *l = (FfQuestLog){.count = q->quest_count, .done_count = q->completed_count};
+  for (u32 i = 0; i < q->quest_count; ++i) {
+    const FfQuest *it = &q->quests[i];
+    l->id[i] = it->id, l->state[i] = it->state, l->patrol[i] = (u8)(it->patrol != 0), l->time[i] = it->time;
+    l->kills0[i] = it->kills[0], l->kills1[i] = it->kills[1];
+  }
+  for (u32 i = 0; i < q->completed_count; ++i) l->done[i] = q->completed[i];
+  return true;
+}
+
+static void ff_town_feed(FfFeed *f, u32 kind, u32 a, i32 b) {
+  u32 at = f->seq % FF_TOWN_FEED;
+  f->kind[at] = kind, f->a[at] = a, f->b[at] = b;
+  ++f->seq;
+}
+
+// ---------- experience ----------
+
+// the Vagrant cap the client's ff_play_cap applies
+static i32 ff_town_cap(const FfCharacter *c) { return MIN(c->job == FF_JOB_VAGRANT ? 15 : 60, FF_LEVEL_SPEC_COUNT - 1); }
+
+static i64 ff_town_next_xp(const FfCharacter *c) { return c->level < ff_town_cap(c) ? ff_level_specs[c->level + 1].xp : 0; }
+
+// CMover::AddExperience over the level table, as ff_play_gain: points per level, the excess carried over
+static void ff_town_gain(FfCharacter *c, FfProgress *g, FfFeed *f, i64 amount) {
+  if (amount <= 0 || c->level >= ff_town_cap(c)) return;
+  g->xp += amount;
+  ff_town_feed(f, FF_FEED_EXP, 0, (i32)amount);
+  for (i64 next = ff_town_next_xp(c); next > 0 && g->xp >= next; next = ff_town_next_xp(c)) {
+    g->xp -= next;
+    ++c->level;
+    g->stat_points += ff_level_specs[c->level].points;
+    g->skill_points += 2 + (c->level - 1) / 20;
+    ff_town_feed(f, FF_FEED_LEVEL, 0, c->level);
+  }
+  if (!ff_town_next_xp(c)) g->xp = 0;
+}
+
+// the right hand as a weapon the port resolves: the converter lists each one sharing the Vagrant row's sword factor,
+// speed, reach and skill bonus (play_data.py, MoverAttack.cpp:69-85, 371-380, 424-446); any other hand, an empty one
+// included, is refused rather than swung as a sword
+static b32 ff_town_hand_id(u32 item) {
+  for (u32 i = 0; item && i < FF_HAND_SPEC_COUNT; ++i)
+    if (ff_hand_specs[i].job == 0 && ff_hand_specs[i].item == item) return true;
+  return false;
+}
+
+static b32 ff_town_gear_hand(const FfGear *gear) { return ff_town_hand_id(gear->item[FF_PARTS_RWEAPON]); }
+
+// the numbers the combat formulas read: the character's stats with its gear, as ff_item_ui_stats gives the sim
+static FfFighter ff_town_fighter_bonus(const FfCharacter *c, const FfProgress *g, FfItemsBonus b) {
+  return (FfFighter){.level = c->level, .strength = g->str + b.stat[0], .stamina = g->sta + b.stat[1],
+                     .dexterity = g->dex + b.stat[2], .intelligence = g->intl + b.stat[3], .weapon_min = b.weapon_min,
+                     .weapon_max = b.weapon_max, .armor_min = b.armor_min, .armor_max = b.armor_max, .adj_def = b.adj_def};
+}
+
+static FfFighter ff_town_gear_fighter(const FfCharacter *c, const FfProgress *g, const FfGear *gear) {
+  FfItemsBonus b = {0};
+  for (i32 part = 0; part < FF_TOWN_PARTS; ++part) ff_items_part_bonus(&b, part, ff_item_prop(gear->item[part]));
+  return ff_town_fighter_bonus(c, g, b);
+}
+
+
+// the pools against their maxima: a level reached refills them (ff_play_gain), otherwise they only clamp
+static void ff_town_pools(FfCharacter *c, FfProgress *g, const FfGear *gear, b32 refill) {
+  FfFighter f = ff_town_gear_fighter(c, g, gear);
+  i32 hp, mp, fp;
+  ff_combat_max_pools(&f, &hp, &mp, &fp);
+  c->max_hp = hp;
+  c->hp = refill ? hp : MIN(c->hp, hp);
+  g->mp = refill ? mp : MIN(g->mp, mp);
+  g->fp = refill ? fp : MIN(g->fp, fp);
+}
+
+// xRandom (xUtil.h:14-23): the 32-bit generator's next word modulo the bound, so under a 300,000,000 threshold of
+// 3,000,000,000 lie the words below it and those from 3e9 to 3.3e9
+static u32 ff_town_roll(u64 *rng, u32 bound) {
+  *rng = (u32)*rng * 1103515245u + 12345u;
+  return (u32)*rng % bound;
+}
+
+// ---------- a new Vagrant ----------
+
+// BASE_VALUE_TBL for a new male Vagrant (Database/1. Database.sql:2741, read by CHARACTER_STR :10358): the worn
+// starter set and the job's weapon, Lollipops, a Biscuit and Blinkwings in the bag, no Penya
+static void ff_town_new(FfTownSave *s) {
+  *s = (FfTownSave){.body = {.pos = ff_play_start}, .character = {.level = 1, .job = FF_JOB_VAGRANT, .sex = FF_SEX_MALE},
+                    .progress = {.str = 15, .sta = 15, .dex = 15, .intl = 15}};
+  static const char *const worn[] = {"II_ARM_M_VAG_SUIT01", "II_ARM_M_VAG_GAUNTLET01", "II_ARM_M_VAG_BOOTS01"};
+  for (u32 i = 0; i < ARRAY_SIZE(worn); ++i) {
+    const FfItemProp *w = ff_item_prop(ff_item_id((CString)worn[i]));
+    if (w && w->parts >= 0) ff_slot_set(ff_town_worn(&s->gear), (u32)w->parts, (FfItemElem){w->id, 1, (i32)w->endurance});
+  }
+  const FfItemProp *weapon = ff_item_prop(ff_job_specs[0].item_id);
+  if (weapon && weapon->parts >= 0)
+    ff_slot_set(ff_town_worn(&s->gear), (u32)weapon->parts, (FfItemElem){weapon->id, 1, (i32)weapon->endurance});
+  static const struct { const char *symbol; i32 count; } bag[] = {
+    {"II_GEN_FOO_INS_LOLLIPOP", 3}, {"II_GEN_FOO_INS_BISCUIT", 1}, {"II_SYS_BLI_TWO_TOWNBLINKWING", 5}};
+  for (u32 i = 0; i < ARRAY_SIZE(bag); ++i) {
+    const FfItemProp *b = ff_item_prop(ff_item_id((CString)bag[i].symbol));
+    if (b) ff_slots_add(ff_town_bag(&s->purse), b->id, bag[i].count, (i32)b->endurance);
+  }
+  ff_town_pools(&s->character, &s->progress, &s->gear, true);
+}
+
+// ---------- the mobs ----------
+
+#define FF_TOWN_CORPSE_SECONDS 4.0f
+#define FF_TOWN_FIGHT 64
+#define FF_TOWN_ENEMIES (2 * FF_TOWN_PLAYERS) // attackers a mob remembers by name; past them they still count in its total
+#define FF_TOWN_SHARE_RANGE 64.0f // IsValidArea(pEnemy, 64.0f) in AddExperienceKillMember (Mover.cpp:6110)
+
+_Static_assert(FF_SPAWN_POPULATION <= FF_TOWN_MOBS, "town mobs");
+
+// server: every spawn slot's entity, and the regions' wave timers (ff_play_population)
+ECS_COMPONENT_TYPEDEF(FfTownMobs);
+typedef struct FfTownMobs {
+  EcsEntity *entity;
+  f64 region_due[FF_SPAWN_SPEC_COUNT];
+  b32 half_wave[FF_SPAWN_SPEC_COUNT];
+  u64 rng;
+} FfTownMobs;
+
+// server only: who has hurt a mob in this life and by how much, as CMover::AddEnemy keeps it (Mover.cpp:5031,
+// MoverAttack.cpp:1689)
+ECS_COMPONENT_TYPEDEF(FfMobEnemies);
+typedef struct FfMobEnemies {
+  u32 serial; // the life it counts: a respawn starts it over
+  EcsEntity enemy[FF_TOWN_ENEMIES];
+  i32 hit[FF_TOWN_ENEMIES];
+  i32 total;
+} FfMobEnemies;
+
+// server: the entity of each thing on the ground, 0 where a slot is free; it grows as the ground fills
+ECS_COMPONENT_TYPEDEF(FfTownGround);
+typedef struct FfTownGround {
+  DynArray(EcsEntity) entity;
+  u32 next_serial;
+} FfTownGround;
+
+#define FF_TOWN_LOOT_SECONDS 7.0f // IsLoot: after SEC(7) anyone may take another's drop (MoverActEvent.cpp:2231)
+
+typedef struct {
+  EcsEntity avatar;
+  u32 mob, serial;
+  i32 skill; // Clean Hit's learned level, 0 for a basic swing
+  FfFighter fighter;
+} FfTownHit;
+
+// a death and who it rewards: EXP by each enemy's share of the damage (AddExperienceKillMember, Mover.cpp:6085-6164),
+// the drop to the top damage dealer (DropItemByDied, :7238-7254), the quest kill to the killer (:5288-5331)
+typedef struct {
+  EcsEntity killer, loot;
+  u32 spec;
+  v3 pos;
+  EcsEntity enemy[FF_TOWN_ENEMIES];
+  i32 hit[FF_TOWN_ENEMIES];
+  i32 total;
+} FfTownKill;
+
+// server: this tick's accepted swings, then the deaths they caused; one writer per step, in request order
+ECS_COMPONENT_TYPEDEF(FfTownFight);
+typedef struct FfTownFight {
+  FfTownHit hits[FF_TOWN_FIGHT];
+  FfTownKill kills[FF_TOWN_FIGHT];
+  u32 count, kill_count;
+  u32 dice; // xRand's g_next (xUtil.h:14-23): every swing advances the one stream
+} FfTownFight;
+
+// ---------- avatar component rows ----------
+
+typedef struct {
+  FfBody *body;
+  FfGear *gear;
+  FfCharacter *character;
+  FfProgress *progress;
+  FfPurse *purse;
+  FfBank *bank;
+  FfQuestLog *log;
+  FfFeed *feed;
+  FfAvatar *avatar;
+} FfTownParts;
+
+typedef struct {
+  u32 kind, a;
+  i64 amount;
+} FfQuestEffect;
+DYN_ARRAY_TYPEDEF(FfQuestEffect);
+
+enum { FF_QUEST_PAY_SKILL = 0 };
+
+typedef struct {
+  FfPurse purse;
+  u64 rng;
+  DynArray(FfQuestEffect) effects;
+} FfQuestPayment;
+
+typedef struct {
+  FfTownParts p;
+  EcsWorld *world;
+  EcsEntity self;
+  const FfTownMobs *mobs;
+  FfTownFight *fight;
+  FfTownGround *ground;
+  FfStride *stride;
+  FfQuestPayment *payment;
+  f32 now;
+} FfTownCtx;
+
+
+static FfItemSlots ff_town_bank_bag(FfBank *b) {
+  return (FfItemSlots){.size = FF_BANK_MAX, .item = b->item, .count = b->count, .hitpoint = b->hitpoint};
+}
+
+static b32 ff_town_create_item(FfPurse *purse, u32 item, i32 count) {
+  const FfItemProp *p = ff_item_prop(item);
+  return p && ff_slots_add(ff_town_bag(purse), item, count, (i32)p->endurance);
+}
+
+static void ff_town_quest_effect(FfTownCtx *x, FfQuestEffect e) {
+  if (x->payment) dyn_arr_append(x->payment->effects, e);
+  else if (e.kind == FF_FEED_EXP) ff_town_gain(x->p.character, x->p.progress, x->p.feed, e.amount);
+  else if (e.kind == FF_QUEST_PAY_SKILL) x->p.progress->skill_points += (i32)e.amount;
+  else ff_town_feed(x->p.feed, e.kind, e.a, (i32)e.amount);
+}
+
+// a ground slot's thing as its own ghost: it appears to every viewer near it and goes when its entity does
+static void ff_town_ground_add(EcsWorld *w, FfTownGround *ground, u32 slot, FfGround g) {
+  if (slot == ground->entity.len) dyn_arr_append(ground->entity, 0);
+  EcsEntity e = ground->entity.items[slot] = ecs_entity_create(w);
+  ecs_component_set(w, e, FfGround, g);
+  ecs_component_set(w, e, NetGhost, {.type = NET_GHOST_ID(FfGroundGhost)});
+}
+
+// a CItem added to the world (ADDOBJ) for every viewer: Penya scattered up to a metre on x and z as DropItem places it
+// (xRandomF(2.0f) - 1.0f, Mover.cpp:7912-7914), a quest item at its holder's feet (:7505); gone after MIN(3)
+// (CItem::Process, Item.cpp:553). v15 keeps any number on the ground, and so does this: a free slot or a new one
+static u32 ff_town_drop(FfTownCtx *x, FfGround g, b32 scatter) {
+  u32 slot = x->ground->entity.len;
+  for (u32 i = 0; i < x->ground->entity.len && slot == x->ground->entity.len; ++i) slot = x->ground->entity.items[i] ? slot : i;
+  g.serial = ++x->ground->next_serial ? x->ground->next_serial : ++x->ground->next_serial;
+  // xRandomF is the C library's rand() (xUtil.cpp:54), not xRandom's generator, so the scatter leaves the drop dice alone
+  if (scatter) {
+    u32 h = g.serial * 0x9e3779b9u;
+    h ^= h >> 15, h *= 0x85ebca6bu, h ^= h >> 13;
+    g.pos.x += (f32)(h & 0xffffu) / 32768.0f - 1.0f;
+    g.pos.z += (f32)(h >> 16) / 32768.0f - 1.0f;
+  }
+  g.dropped = x->now, g.expires = x->now + FF_TOWN_DROP_SECONDS;
+  ff_town_ground_add(x->world, x->ground, slot, g);
+  return g.serial;
+}
+
+static i32 ff_town_qh_level(void *c) { return ((FfTownCtx *)c)->p.character->level; }
+static i32 ff_town_qh_job(void *c) { return ((FfTownCtx *)c)->p.character->job; }
+static i32 ff_town_qh_sex(void *c) { return ((FfTownCtx *)c)->p.character->sex; }
+static i64 ff_town_qh_gold(void *c) { return ((FfTownCtx *)c)->p.purse->penya; }
+// GetExpPercent (MoverParam.cpp L484-490): hundredths of a percent
+static i32 ff_town_qh_exp_percent(void *c) {
+  const FfTownCtx *x = c;
+  i64 next = ff_town_next_xp(x->p.character);
+  return next ? (i32)(x->p.progress->xp * 10000 / next) : 0;
+}
+static i32 ff_town_qh_item_count(void *c, u32 item) {
+  const FfTownParts *p = &((FfTownCtx *)c)->p;
+  i32 n = 0;
+  for (u32 i = 0; item && i < FF_TOWN_BAG; ++i) if (p->purse->item[i] == item) n += p->purse->count[i];
+  for (u32 i = 0; item && i < FF_TOWN_PARTS; ++i) if (p->gear->item[i] == item) n += MAX(1, p->gear->count[i]);
+  return n;
+}
+// GetSkillLevel over the character's job skills
+static i32 ff_town_qh_skill_level(void *c, u32 skill) {
+  const FfProgress *g = ((FfTownCtx *)c)->p.progress;
+  for (i32 i = 0; i < FF_JOB_SKILL_COUNT; ++i)
+    if (ff_job_skills[i].id == skill) return g->skill[i];
+  return 0;
+}
+static i32 ff_town_qh_empty_slots(void *c) {
+  const FfPurse *bag = ((FfTownCtx *)c)->p.purse;
+  i32 n = 0;
+  for (u32 i = 0; i < FF_TOWN_BAG; ++i) n += !bag->item[i];
+  return n;
+}
+static b32 ff_town_qh_create_item(void *c, u32 item, i32 count) {
+  FfTownCtx *x = c;
+  if (!ff_town_create_item(x->p.purse, item, count)) return false;
+  ff_town_quest_effect(x, (FfQuestEffect){FF_FEED_ITEM, item, count});
+  return true;
+}
+static void ff_town_qh_remove_item(void *c, u32 item, i32 count) {
+  FfTownCtx *x = c;
+  FfItemSlots bag = ff_town_bag(x->p.purse);
+  i32 n = 0, limit = count < 0 ? 0x7fffffff : count;
+  for (u32 i = 0; item && i < bag.size && n < limit; ++i)
+    if (bag.item[i] == item) n += ff_slots_take(bag, i, limit - n);
+  if (n) ff_town_quest_effect(x, (FfQuestEffect){FF_FEED_ITEM, item, -n});
+}
+static b32 ff_town_qh_add_gold(void *c, i32 amount) {
+  FfTownCtx *x = c;
+  if (!ff_gold_add(&x->p.purse->penya, amount)) return false;
+  ff_town_quest_effect(x, (FfQuestEffect){FF_FEED_PENYA, 0, amount});
+  return true;
+}
+static void ff_town_qh_add_exp(void *c, i64 amount) { ff_town_quest_effect(c, (FfQuestEffect){FF_FEED_EXP, 0, amount}); }
+static void ff_town_qh_add_skill_points(void *c, i32 amount) { ff_town_quest_effect(c, (FfQuestEffect){FF_QUEST_PAY_SKILL, 0, amount}); }
+static u32 ff_town_qh_random(void *c, u32 bound) {
+  FfTownCtx *x = c;
+  return ff_town_roll(x->payment ? &x->payment->rng : &x->p.avatar->rng, bound);
+}
+static void ff_town_qh_event(void *c, CString kind, u32 quest, i32 a, i32 b) {
+  FfTownCtx *x = c;
+  if (cstr_equal(kind, "quest_begin") || cstr_equal(kind, "quest_state") || cstr_equal(kind, "quest_complete"))
+    ff_town_quest_effect(x, (FfQuestEffect){FF_FEED_QUEST, quest, cstr_equal(kind, "quest_begin") ? FF_QS_BEGIN : a});
+  // CreateItem failed: the item lies at the character's feet for it alone (m_idHolder, Mover.cpp:7495-7507)
+  if (cstr_equal(kind, "quest_item_no_space")) {
+    ff_town_roll(&x->p.avatar->rng, 360);  // SetAngle(xRandom(360)), :7506
+    ff_town_drop(x, (FfGround){.item = (u32)a, .amount = b, .holder = x->p.avatar->slot + 1, .pos = x->p.body->pos}, false);
+  }
+}
+static i32 ff_town_qh_tutorial(void *c) { return ((FfTownCtx *)c)->p.progress->tutorial; }
+
+static FfQuestHost ff_town_host(FfTownCtx *x) {
+  return (FfQuestHost){x, ff_town_qh_level, ff_town_qh_job, ff_town_qh_sex, ff_town_qh_gold, ff_town_qh_exp_percent,
+                       ff_town_qh_item_count, ff_town_qh_skill_level, ff_town_qh_empty_slots, ff_town_qh_create_item,
+                       ff_town_qh_remove_item, ff_town_qh_add_gold, ff_town_qh_add_exp, ff_town_qh_add_skill_points,
+                       ff_town_qh_random, ff_town_qh_event, ff_town_qh_tutorial};
+}
+
+
+static u32 ff_town_pack_max(u32 item) {
+  const FfItemProp *p = ff_item_prop(item);
+  return p ? (u32)p->pack_max : 1;
+}
+
+// CNpcChecker::IsCloseNpc (npchecker.cpp:56) for the NPC the request names: it offers the menu and stands in reach
+static b32 ff_town_npc_close(u32 npc, u32 menu, v3 at) {
+  if (npc >= FF_NPC_COUNT) return false;
+  const FfNpc *n = &ff_npcs[npc];
+  b32 offers = menu == FF_MMI_DIALOG;
+  for (u32 m = 0; m < n->menu_count && !offers; ++m) offers = ff_npc_menus[n->first_menu + m].id == menu;
+  return offers && v3_distancesq(n->position, at) < FF_TOWN_MENU_RANGE_SQ;
+}
+
+static b32 ff_town_quest_offered(u32 npc, u32 quest) {
+  if (npc >= FF_NPC_COUNT) return false;
+  const FfQuestSource *src = ff_quest_sources_of(ff_npcs[npc].key);
+  for (u32 i = 0; src && i < src->count; ++i)
+    if (ff_quest_source_ids[src->first + i] == quest) return true;
+  return false;
+}
+
+// CDPSrvr::OnBuyItem (DPSrvr.cpp:2802-2929): vendor, IsCloseNpc, the stock row the vendor sells (GetAtId), its
+// stack, what the Penya pays for (TID_GAME_LACKMONEY), then CreateItem (TID_GAME_LACKSPACE) before AddGold; shop
+// rate 1.0 and no tax
+static u32 ff_town_buy(FfTownCtx *x, u32 npc, u32 entry, i32 count) {
+  if (count < 1 || npc >= FF_NPC_COUNT) return FF_TID_INVALID;
+  if (!ff_town_npc_close(npc, FF_MMI_TRADE, x->p.body->pos)) return FF_TID_RANGE;
+  const FfShopItem *it = entry < ARRAY_SIZE(ff_shop_items) ? &ff_shop_items[entry] : NULL;
+  const FfItemProp *p = it && cstr_equal(it->npc, ff_npcs[npc].key) ? ff_item_prop(it->item) : NULL;
+  if (!p) return FF_TID_INVALID;
+  count = MIN(count, it->count);
+  i32 cost = MAX(1, (i32)p->cost);
+  count = MIN(count, x->p.purse->penya / cost);
+  if (count <= 0) return FF_TID_LACKMONEY;
+  if (!ff_town_create_item(x->p.purse, p->id, count)) return FF_TID_LACKSPACE;
+  x->p.purse->penya -= cost * count;
+  ff_town_feed(x->p.feed, FF_FEED_ITEM, p->id, count);
+  ff_town_feed(x->p.feed, FF_FEED_PENYA, 0, -cost * count);
+  return 0;
+}
+
+// The accepted swing keeps its right-hand item through the last marker, including an equip that would displace it.
+static u32 ff_town_locked_parts(const FfStride *t) {
+  return t->flags & FF_STRIDE_SWING ? 1u << FF_PARTS_RWEAPON : 0;
+}
+
+static FfItemsWearer ff_town_wearer(FfTownCtx *x) {
+  FfCharacter *c = x->p.character;
+  FfProgress *g = x->p.progress;
+  FfFighter f = ff_town_gear_fighter(c, g, x->p.gear);
+  FfItemsWearer w = {.level = c->level, .job = c->job, .sex = c->sex, .now = x->now,
+                     .locked_parts = ff_town_locked_parts(x->stride), .points = {&c->hp, &g->mp, &g->fp}};
+  ff_combat_max_pools(&f, &w.max_points[0], &w.max_points[1], &w.max_points[2]);
+  return w;
+}
+
+// ---------- the mover ----------
+
+// the 16 ms steps (player_motion.h) one 60 Hz tick spends: 25 in every 24 ticks, the same on the server and in the
+// owner's prediction
+static u32 ff_town_steps(NetTick tick) {
+  return tick ? (u32)((u64)tick * 25 / 24 - ((u64)tick - 1) * 25 / 24) : 1;
+}
+
+static FfMotion ff_town_motion(const FfBody *b, const FfStride *t) {
+  return (FfMotion){.pos = b->pos, .dest = t->dest, .angle = t->angle, .vy = t->vy, .move = t->move, .jump = t->jump,
+                    .turn = t->turn, .ground = t->ground, .walk = (t->flags & FF_STRIDE_WALK) != 0,
+                    .has_dest = (t->flags & FF_STRIDE_DEST) != 0, .dest_x = (t->flags & FF_STRIDE_DEST_X) != 0,
+                    .dest_z = (t->flags & FF_STRIDE_DEST_Z) != 0, .jump_latch = (t->flags & FF_STRIDE_LATCH) != 0,
+                    .locked = (t->flags & FF_STRIDE_LOCKED) != 0, .walk_key = (t->flags & FF_STRIDE_WALK_KEY) != 0};
+}
+
+static void ff_town_motion_keep(FfBody *b, FfStride *t, const FfMotion *m) {
+  b->pos = m->pos;
+  b->yaw = ff_motion_heading(m);
+  t->dest = m->dest, t->angle = m->angle, t->vy = m->vy, t->move = m->move, t->jump = m->jump, t->turn = m->turn;
+  t->ground = m->ground;
+  t->flags = (t->flags & (FF_STRIDE_SWING | FF_STRIDE_SWING_END | FF_STRIDE_SWING_SKILL)) |
+             (m->walk ? FF_STRIDE_WALK : 0) | (m->has_dest ? FF_STRIDE_DEST : 0) | (m->dest_x ? FF_STRIDE_DEST_X : 0) |
+             (m->dest_z ? FF_STRIDE_DEST_Z : 0) | (m->jump_latch ? FF_STRIDE_LATCH : 0) |
+             (m->locked ? FF_STRIDE_LOCKED : 0) | (m->walk_key ? FF_STRIDE_WALK_KEY : 0);
+}
+
+static FfSwing ff_town_swing_of(const FfStride *t) {
+  const FfMotionDef *clip = t->clip ? &ff_motion_defs[t->clip - 1] : NULL;
+  return (FfSwing){.active = (t->flags & FF_STRIDE_SWING) != 0, .end = (t->flags & FF_STRIDE_SWING_END) != 0,
+                   .skill = (t->flags & FF_STRIDE_SWING_SKILL) != 0, .old = t->old, .frame = t->frame, .last = t->last,
+                   .step = t->step, .pause = t->pause, .fired = t->fired, .marks = clip ? clip->marks : NULL,
+                   .mark_count = clip ? clip->mark_count : 0};
+}
+
+static void ff_town_swing_keep(FfStride *t, const FfSwing *w) {
+  t->flags = (t->flags & ~(FF_STRIDE_SWING | FF_STRIDE_SWING_END | FF_STRIDE_SWING_SKILL)) |
+             (w->active ? FF_STRIDE_SWING : 0) | (w->end ? FF_STRIDE_SWING_END : 0) | (w->skill ? FF_STRIDE_SWING_SKILL : 0);
+  t->old = w->old, t->frame = w->frame, t->last = w->last, t->step = w->step, t->pause = w->pause, t->fired = w->fired;
+  if (!w->active) t->clip = 0;
+}
+
+// a marker reached: the server's tick lands it. A network swing holds the hit-stop as ff_play_impact does for a
+// target it sends the strike for
+static b32 ff_town_contact(void *context) {
+  ++((FfStride *)context)->contacts;
+  return true;
+}
+
+// an accepted attack: the clip at its speed (CModel::SetMotion), and ATKn's STOP_TURN and STAND or a melee skill's
+// cleared move state, facing the target with movement locked (ActionMoverMsg.cpp:640-648, 682-687, 748-754)
+static void ff_town_swing_begin(FfStride *t, v3 at, v3 to, const FfMotionDef *clip, f32 speed, b32 skill) {
+  FfSwing w = ff_swing_start(clip->marks, clip->mark_count, clip->frames, clip->rate, speed, skill);
+  t->clip = (u32)(clip - ff_motion_defs) + 1;
+  ff_town_swing_keep(t, &w);
+  t->angle = ff_motion_angle(ff_motion_degree(at, to));
+  t->turn = 0;
+  t->flags |= FF_STRIDE_LOCKED;
+  if (t->jump == FF_JUMP_NONE) t->move = FF_MOVE_STAND;
+  t->started_clip[t->swings % FF_TOWN_SWINGS] = t->clip;
+  t->started_speed[t->swings % FF_TOWN_SWINGS] = speed;
+  ++t->swings;
+}
+
+// a REPLACE: standing still on the ground at the new place, nothing swung or followed
+static void ff_town_stand(FfStride *t) {
+  FfStride stand = {.angle = t->angle, .ground = 1, .flags = t->flags & FF_STRIDE_WALK, .click = t->click,
+                    .swings = t->swings, .contacts = t->contacts, .releases = t->releases};
+  mem_cpy(stand.started_clip, t->started_clip, sizeof stand.started_clip);
+  mem_cpy(stand.started_speed, t->started_speed, sizeof stand.started_speed);
+  *t = stand;
+}
+
+// ActionMoverState.cpp:802-849 dispatches the next ATKn against the held target without a new approach/range test.
+static b32 ff_town_chain(EcsWorld *world, FfStride *t, FfMotion *m, FfSwing *w, const FfCharacter *c,
+                         const FfProgress *g, const FfGear *gear) {
+  if (w->skill || t->combo < 0 || t->combo >= 3 || c->level < (t->combo == 0 ? 2 : t->combo == 1 ? 8 : 12) ||
+      c->hp <= 0 || m->jump != FF_JUMP_NONE || !ff_town_gear_hand(gear) || t->target >= FF_SPAWN_POPULATION) return false;
+  const FfTownMobs *ms = ecs_resource_get(world, FfTownMobs);
+  const FfMob *mob = ms ? ecs_component_get(world, ms->entity[t->target], FfMob) : NULL;
+  if (!mob || mob->state != FF_TOWN_MOB_ALIVE || mob->serial != t->serial) return false;
+  const FfJobSpec *j = &ff_job_specs[0];
+  CString token = (CString)(t->combo == 0 ? j->attack2_motion : t->combo == 1 ? j->attack3_motion : j->attack4_motion);
+  const FfMotionDef *clip = ff_model_motion_def(ff_player_type, ff_player_spec.id, token);
+  if (!clip || clip->duration <= 0 || clip->hit_time < 0) return false;
+  FfFighter fighter = ff_town_gear_fighter(c, g, gear);
+  ff_town_swing_begin(t, m->pos, mob->pos, clip, ff_combat_attack_speed(&fighter), false);
+  ++t->combo;
+  m->angle = t->angle, m->turn = 0, m->move = FF_MOVE_STAND;
+  *w = ff_town_swing_of(t);
+  ff_swing_hit(w, ff_town_contact, t);
+  ff_swing_advance(w);
+  return true;
+}
+
+// both sides, each tick: the avatar's mover in ff_play_step's order. The input's new destination is set (SetDestPos)
+// and a destination it dropped stops the mover (ProcessMoveArrival, MoverMove.cpp:250-254); then each 16 ms step runs
+// CMover::Process, the swing, and ControlPlayer's messages from the keys (WndWorld.cpp:8500-8557). A basic swing let go
+// still reads the marker its last advance crossed (ActionMoverState.cpp:953-954, 1080-1088). The server runs it for
+// every avatar, a client for the one it predicts
+ecs_system(ff_town_stride, EcsIn(FfInput), EcsInOut(FfBody), EcsInOut(FfStride), EcsOptional(NetPredicted),
+           EcsIn(FfCharacter), EcsIn(FfProgress), EcsIn(FfGear), EcsResIn(NetSimTime),
+           ecs_deps(EcsExternIn(FfMob), EcsExternIn(FfTownMobs))) {
+  NetTick tick = net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step);
+  u32 steps = ff_town_steps(tick);
+  for (i32 i = 0; i < it->count; i++) {
+    if (!net_predicted_simulate(ecs_sys_get_component_optional(NetPredicted, i), tick)) continue;
+    const FfInput *in = ecs_sys_get_component(FfInput, i);
+    FfBody *b = ecs_sys_get_component_mut(FfBody, i);
+    FfStride *t = ecs_sys_get_component_mut(FfStride, i);
+    FfMotion m = ff_town_motion(b, t);
+    FfSwing w = ff_town_swing_of(t);
+    if (!(in->keys & FF_KEY_DEST)) {
+      if (m.has_dest && m.jump == FF_JUMP_NONE) m.move = FF_MOVE_STAND;
+      m.has_dest = false;
+    } else if (in->click != t->click) {
+      t->click = in->click;
+      ff_motion_set_dest(&m, in->dest);
+    }
+    FfMotionInput keys = ff_motion_keys(in->keys & FF_KEY_AHEAD, in->keys & FF_KEY_BACK, in->keys & FF_KEY_LEFT,
+                                        in->keys & FF_KEY_RIGHT, in->keys & FF_KEY_WALK, in->keys & FF_KEY_JUMP);
+    keys.clear = (in->keys & FF_KEY_CLEAR) != 0;
+    for (u32 s = 0; s < steps; ++s) {
+      ff_motion_process(&m, ff_player_spec.speed, &ff_motion_world);
+      m.died = m.blocked = false;
+      if (ff_swing_step(&w, ff_town_contact, t) == FF_SWING_RELEASED) {
+        ++t->releases;
+        if (!w.skill && (!(in->keys & FF_KEY_CHAIN) ||
+            !ff_town_chain(it->world, t, &m, &w, ecs_sys_get_component(FfCharacter, i),
+                           ecs_sys_get_component(FfProgress, i), ecs_sys_get_component(FfGear, i))))
+          ff_swing_hit(&w, ff_town_contact, t);
+      }
+      keys.locked = (in->keys & FF_KEY_LOCKED) || w.active;
+      ff_motion_command(&m, keys);
+      keys.clear = false;
+    }
+    ff_town_motion_keep(b, t, &m);
+    ff_town_swing_keep(t, &w);
+  }
+}
+
+// ff_play_begin on the server: a live mob of that spawn in the weapon's or the skill's reach, no attack in progress,
+// and for Clean Hit its learned level, the character's level and the FP and MP it spends; the swing then runs on the
+// tick and each marker it reaches lands in ff_town_resolve
+static u32 ff_town_attack(FfTownCtx *x, u32 slot, u32 serial, u32 skill) {
+  if (slot >= FF_SPAWN_POPULATION || skill > 1) return FF_TID_INVALID;
+  const FfMob *m = ecs_component_get(x->world, x->mobs->entity[slot], FfMob);
+  if (!m || m->state != FF_TOWN_MOB_ALIVE || m->serial != serial) return FF_TID_TARGET;
+  FfCharacter *c = x->p.character;
+  FfStride *t = x->stride;
+  const FfSkillSpec *k = skill ? &ff_skill_specs[0] : NULL;
+  // a dead mover is in an action state, which refuses OBJMSG_ATKn (ActionMoverMsg.cpp:600-601); reach is the full 3D
+  // distance (Obj.cpp:794-815)
+  if (c->hp <= 0) return FF_TID_INVALID;
+  if (!ff_town_gear_hand(x->p.gear)) return FF_TID_HAND;
+  v3 at = x->p.body->pos;
+  if (!ff_combat_reach(at, m->pos, k ? k->reach : ff_job_specs[0].reach, ff_player_spec.radius, ff_mob_specs[m->spec].radius))
+    return FF_TID_RANGE;
+
+  // a skill's line again here: IntersectObjLine between the actor and the mob, both at +0.5 m (MoverMove.cpp:83-99,
+  // 168-182). The client refuses a blocked line with TID_GAME_BLOCKTARGETING before it sends anything, and the server
+  // drops it as silently as any other out-of-range request
+  if (k) {
+    v3 from = {at.x, at.y + .5f, at.z}, to = m->pos;
+    to.y += .5f;
+    f32 f;
+    if (ff_collision_line(from, to, &f)) return FF_TID_RANGE;
+  }
+  // an attack in progress or a jump refuses another (MoverMsg.cpp:427-445; WndWorld.cpp:6197-6205)
+  if ((t->flags & FF_STRIDE_SWING) || t->jump != FF_JUMP_NONE) return FF_TID_TOOFAST;
+  const FfMotionDef *clip =
+      ff_model_motion_def(ff_player_type, ff_player_spec.id, k ? (CString)k->motion : (CString)ff_job_specs[0].attack_motion);
+  if (!clip || clip->duration <= 0 || clip->hit_time < 0) return FF_TID_INVALID;
+  FfProgress *g = x->p.progress;
+  FfFighter f = ff_town_gear_fighter(c, g, x->p.gear);
+  i32 learned = 0;
+  if (k) {
+    for (i32 i = 0; i < FF_JOB_SKILL_COUNT; ++i) learned = ff_job_skills[i].id == k->id ? g->skill[i] : learned;
+    FfSkillSpec at_level = ff_combat_skill_at(k, learned);
+    if (!learned || c->level < k->level || g->fp < MAX(0, at_level.fp) || g->mp < MAX(0, at_level.mp)) return FF_TID_SKILL;
+    g->fp -= MAX(0, at_level.fp);
+    g->mp -= MAX(0, at_level.mp);
+  }
+  ff_town_swing_begin(t, at, m->pos, clip, k ? 1 : ff_combat_attack_speed(&f), k != NULL);
+  t->target = slot, t->serial = serial, t->skill = learned, t->combo = 0;
+  // the attacker's m_nAtkCnt = 1 on OBJMSG_ATK (ActionMoverMsg.cpp:685): IsAttackMode for ten seconds (Mover.cpp:9227-9233)
+  x->p.avatar->attack_mode = x->now + 10;
+  return 0;
+}
+
+// a live mob in this life, by its spawn slot
+static const FfMob *ff_town_live(const FfTownCtx *x, u32 slot, u32 serial) {
+  if (slot >= FF_SPAWN_POPULATION) return NULL;
+  const FfMob *m = ecs_component_get(x->world, x->mobs->entity[slot], FfMob);
+  return m && m->state == FF_TOWN_MOB_ALIVE && m->serial == serial ? m : NULL;
+}
+
+// the markers the swing reached since the last tick, each a hit on its mob if it still lives that life
+static void ff_town_contacts(FfTownCtx *x) {
+  FfStride *t = x->stride;
+  for (FfAvatar *a = x->p.avatar; a->contacts != t->contacts; ++a->contacts) {
+    if (!ff_town_live(x, t->target, t->serial) || x->fight->count == FF_TOWN_FIGHT) continue;
+    x->fight->hits[x->fight->count++] =
+        (FfTownHit){.avatar = x->self, .mob = t->target, .serial = t->serial, .skill = t->skill,
+                    .fighter = ff_town_gear_fighter(x->p.character, x->p.progress, x->p.gear)};
+  }
+  FfAvatar *a = x->p.avatar;
+  if (a->releases == t->releases) return;
+  a->releases = t->releases;
+  if (t->combo && (t->flags & FF_STRIDE_SWING)) a->attack_mode = x->now + 10;
+}
+
+// AddExperienceSolo for one enemy's part of fExpValue (Mover.cpp:6150): its share of all the damage, 70%, 40% or 10% at
+// one to two, three to four, five or more levels above the mob, capped at the level's nLimitExp (:6198-6222)
+static i64 ff_town_exp_share(i32 xp, i32 hit, i32 total, i32 level, i32 mob_level, i64 cap) {
+  if (hit <= 0 || total <= 0) return 0;
+  i32 gap = level - mob_level;
+  f32 fraction = gap <= 0 ? 1 : gap <= 2 ? .7f : gap <= 4 ? .4f : .1f;
+  return MIN((i64)((f32)xp * ((f32)hit / (f32)total) * fraction), cap);
+}
+
+typedef struct {
+  u32 item;
+  i32 amount;
+  b32 scatter;
+} FfTownDropRoll;
+
+// CMover::DropItem's one loop (Mover.cpp:7718-7934; nloop stays 1 with no party mode or SCR_GET buff): the level
+// gate xRandom(100) < nProbability, then the generator in order, propMoverEx's rows and then LoadDropEvent's level-range
+// rows (Project.cpp:3612-3654). Every row draws GetAt's xRandom(3000000000) (Project.cpp:171-200): DropGold heads it
+// and always passes (dwProbability 0xFFFFFFFF, :2862), then draws its amount and scales by nPenyaRate, nothing when that
+// is 0 (:7858-7866); a DropItem row drops below dwProbability with xRandom(dwNumber) + 1 of it, and the loop ends once
+// Maxitem counted rows have dropped (:7834-7853). Then each DropKind row (:7939-8072) picks one of its candidates,
+// draws an ability option 0-10 and tries it and every lower one against m_adwExpDropLuck scaled by dwCorrectionValue,
+// dropping one on the first pass; a RANK_SUPER mover stops after one. Ability options are not stored on items, here
+// or on DropItem rows; the draws are. Returns the count written to out, in drop order: Penya as item 0
+static u32 ff_town_loot(u64 *rng, i32 delta, const FfMobSpec *m, const FfMobDropSpec *rows, u32 row_count,
+                        const FfMobKindSpec *kinds, u32 kind_count, i32 spec, FfTownDropRoll *out) {
+  i32 chance = delta <= 1 ? 100 : delta == 2 ? 80 : delta <= 4 ? 60 : delta <= 7 ? 30 : 10;
+  i32 rate = delta <= 2 ? 100 : delta <= 4 ? 80 : delta <= 7 ? 65 : 50;
+  if ((i32)ff_town_roll(rng, 100) >= chance) return 0;
+  u32 n = 0;
+  ff_town_roll(rng, 3000000000u);
+  i32 amount = m->gold_min + (m->gold_max > m->gold_min ? (i32)ff_town_roll(rng, (u32)(m->gold_max - m->gold_min)) : 0);
+  amount = amount * rate / 100;
+  if (amount > 0) out[n++] = (FfTownDropRoll){.amount = amount, .scatter = true};
+  i32 number = 0;
+  for (u32 i = 0; i < row_count; ++i) {
+    const FfMobDropSpec *d = &rows[i];
+    if (d->spec != spec || ff_town_roll(rng, 3000000000u) >= d->probability) continue;
+    out[n++] = (FfTownDropRoll){.item = d->item, .amount = (i32)ff_town_roll(rng, (u32)d->count) + 1, .scatter = true};
+    // GenRandomOptItem on a weapon or armour: xRandom(i + 1) for the option and xRandom(3000000000) for its chance
+    // (Project.cpp:4530-4542); the option itself is not ported, its draws are
+    if (d->option && m->random_opts > 0) ff_town_roll(rng, (u32)m->random_opts), ff_town_roll(rng, 3000000000u);
+    number += d->counted;
+    if (number == m->max_item) break;
+  }
+  for (u32 i = 0; i < kind_count;) {
+    u32 first = i;
+    while (i < kind_count && kinds[i].spec == kinds[first].spec && kinds[i].kind == kinds[first].kind) ++i;
+    if (kinds[first].spec != spec) continue;
+    const FfMobKindSpec *c = &kinds[first + ff_town_roll(rng, i - first)];
+    b32 dropped = false;
+    for (i32 k = (i32)ff_town_roll(rng, 11); k >= 0 && !dropped; --k) {
+      // (DWORD)(m_adwExpDropLuck[..][k] * ((float)dwCorrectionValue / 100.0f)) (Mover.cpp:7985-7986); bUnique needs a
+      // party, which the town has none of
+      u32 chance = (u32)((f32)ff_luck_specs[c->luck * 11 + k].chance * ((f32)m->correction / 100.0f));
+      if (ff_town_roll(rng, 3000000000u) >= chance) continue;
+      out[n++] = (FfTownDropRoll){.item = c->item, .amount = 1, .scatter = false}; // Mover.cpp:8049-8052
+      if (c->option && m->random_opts > 0) ff_town_roll(rng, (u32)m->random_opts), ff_town_roll(rng, 3000000000u);
+      dropped = true;
+    }
+    if (m->kind_once && dropped) break;
+  }
+  return n;
+}
+
+// one avatar's part of a death, in AttackArbiter.cpp:786-791 order: its EXP share (SubExperience), then the drop if it is
+// the loot owner (DropItemByDied, rolled at the level the EXP left it), then the quest kill counters if it killed
+// (Mover.cpp:5288-5330)
+static void ff_town_die(FfTownCtx *x, const FfTownKill *k, i32 hit, b32 loot, b32 killer) {
+  const FfMobSpec *m = &ff_mob_specs[k->spec];
+  FfCharacter *c = x->p.character;
+  i32 level = c->level;
+  i64 share = ff_town_exp_share(m->xp, hit, k->total, c->level, m->level, ff_level_specs[c->level].cap);
+  if (share > 0) ff_town_gain(c, x->p.progress, x->p.feed, share);
+  if (loot) {
+    // the quest items first, by the drop owner's quests (QuestItemGenerator, Mover.cpp:7408-7525), then the generator
+    FfQuestHost host = ff_town_host(x);
+    for (u32 i = 0; i < FF_QUEST_DROP_COUNT; ++i) {
+      const FfQuestDrop *d = &ff_quest_drops[i];
+      if (d->mover != m->id) continue;
+      for (u32 j = 0; j < x->p.log->count; ++j) {
+        if (x->p.log->id[j] != d->quest) continue;
+        if (x->p.log->state[j] == d->state) ff_quest_roll_drop(&host, d);
+        break;
+      }
+    }
+    TempAllocator ta = tctx_temp_allocator_begin(NULL);
+    FfTownDropRoll *found = ALLOC_ARRAY(&ta.allocator, FfTownDropRoll, FF_MOBDROP_SPEC_COUNT + FF_MOBKIND_SPEC_COUNT + 1);
+    u32 n = ff_town_loot(&x->p.avatar->rng, c->level - m->level, m, ff_mobdrop_specs, FF_MOBDROP_SPEC_COUNT,
+                         ff_mobkind_specs, FF_MOBKIND_SPEC_COUNT, (i32)k->spec, found);
+    for (u32 i = 0; i < n; ++i) {
+      // bJJim: a RANK_SUPER or event mover's drop is anyone's (Mover.cpp:7797-7802, 7898-7902, 8027-8032)
+      ff_town_drop(x, (FfGround){.item = found[i].item, .amount = found[i].amount, .owner = m->unowned ? 0 : x->self,
+                                .pos = k->pos}, found[i].scatter);
+    }
+    tctx_temp_allocator_end(ta);
+  }
+  if (killer) {
+    FfQuestLog *l = x->p.log;
+    for (u32 i = 0; i < l->count; ++i) {
+      const FfQuestProp *q = ff_quest_prop(l->id[i]);
+      if (ff_quest_counts_kill(q, m->id, 0, l->kills0[i])) ++l->kills0[i];
+      if (ff_quest_counts_kill(q, m->id, 1, l->kills1[i])) ++l->kills1[i];
+    }
+  }
+  if (c->level > level) ff_town_pools(c, x->p.progress, x->p.gear, true);
+}
+
+// CUser::DoPickItem (User.cpp:7055) after CMover::IsLoot (MoverActEvent.cpp:2193-2236): a held item is only ever its
+// holder's; another's drop is refused for SEC(7) unless its owner has left the world. Party members are not ported
+static u32 ff_town_pickup(FfTownCtx *x, u32 serial) {
+  for (u32 i = 0; serial && i < x->ground->entity.len; ++i) {
+    EcsEntity e = x->ground->entity.items[i];
+    FfGround *g = e ? ecs_component_get_mut(x->world, e, FfGround) : NULL;
+    if (!g || g->serial != serial) continue;
+    if (g->expires < x->now) return FF_TID_INVALID;
+    // the mover reaches the CItem as it reaches any object (IsRangeObj, Obj.cpp:794-815) at the item's mesh radius, from
+    // where the server put it: the client draws it there and asks from the same reach (ff_play_coin_in_range)
+    f32 radius = g->item ? ff_equipment_ground_radius(g->item) : ff_equipment_gold_radius(g->amount);
+    if (!ff_combat_reach(x->p.body->pos, g->pos, 0, ff_player_spec.radius, radius)) return FF_TID_RANGE;
+    if (g->holder && g->holder != x->p.avatar->slot + 1) return FF_TID_PRIORITY;
+    b32 owned = g->owner && g->owner != x->self && ecs_component_get(x->world, g->owner, FfAvatar);
+    if (owned && x->now - g->dropped < FF_TOWN_LOOT_SECONDS) return FF_TID_PRIORITY;
+    if (g->item && !ff_town_create_item(x->p.purse, g->item, g->amount)) return FF_TID_LACKSPACE;
+    if (!g->item && !ff_gold_add(&x->p.purse->penya, g->amount)) return FF_TID_INVALID;
+    ff_town_feed(x->p.feed, g->item ? FF_FEED_ITEM : FF_FEED_PENYA, g->item, g->amount);
+    ecs_entity_destroy(x->world, e);
+    x->ground->entity.items[i] = 0;
+    return 0;
+  }
+  return FF_TID_INVALID;
+}
+
+// CDPSrvr::OnRevivalLodestar (DPSrvr.cpp:1059-1184) for Madrigal: only a dead character (IsDie, :1067), back at
+// the revival point with the pools at fRate 0.2 of their maxima (__S_9_ADD, :1096 and :1124-1133). The experience
+// SubDieDecExp takes (:1088) is not ported yet
+static u32 ff_town_revive(FfTownCtx *x) {
+  FfCharacter *c = x->p.character;
+  FfProgress *g = x->p.progress;
+  if (c->hp > 0) return FF_TID_INVALID;
+  FfFighter f = ff_town_gear_fighter(c, g, x->p.gear);
+  i32 hp, mp, fp;
+  ff_combat_max_pools(&f, &hp, &mp, &fp);
+  c->hp = (i32)(hp * 0.2f), g->mp = (i32)(mp * 0.2f), g->fp = (i32)(fp * 0.2f);
+  x->p.body->pos = ff_play_revival;
+  ff_town_stand(x->stride);
+  x->p.avatar->bank_npc = x->p.bank->open = 0;
+  ff_town_feed(x->p.feed, FF_FEED_REVIVED, 0, 0);
+  return 0;
+}
+
+// CDPSrvr::OnOpenBankWnd (DPSrvr.cpp:3198-3227) and OnConfirmBank (:3989-4038): a banker in reach and the PIN the
+// server keeps (0000 unless changed, 1. Database.sql:12539), then CUser::m_bBank holds the session at that banker
+static u32 ff_town_bank_open(FfTownCtx *x, u32 npc, u32 pin) {
+  if (!ff_town_npc_close(npc, FF_MMI_BANKING, x->p.body->pos)) return FF_TID_RANGE;
+  if (pin != x->p.avatar->bank_pin) return FF_TID_BANK_PIN;
+  x->p.avatar->bank_npc = x->p.bank->open = npc + 1;
+  return 0;
+}
+
+// a bank request's session: open at that banker and still in its reach
+static b32 ff_town_bank_session(FfTownCtx *x, u32 npc) {
+  return x->p.avatar->bank_npc && x->p.avatar->bank_npc == npc + 1 && ff_town_npc_close(npc, FF_MMI_BANKING, x->p.body->pos);
+}
+
+// __QuestBeginYes / __QuestEndComplete (ScriptHelper.cpp:756-880) may refuse after an earlier grant.
+static u32 ff_town_quest_request(FfTownCtx *x, const FfInput *in) {
+  if (!ff_town_npc_close(in->a, FF_MMI_DIALOG, x->p.body->pos)) return FF_TID_RANGE;
+  b32 begin = in->op == FF_REQ_QUEST_BEGIN;
+  const FfQuestProp *prop = ff_quest_prop(in->b);
+  if (!prop || (begin ? !ff_town_quest_offered(in->a, in->b) : !ff_quest_str_ieq(prop->end_character, ff_npcs[in->a].key)))
+    return FF_TID_QUEST_CONDITION;
+  TempAllocator ta = tctx_temp_allocator_begin(NULL);
+  FfQuests *quests = ALLOC(&ta.allocator, FfQuests);
+  FfQuestPayment *pay = ALLOC(&ta.allocator, FfQuestPayment);
+  FfTownCtx staged = *x;
+  staged.payment = pay, staged.p.purse = &pay->purse;
+  pay->purse = *x->p.purse, pay->rng = x->p.avatar->rng;
+  pay->effects = dyn_arr_new_alloc(&ta.allocator, FfQuestEffect, 4);
+  ff_town_quests_load(quests, x->p.log, ff_town_host(&staged));
+  u32 refused = FF_TID_QUEST_CONDITION;
+  if (begin ? ff_quest_begin_condition(quests, in->b) : ff_quest_end_condition(quests, in->b)) {
+    b32 ok = begin ? ff_quest_run(quests, in->b) : ff_quest_end(quests, in->b, false, ff_town_pack_max);
+    if (ok && ff_town_quests_store(quests, x->p.log)) {
+      *x->p.purse = pay->purse, x->p.avatar->rng = pay->rng;
+      i32 level = x->p.character->level;
+      for (u32 i = 0; i < pay->effects.len; ++i) ff_town_quest_effect(x, pay->effects.items[i]);
+      if (x->p.character->level > level) ff_town_pools(x->p.character, x->p.progress, x->p.gear, true);
+      refused = 0;
+    } else refused = FF_TID_QUEST_NOSPACE;
+  }
+  tctx_temp_allocator_end(ta);
+  return refused;
+}
+
+// one request, in the checks of its CDPSrvr handler; 0 when it happened, else the refusal
+static u32 ff_town_request(FfTownCtx *x, const FfInput *in) {
+  if (!ff_town_valid_payload(in)) return FF_TID_INVALID;
+  v3 at = x->p.body->pos;
+  switch (in->op) {
+  case FF_REQ_BUY: return ff_town_buy(x, in->a, in->b, (i32)in->d);
+  case FF_REQ_SELL: {
+    if (!ff_town_npc_close(in->a, FF_MMI_TRADE, at)) return FF_TID_RANGE;
+    u32 item = in->b < FF_TOWN_BAG ? x->p.purse->item[in->b] : 0;
+    i32 before = x->p.purse->penya, n = ff_slots_sell(ff_town_bag(x->p.purse), &x->p.purse->penya, in->b, (i32)in->c);
+    if (!n) return FF_TID_INVALID;
+    ff_town_feed(x->p.feed, FF_FEED_ITEM, item, -n);
+    ff_town_feed(x->p.feed, FF_FEED_PENYA, 0, x->p.purse->penya - before);
+    return 0;
+  }
+  case FF_REQ_USE: {
+    u32 item = in->a < FF_TOWN_BAG ? x->p.purse->item[in->a] : 0;
+    const FfItemProp *p = ff_item_prop(item);
+    if (!p || !ff_slots_use(ff_town_bag(x->p.purse), ff_town_worn(x->p.gear), x->p.purse->cool_until,
+                            x->p.purse->maintain_until, in->a, ff_town_wearer(x))) return FF_TID_CANNOT_EQUIP;
+    if (p->parts >= 0) ff_town_pools(x->p.character, x->p.progress, x->p.gear, false);
+    ff_town_feed(x->p.feed, p->parts >= 0 ? FF_FEED_EQUIP : FF_FEED_USED, item, p->parts);
+    return 0;
+  }
+  case FF_REQ_TAKE_OFF:
+    if (in->a < FF_TOWN_PARTS && (ff_town_locked_parts(x->stride) & (1u << in->a))) return FF_TID_CANNOT_EQUIP;
+    if (in->a >= FF_TOWN_PARTS || !x->p.gear->item[in->a] ||
+        !ff_slots_unequip(ff_town_bag(x->p.purse), ff_town_worn(x->p.gear), (i32)in->a)) return FF_TID_LACKSPACE;
+    ff_town_pools(x->p.character, x->p.progress, x->p.gear, false);
+    return 0;
+  // the bank: only the character's own slot of the account's three; the other two belong to characters this roster
+  // does not hold
+  case FF_REQ_BANK_PUT:
+    if (!ff_town_bank_session(x, in->a)) return FF_TID_BANK_CLOSED;
+    return in->b == 0 && ff_slots_bank_put(ff_town_bag(x->p.purse), ff_town_bank_bag(x->p.bank), in->c, (i32)in->d) ? 0 : FF_TID_INVALID;
+  case FF_REQ_BANK_GET:
+    if (!ff_town_bank_session(x, in->a)) return FF_TID_BANK_CLOSED;
+    return in->b == 0 && ff_slots_bank_get(ff_town_bag(x->p.purse), ff_town_bank_bag(x->p.bank), in->c, (i32)in->d) ? 0 : FF_TID_LACKSPACE;
+  // OnPutGoldBank and OnGetGoldBank (DPSrvr.cpp:3846, :3898)
+  case FF_REQ_BANK_PENYA:
+    if (!ff_town_bank_session(x, in->a)) return FF_TID_BANK_CLOSED;
+    return in->b == 0 && ff_gold_transfer(&x->p.purse->penya, &x->p.bank->penya[0], (i32)in->c) ? 0 : FF_TID_INVALID;
+  case FF_REQ_QUEST_BEGIN: case FF_REQ_QUEST_END:
+    return ff_town_quest_request(x, in);
+  case FF_REQ_ATTACK: {
+    u32 refused = ff_town_attack(x, in->a, in->b, in->c);
+    if (!refused) x->p.feed->accepted_attack = in->seq;
+    return refused;
+  }
+  case FF_REQ_STATS: {
+    // the words are OnModifyStatus's four ints (DPSrvr.cpp:10390)
+    FfProgress *g = x->p.progress;
+    i32 *const stat[FF_STAT_COUNT] = {&g->str, &g->sta, &g->dex, &g->intl};
+    const i64 add[FF_STAT_COUNT] = {(i32)in->a, (i32)in->b, (i32)in->c, (i32)in->d};
+    if (!ff_stats_spend(&g->stat_points, stat, add)) return FF_TID_INVALID;
+    ff_town_pools(x->p.character, g, x->p.gear, false);
+    return 0;
+  }
+  case FF_REQ_SKILLS: {
+    const i32 level[FF_TOWN_SKILLS] = {(i32)in->a, (i32)in->b, (i32)in->c, (i32)in->d};
+    FfProgress *g = x->p.progress;
+    if (!ff_skills_spend(g->skill, &g->skill_points, level, x->p.character->level)) return FF_TID_INVALID;
+    ff_town_pools(x->p.character, g, x->p.gear, false);
+    return 0;
+  }
+  // CDPSrvr::OnTutorialState (DPSrvr.cpp:11808-11824): the guide chapter the client reached, which v15 takes on the
+  // client's word once it is signed with the character's name. Here it only rises, and never past the last chapter
+  case FF_REQ_TUTORIAL:
+    if (in->a > FF_TOWN_TUTORIAL_MAX) return FF_TID_INVALID;
+    x->p.progress->tutorial = MAX(x->p.progress->tutorial, (i32)in->a);
+    return 0;
+  case FF_REQ_REVIVE: return ff_town_revive(x);
+  case FF_REQ_BANK_OPEN: return ff_town_bank_open(x, in->a, in->b);
+  // CDPSrvr::OnCloseBankWnd (DPSrvr.cpp:3253-3260)
+  case FF_REQ_BANK_CLOSE: x->p.avatar->bank_npc = x->p.bank->open = 0; return 0;
+  default: return FF_TID_INVALID;
+  }
+}
+
+#define FF_TOWN_PARTS_OF(i)                                                                                           \
+  ((FfTownParts){.body = ecs_sys_get_component_mut(FfBody, i), .gear = ecs_sys_get_component_mut(FfGear, i),        \
+                 .character = ecs_sys_get_component_mut(FfCharacter, i),                                            \
+                 .progress = ecs_sys_get_component_mut(FfProgress, i), .purse = ecs_sys_get_component_mut(FfPurse, i), \
+                 .bank = ecs_sys_get_component_mut(FfBank, i), .log = ecs_sys_get_component_mut(FfQuestLog, i),      \
+                 .feed = ecs_sys_get_component_mut(FfFeed, i),                                                       \
+                 .avatar = ecs_sys_get_component_mut(FfAvatar, i)})
+
+// server: the spawn regions' waves (ff_play_population, standing on the terrain where it has one)
+// and the corpses' end; the fight list starts each tick empty
+ecs_system(ff_town_mobs, EcsInOut(FfMob), EcsResInOut(FfTownMobs), EcsResInOut(FfTownFight), EcsResIn(NetSimTime)) {
+  FfTownMobs *ms = ecs_sys_get_resource_mut(FfTownMobs);
+  FfTownFight *fight = ecs_sys_get_resource_mut(FfTownFight);
+  fight->count = fight->kill_count = 0;
+  f64 now = (f64)net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step) / 60.0;
+  TempAllocator ta = tctx_temp_allocator_begin(NULL);
+  FfMob **by = ALLOC_ARRAY(&ta.allocator, FfMob *, FF_SPAWN_POPULATION);
+  for (i32 i = 0; i < it->count; i++) {
+    FfMob *m = ecs_sys_get_component_mut(FfMob, i);
+    if (m->slot < FF_SPAWN_POPULATION) by[m->slot] = m;
+    if (m->state == FF_TOWN_MOB_CORPSE && now >= m->died + FF_TOWN_CORPSE_SECONDS) m->state = FF_TOWN_MOB_EMPTY;
+  }
+  u32 base = 0;
+  for (i32 k = 0; k < FF_SPAWN_SPEC_COUNT; k++) {
+    const FfSpawnSpec *g = &ff_spawn_specs[k];
+    if (now >= ms->region_due[k]) {
+      ms->region_due[k] = now + 1 + (i32)(g->seconds * (50 + (i32)ff_town_roll(&ms->rng, 100)) / 100);
+      i32 avail = ms->half_wave[k] ? g->count / 2 : g->count;
+      ms->half_wave[k] = !ms->half_wave[k];
+      for (i32 j = 0; j < g->count; j++) avail -= by[base + j] && by[base + j]->state != FF_TOWN_MOB_EMPTY;
+      for (i32 j = 0; j < g->count && avail > 0; j++) {
+        FfMob *m = by[base + j];
+        if (!m || m->state != FF_TOWN_MOB_EMPTY) continue;
+        m->pos = (v3){g->xmin + (i32)ff_town_roll(&ms->rng, (u32)MAX(1, (i32)(g->xmax - g->xmin))), g->y,
+                      g->zmax - (i32)ff_town_roll(&ms->rng, (u32)MAX(1, (i32)(g->zmax - g->zmin)))};
+        flyff_world_height(m->pos.x, m->pos.z, &m->pos.y);
+        m->state = FF_TOWN_MOB_ALIVE;
+        m->hp = m->max_hp;
+        ++m->serial;
+        --avail;
+      }
+    }
+    base += (u32)g->count;
+  }
+  tctx_temp_allocator_end(ta);
+}
+
+// server: a CItem past its MIN(3) leaves the ground (CItem::Process, Item.cpp:553) before any pickup is weighed
+ecs_system(ff_town_ground, EcsResInOut(FfTownGround), EcsResIn(NetSimTime), ecs_deps(EcsExternIn(FfGround))) {
+  FfTownGround *ground = ecs_sys_get_resource_mut(FfTownGround);
+  f32 now = (f32)net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step) / 60.0f;
+  for (u32 i = 0; i < ground->entity.len; ++i) {
+    const FfGround *g = ground->entity.items[i] ? ecs_component_get(it->world, ground->entity.items[i], FfGround) : NULL;
+    if (!g || g->expires >= now) continue;
+    ecs_entity_destroy(it->world, ground->entity.items[i]);
+    ground->entity.items[i] = 0;
+  }
+}
+
+
+static void ff_town_ack(FfAvatar *a, FfFeed *feed, const FfInput *in, u32 refused) {
+  if (refused) ff_town_feed(feed, FF_FEED_REFUSED, refused, (i32)in->op);
+  else a->save_dirty = true;
+  a->applied = feed->ack = in->seq;
+  feed->refused = refused;
+}
+
+ecs_system(ff_town_arrival, EcsIn(FfBody), EcsInOut(FfAvatar), EcsInOut(FfBank), EcsInOut(FfQuestLog)) {
+  for (i32 i = 0; i < it->count; ++i) {
+    v3 pos = ecs_sys_get_component(FfBody, i)->pos;
+    u32 npc = ecs_sys_get_component(FfAvatar, i)->bank_npc;
+    if (npc && !ff_town_npc_close(npc - 1, FF_MMI_BANKING, pos)) {
+      ecs_sys_get_component_mut(FfAvatar, i)->bank_npc = 0;
+      ecs_sys_get_component_mut(FfBank, i)->open = 0;
+    }
+    const FfQuestLog *l = ecs_sys_get_component(FfQuestLog, i);
+    for (u32 j = 0; j < l->count; ++j) {
+      if (l->patrol[j] || !ff_quest_at_patrol(ff_quest_prop(l->id[j]), 1, (i32)pos.x, (i32)-pos.z)) continue;
+      ecs_sys_get_component_mut(FfQuestLog, i)->patrol[j] = 1;
+      ecs_sys_get_component_mut(FfAvatar, i)->save_dirty = true;
+    }
+  }
+}
+
+ecs_system(ff_town_markers, EcsInOut(FfAvatar), EcsInOut(FfStride), EcsInOut(FfCharacter), EcsInOut(FfProgress),
+           EcsInOut(FfGear), EcsResIn(FfTownMobs), EcsResInOut(FfTownFight), EcsResIn(NetSimTime), ecs_deps(EcsExternIn(FfMob))) {
+  f32 now = (f32)net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step) / 60.0f;
+  for (i32 i = 0; i < it->count; ++i) {
+    const FfAvatar *a = ecs_sys_get_component(FfAvatar, i);
+    const FfStride *t = ecs_sys_get_component(FfStride, i);
+    if (a->contacts == t->contacts && a->releases == t->releases) continue;
+    FfTownCtx x = {.world = it->world, .self = it->entities[i], .now = now, .mobs = ecs_sys_get_resource(FfTownMobs),
+                   .fight = ecs_sys_get_resource_mut(FfTownFight), .stride = ecs_sys_get_component_mut(FfStride, i),
+                   .p = {.avatar = ecs_sys_get_component_mut(FfAvatar, i), .character = ecs_sys_get_component_mut(FfCharacter, i),
+                         .progress = ecs_sys_get_component_mut(FfProgress, i), .gear = ecs_sys_get_component_mut(FfGear, i)}};
+    ff_town_contacts(&x);
+  }
+}
+
+ecs_system(ff_town_requests, EcsIn(FfInput), EcsInOut(FfAvatar), EcsInOut(FfBody), EcsInOut(FfStride), EcsInOut(FfGear),
+           EcsInOut(FfCharacter), EcsInOut(FfProgress), EcsInOut(FfPurse), EcsInOut(FfBank), EcsInOut(FfQuestLog),
+           EcsInOut(FfFeed), EcsResIn(NetSimTime), EcsResIn(FfTownMobs), ecs_deps(EcsExternIn(FfMob))) {
+  f32 now = (f32)net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step) / 60.0f;
+  for (i32 i = 0; i < it->count; ++i) {
+    const FfInput *in = ecs_sys_get_component(FfInput, i);
+    if (in->op == FF_REQ_PICKUP || !ff_town_requested(in, ecs_sys_get_component(FfAvatar, i)->applied)) continue;
+    FfTownCtx x = {.p = FF_TOWN_PARTS_OF(i), .world = it->world, .self = it->entities[i], .now = now,
+                   .mobs = ecs_sys_get_resource(FfTownMobs), .stride = ecs_sys_get_component_mut(FfStride, i)};
+    ff_town_ack(x.p.avatar, x.p.feed, in, ff_town_request(&x, in));
+  }
+}
+
+ecs_system(ff_town_pickups, EcsIn(FfInput), EcsInOut(FfAvatar), EcsInOut(FfFeed), EcsInOut(FfBody), EcsInOut(FfPurse),
+           EcsResIn(NetSimTime), EcsResInOut(FfTownGround), ecs_deps(EcsExternInOut(FfGround))) {
+  f32 now = (f32)net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step) / 60.0f;
+  for (i32 i = 0; i < it->count; ++i) {
+    const FfInput *in = ecs_sys_get_component(FfInput, i);
+    if (in->op != FF_REQ_PICKUP || !ff_town_requested(in, ecs_sys_get_component(FfAvatar, i)->applied)) continue;
+    FfTownCtx x = {.world = it->world, .self = it->entities[i], .now = now, .ground = ecs_sys_get_resource_mut(FfTownGround),
+                   .p = {.avatar = ecs_sys_get_component_mut(FfAvatar, i), .body = ecs_sys_get_component_mut(FfBody, i),
+                         .purse = ecs_sys_get_component_mut(FfPurse, i), .feed = ecs_sys_get_component_mut(FfFeed, i)}};
+    ff_town_ack(x.p.avatar, x.p.feed, in, ff_town_valid_payload(in) ? ff_town_pickup(&x, in->a) : FF_TID_INVALID);
+  }
+}
+
+// NEXT_TICK_RECOVERYSTAND (Mover.h:112); in attack mode its clock restarts instead (Mover.cpp:8384-8405).
+ecs_system(ff_town_recover, EcsInOut(FfAvatar), EcsInOut(FfCharacter), EcsInOut(FfProgress), EcsIn(FfGear), EcsResIn(NetSimTime)) {
+  f64 now = (f64)net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step) / 60.0;
+  for (i32 i = 0; i < it->count; ++i) {
+    const FfAvatar *a = ecs_sys_get_component(FfAvatar, i);
+    if (now < a->attack_mode) {
+      ecs_sys_get_component_mut(FfAvatar, i)->recovery_at = now + 3;
+      continue;
+    }
+    if (now < a->recovery_at) continue;
+    ecs_sys_get_component_mut(FfAvatar, i)->recovery_at = now + 3;
+    FfCharacter *c = ecs_sys_get_component_mut(FfCharacter, i);
+    if (c->hp <= 0) continue;
+    FfProgress *g = ecs_sys_get_component_mut(FfProgress, i);
+    FfFighter f = ff_town_gear_fighter(c, g, ecs_sys_get_component(FfGear, i));
+    i32 hp, mp, fp;
+    ff_combat_max_pools(&f, &hp, &mp, &fp);
+    ff_combat_recovery(&f, hp, mp, fp, &c->hp, &g->mp, &g->fp);
+    c->max_hp = hp;
+    ecs_sys_get_component_mut(FfAvatar, i)->save_dirty = true;
+  }
+}
+
+// one swing's damage, its dice drawn from the fight's one stream: Clean Hit at its learned level, or a basic hit
+static i32 ff_town_swing(FfTownFight *f, FfTownHit *h, const FfMobSpec *spec) {
+  h->fighter.seed = f->dice;
+  i32 damage = h->skill ? ff_combat_skill_damage(&h->fighter, &ff_skill_specs[0], h->skill, spec)
+                        : ff_combat_basic(&h->fighter, spec, false);
+  f->dice = h->fighter.seed;
+  return damage;
+}
+
+// ff_play_strike on the server: this tick's swings against each mob in request order, every one drawing from the one
+// advancing stream; each landed hit joins the mob's enemies, and a death records who it rewards
+ecs_system(ff_town_resolve, EcsInOut(FfMob), EcsInOut(FfMobEnemies), EcsResInOut(FfTownFight), EcsResIn(NetSimTime)) {
+  FfTownFight *f = ecs_sys_get_resource_mut(FfTownFight);
+  if (!f->count) return;
+  f64 now = (f64)net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step) / 60.0;
+  for (i32 i = 0; i < it->count; i++) {
+    FfMob *m = ecs_sys_get_component_mut(FfMob, i);
+    FfMobEnemies *e = ecs_sys_get_component_mut(FfMobEnemies, i);
+    for (u32 k = 0; k < f->count; k++) {
+      FfTownHit *h = &f->hits[k];
+      if (h->mob != m->slot || h->serial != m->serial || m->state != FF_TOWN_MOB_ALIVE) continue;
+      // the damage is what the mob had left at most before it is anyone's share (AttackArbiter.cpp:687-698), so the
+      // enemies' record and its total are the HP the hits took (OnAttacked :212-224, AddEnemy MoverAttack.cpp:1689)
+      i32 rolled = ff_town_swing(f, h, &ff_mob_specs[m->spec]);
+      i32 damage = MIN(rolled, m->hp);
+      // every resolved swing is an outcome the viewers see, a miss or a block to nothing included (ATTACK_INFO flags)
+      const FfAvatar *who = ecs_component_get(it->world, h->avatar, FfAvatar);
+      u32 at = m->strike_seq++ % FF_MOB_STRIKES;
+      m->strike_avatar[at] = who ? who->slot + 1 : 0, m->strike_damage[at] = damage, m->strike_flags[at] = h->fighter.flags;
+      if (!damage) continue;
+      if (e->serial != m->serial) *e = (FfMobEnemies){.serial = m->serial};
+      u32 n = 0;
+      while (n < FF_TOWN_ENEMIES && e->hit[n] && e->enemy[n] != h->avatar) ++n;
+      if (n < FF_TOWN_ENEMIES) e->enemy[n] = h->avatar, e->hit[n] += damage;
+      e->total += damage;
+      m->hp -= damage;
+      ++m->hits;
+      if (m->hp > 0) continue;
+      m->state = FF_TOWN_MOB_CORPSE;
+      m->died = (f32)now;
+      if (f->kill_count == FF_TOWN_FIGHT) continue;
+      // GetMaxEnemyHitID (Mover.cpp:4994-5005) walks m_idEnemies, a map by OBJID, keeping a strictly larger share: of
+      // equal shares the lowest OBJID wins, here the lowest avatar entity
+      FfTownKill *kill = &f->kills[f->kill_count++];
+      *kill = (FfTownKill){.killer = h->avatar, .loot = h->avatar, .spec = m->spec, .pos = m->pos, .total = e->total};
+      for (u32 j = 0, top = 0; j < FF_TOWN_ENEMIES; ++j) {
+        kill->enemy[j] = e->enemy[j], kill->hit[j] = e->hit[j];
+        if ((u32)e->hit[j] > top || (top && (u32)e->hit[j] == top && e->enemy[j] < kill->loot))
+          top = (u32)e->hit[j], kill->loot = e->enemy[j];
+      }
+    }
+  }
+}
+
+// server: each death's EXP to every enemy in range by its damage share, its drop and quest items to the top damage
+// dealer (the killer when that one has gone), its quest kill to the killer
+ecs_system(ff_town_credit, EcsInOut(FfAvatar), EcsInOut(FfBody), EcsInOut(FfGear), EcsInOut(FfCharacter),
+           EcsInOut(FfProgress), EcsInOut(FfPurse),
+           EcsInOut(FfBank), EcsInOut(FfQuestLog), EcsInOut(FfFeed), EcsResIn(FfTownFight), EcsResInOut(FfTownGround),
+           EcsResIn(NetSimTime), ecs_deps(EcsExternInOut(FfGround))) {
+  const FfTownFight *f = ecs_sys_get_resource(FfTownFight);
+  if (!f->kill_count) return;
+  f32 now = (f32)net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step) / 60.0f;
+  for (i32 i = 0; i < it->count; i++) {
+    EcsEntity self = it->entities[i];
+    for (u32 k = 0; k < f->kill_count; k++) {
+      const FfTownKill *kill = &f->kills[k];
+      i32 hit = 0;
+      for (u32 j = 0; j < FF_TOWN_ENEMIES; ++j) hit = kill->hit[j] > 0 && kill->enemy[j] == self ? kill->hit[j] : hit;
+      b32 killer = kill->killer == self;
+      b32 loot = kill->loot == self || (killer && !ecs_component_get(it->world, kill->loot, FfAvatar));
+      if (v3_distancesq(ecs_sys_get_component(FfBody, i)->pos, kill->pos) >= FF_TOWN_SHARE_RANGE * FF_TOWN_SHARE_RANGE) hit = 0;
+      if (!hit && !loot && !killer) continue;
+      FfTownCtx x = {.p = FF_TOWN_PARTS_OF(i), .world = it->world, .self = self, .now = now,
+                     .ground = ecs_sys_get_resource_mut(FfTownGround)};
+      ff_town_die(&x, kill, hit, loot, killer);
+      x.p.avatar->save_dirty = true;
+    }
+  }
+}
+
+ecs_system(ff_town_publish, EcsInOut(FfAvatar), EcsIn(FfBody), EcsIn(FfGear), EcsIn(FfCharacter), EcsIn(FfProgress),
+           EcsIn(FfPurse), EcsIn(FfBank), EcsIn(FfQuestLog), EcsResInOut(FfRoster), EcsResIn(FfTownSide)) {
+  FfRoster *roster = ecs_sys_get_resource_mut(FfRoster);
+  NetcodeServer *srv = ecs_sys_get_resource(FfTownSide)->srv;
+  for (i32 i = 0; i < it->count; ++i) {
+    const FfAvatar *a = ecs_sys_get_component(FfAvatar, i);
+    const FfBody *b = ecs_sys_get_component(FfBody, i);
+    if (srv) netcode_server_set_view(srv, a->connection, b->pos, 400.0f);
+    if (a->slot >= roster->count) continue;
+    FfTownSave *s = &roster->saves[a->slot];
+    s->body = *b;
+    if (!a->save_dirty) continue;
+    s->gear = *ecs_sys_get_component(FfGear, i), s->character = *ecs_sys_get_component(FfCharacter, i);
+    s->progress = *ecs_sys_get_component(FfProgress, i), s->purse = *ecs_sys_get_component(FfPurse, i);
+    s->bank = *ecs_sys_get_component(FfBank, i), s->bank.open = 0, s->quests = *ecs_sys_get_component(FfQuestLog, i);
+    s->rng = a->rng, s->bank_pin = a->bank_pin;
+    ecs_sys_get_component_mut(FfAvatar, i)->save_dirty = false;
+  }
+}
+
+// the slot of a saved character by its owner, or the roster's count when there is none
+static u32 ff_town_find(const FfRoster *r, u32 kind, const NetcodeIdentity *who, u64 guest) {
+  for (u32 k = 0; k < r->count; ++k) {
+    const FfTownSave *s = &r->saves[k];
+    if (s->kind != kind) continue;
+    if (kind == FF_TOWN_KEY_GUEST ? s->guest == guest
+                                  : cstr_equal_len((const char *)s->player, s->player_len, (const char *)who->player.value, (u32)who->player.len))
+      return k;
+  }
+  return r->count;
+}
+
+// a session's character: the saved one of that owner, else a new Vagrant in a free slot; 0 or why not
+static u32 ff_town_bind(FfRoster *r, u32 kind, const NetcodeIdentity *who, u64 guest, u32 connection, f64 now, u32 *out) {
+  u32 slot = ff_town_find(r, kind, who, guest);
+  if (slot < r->count && r->saves[slot].live) return FF_TID_BUSY;
+  if (slot == r->count) {
+    slot = 0;
+    while (slot < r->count && r->saves[slot].kind != FF_TOWN_KEY_NONE) ++slot;
+    if (slot == FF_TOWN_ROSTER) return FF_TID_FULL;
+    FfTownSave *s = &r->saves[slot];
+    ff_town_new(s);
+    s->kind = kind, s->guest = guest;
+    if (kind == FF_TOWN_KEY_PLAYER) s->player_len = (u32)who->player.len, mem_cpy(s->player, who->player.value, s->player_len);
+    u64 seed = 0;
+    if (!os_random_bytes(&seed, sizeof seed)) seed = guest ^ fnv1a_hash_64_n((const char *)s->player, s->player_len);
+    s->rng = seed | 1u;
+    r->count = MAX(r->count, slot + 1);
+  }
+  FfTownSave *s = &r->saves[slot];
+  if (s->relative) {
+    for (u32 k = 0; k < 4; ++k) s->purse.cool_until[k] = (f32)(now + s->purse.cool_until[k]);
+    for (u32 k = 0; k < 2; ++k) s->purse.maintain_until[k] = (f32)(now + s->purse.maintain_until[k]);
+    s->relative = false;
+  }
+  s->live = true, s->connection = connection;
+  *out = slot;
+  return 0;
+}
+
+// the avatar a bound session plays: every component of its saved character
+static void ff_town_spawn(EcsWorld *w, NetcodeServer *srv, const FfRoster *roster, u32 slot, u32 applied) {
+  const FfTownSave *s = &roster->saves[slot];
+  EcsEntity e = ecs_entity_create(w);
+  ecs_component_set(w, e, FfBody, s->body);
+  ecs_component_set(w, e, FfGear, s->gear);
+  ecs_component_set(w, e, FfCharacter, s->character);
+  ecs_component_set(w, e, FfProgress, s->progress);
+  ecs_component_set(w, e, FfPurse, s->purse);
+  FfBank bank = s->bank;
+  bank.open = 0, bank.locked = s->bank_pin != 0;
+  ecs_component_set(w, e, FfBank, bank);
+  ecs_component_set(w, e, FfQuestLog, s->quests);
+  ecs_component_set(w, e, FfFeed, {.ack = applied});
+  FfBody body = s->body;
+  FfStride stride = {0};
+  FfMotion m = ff_motion_start(body.pos, body.yaw);
+  ff_town_motion_keep(&body, &stride, &m);
+  ecs_component_set(w, e, FfStride, stride);
+  ecs_component_set(w, e, FfInput, {.seq = applied});
+  ecs_component_set(w, e, FfAvatar, {.connection = s->connection, .slot = slot, .applied = applied, .rng = s->rng,
+                                     .bank_pin = s->bank_pin});
+  ecs_component_set(w, e, NetGhost, {.type = NET_GHOST_ID(FfAvatarGhost), .owner = NET_OWNER(s->connection)});
+  if (srv) netcode_server_set_view(srv, s->connection, s->body.pos, 400.0f);
+  log_info("Flaris: connection % plays character % (level %, % Penya)", fmt_u32(s->connection), fmt_u32(slot),
+           fmt_i32(s->character.level), fmt_i32(s->purse.penya));
+}
+
+// a connection that has no character yet: it names its guest key, or hears why it cannot play
+static void ff_town_session(EcsWorld *w, u32 connection, u32 refused) {
+  EcsEntity e = ecs_entity_create(w);
+  ecs_component_set(w, e, FfSession, {.state = refused ? FF_SESSION_REFUSED : FF_SESSION_PENDING, .refused = refused});
+  ecs_component_set(w, e, FfInput, {0});
+  ecs_component_set(w, e, FfAvatar, {.connection = connection});
+  ecs_component_set(w, e, NetGhost, {.type = NET_GHOST_ID(FfSessionGhost), .owner = NET_OWNER(connection)});
+  if (refused) log_warn("Flaris: connection % cannot play (reason %)", fmt_u32(connection), fmt_u32(refused));
+}
+
+// server: a verified player plays its character at once; anyone else first names a guest key
+ecs_system(ff_town_join, EcsIn(NetConnection), EcsWith(NetConnectionJoined), EcsResInOut(FfRoster), EcsResIn(FfTownSide),
+           EcsResIn(NetSimTime)) {
+  FfRoster *roster = ecs_sys_get_resource_mut(FfRoster);
+  NetcodeServer *srv = ecs_sys_get_resource(FfTownSide)->srv;
+  f64 now = (f64)net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step) / 60.0;
+  for (i32 i = 0; i < it->count; i++) {
+    const NetConnection *c = ecs_sys_get_component(NetConnection, i);
+    NetcodeIdentity who = {0};
+    if (!srv || !netcode_server_identity(srv, c->id, &who) || !who.player.len) {
+      ff_town_session(it->world, c->id, 0);
+      continue;
+    }
+    u32 slot = 0, refused = ff_town_bind(roster, FF_TOWN_KEY_PLAYER, &who, 0, c->id, now, &slot);
+    if (refused) ff_town_session(it->world, c->id, refused);
+    else ff_town_spawn(it->world, srv, roster, slot, 0);
+  }
+}
+
+// server: a waiting session's FF_REQ_GUEST binds the character saved under that key, or a new one
+ecs_system(ff_town_claim, EcsIn(FfInput), EcsIn(FfAvatar), EcsInOut(FfSession), EcsResInOut(FfRoster), EcsResIn(FfTownSide),
+           EcsResIn(NetSimTime)) {
+  FfRoster *roster = ecs_sys_get_resource_mut(FfRoster);
+  NetcodeServer *srv = ecs_sys_get_resource(FfTownSide)->srv;
+  f64 now = (f64)net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step) / 60.0;
+  for (i32 i = 0; i < it->count; i++) {
+    const FfInput *in = ecs_sys_get_component(FfInput, i);
+    FfSession *session = ecs_sys_get_component_mut(FfSession, i);
+    if (session->state != FF_SESSION_PENDING || !ff_town_requested(in, 0) || in->op != FF_REQ_GUEST) continue;
+    u32 connection = ecs_sys_get_component(FfAvatar, i)->connection;
+    u64 guest = ff_town_valid_payload(in) ? ((u64)in->b << 32 | in->a) : 0;
+    u32 slot = 0, refused = guest ? ff_town_bind(roster, FF_TOWN_KEY_GUEST, NULL, guest, connection, now, &slot) : FF_TID_KEY;
+    if (refused) {
+      session->state = FF_SESSION_REFUSED, session->refused = refused;
+      log_warn("Flaris: connection % cannot play (reason %)", fmt_u32(connection), fmt_u32(refused));
+      continue;
+    }
+    ff_town_spawn(it->world, srv, roster, slot, in->seq);
+    ecs_entity_destroy(it->world, it->entities[i]);
+  }
+}
+
+// server: a leaving connection's character is already saved by the tick; it is written at the next frame. The
+// netcode destroys the ghosts the connection owned
+ecs_system(ff_town_leave, EcsIn(NetConnection), EcsWith(NetConnectionLeft), EcsResInOut(FfRoster)) {
+  FfRoster *roster = ecs_sys_get_resource_mut(FfRoster);
+  for (i32 i = 0; i < it->count; i++) {
+    const NetConnection *c = ecs_sys_get_component(NetConnection, i);
+    for (u32 k = 0; k < roster->count; ++k) {
+      FfTownSave *s = &roster->saves[k];
+      if (!s->live || s->connection != c->id) continue;
+      s->live = false, roster->due = true;
+      log_info("Flaris: connection % left; character % kept (level %, % Penya)", fmt_u32(c->id), fmt_u32(k),
+               fmt_i32(s->character.level), fmt_i32(s->purse.penya));
+    }
+  }
+}
+
+// both worlds' simulate: the server joins, spawns, moves and ticks avatars, resolves their swings and credits the
+// deaths; a client predicts its own avatar's mover
+static void ff_town_schedule(EcsWorld *w, b32 server) {
+  if (server) {
+    ecs_schedule_single(w, ff_town_leave);  // release roster slots
+    ecs_schedule_single(w, ff_town_join);   // assign identities and create ghosts
+    ecs_schedule_single(w, ff_town_claim);  // claim each saved character once
+    ecs_schedule_single(w, ff_town_mobs);   // advance the shared spawn waves
+    ecs_schedule_single(w, ff_town_ground); // expire the ground registry before pickups
+  }
+  ecs_schedule(w, ff_town_stride);
+  if (!server) return;
+  ecs_schedule(w, ff_town_arrival);
+  ecs_schedule_single(w, ff_town_markers); // append reached markers in order before a request can change its target
+  ecs_schedule(w, ff_town_requests);
+  ecs_schedule_single(w, ff_town_pickups); // award each ground entity to only one claimant
+  ecs_schedule(w, ff_town_recover);
+  ecs_schedule_single(w, ff_town_resolve); // one ordered damage ledger and dice stream
+  ecs_schedule_single(w, ff_town_credit);  // create the deaths' ground entities in reward order
+  ecs_schedule_single(w, ff_town_publish); // consolidate dirty avatars into the shared roster and connection views
+}
+
+// --roster <file>, else roster.bin in this user's app data for the game, else beside the process
+static CString ff_town_roster_path(u32 argc, const char *const *argv, Allocator *a) {
+  for (u32 i = 0; i + 1 < argc; ++i)
+    if (cstr_equal((CString)argv[i], "--roster")) return str_to_cstr(str_format(a, "%", fmt_cstr((CString)argv[i + 1])), a);
+  char *dir = ALLOC_ARRAY(a, char, 1024);
+  u32 n = os_app_data_dir("flaris", dir, 1000);
+  CString path = n ? str_to_cstr(str_format(a, "%/roster.hzt", fmt_cstr(dir)), a) : "flaris-roster.hzt";
+  CString legacy = n ? str_to_cstr(str_format(a, "%/roster.bin", fmt_cstr(dir)), a) : "flaris-roster.bin";
+  if (!os_file_exists(path) && !os_file_exists(ff_town_beside(path, ".bak", a)) &&
+      (os_file_exists(legacy) || os_file_exists(ff_town_beside(legacy, ".bak", a)))) return legacy;
+  return path;
+}
+
+// the server world's resources and its mobs: one ghost per spawn slot, empty until its region's first wave
+static b32 ff_town_server_init(EcsWorld *w, Allocator *al, CString roster_path) {
+  if (!ff_coll_ready) ff_collision_init();
+  ecs_resource_set(w, FfRoster, {.saves = ALLOC_ARRAY(al, FfTownSave, FF_TOWN_ROSTER), .path = roster_path});
+  if (!ff_town_roster_read(ecs_resource_get_mut(w, FfRoster), al)) return false;
+  ecs_resource_set(w, FfTownSide, {0});
+  u32 dice = 0x5eed5eedu;
+  os_random_bytes(&dice, sizeof dice);
+  ecs_resource_set(w, FfTownFight, {.dice = dice});
+  EcsEntity *entity = ALLOC_ARRAY(al, EcsEntity, FF_SPAWN_POPULATION);
+  u32 slot = 0;
+  for (i32 k = 0; k < FF_SPAWN_SPEC_COUNT; k++) {
+    const FfSpawnSpec *g = &ff_spawn_specs[k];
+    for (i32 j = 0; j < g->count; j++, slot++) {
+      entity[slot] = ecs_entity_create(w);
+      ecs_component_set(w, entity[slot], FfMob, {.pos = {g->x, g->y, g->z}, .slot = slot, .spec = (u32)g->spec,
+                                                .max_hp = ff_mob_specs[g->spec].hp});
+      ecs_component_set(w, entity[slot], FfMobEnemies, {0});
+      ecs_component_set(w, entity[slot], NetGhost, {.type = NET_GHOST_ID(FfMobGhost)});
+    }
+  }
+  ecs_resource_set(w, FfTownMobs, {.entity = entity, .rng = 0x6d6f6273ull});
+  ecs_resource_set(w, FfTownGround, {.entity = dyn_arr_new_alloc(al, EcsEntity, 64)});
+  return true;
+}
+
+// server, main lane after the simulate stage: the roster to disk when a character left, every half minute while
+// anyone plays, and again after a failed write
+static void ff_town_server_frame(EcsWorld *w) {
+  FfRoster *r = ecs_resource_get_mut(w, FfRoster);
+  const NetSimTime *time = ecs_resource_get(w, NetSimTime);
+  if (!r || !time || !r->path || r->broken) return;
+  f64 now = (f64)net_sim_tick(time, 0) / 60.0;
+  b32 live = false;
+  for (u32 i = 0; i < r->count && !live; ++i) live = r->saves[i].live;
+  if ((r->due || (live && now >= r->saved_at + FF_TOWN_ROSTER_SECONDS)) && now >= r->retry_at) ff_town_roster_write(r, now);
+}
+
+// server, main lane at exit: every character to disk, then the roster's lock is let go
+static void ff_town_server_shutdown(EcsWorld *w) {
+  FfRoster *r = ecs_resource_get_mut(w, FfRoster);
+  const NetSimTime *time = ecs_resource_get(w, NetSimTime);
+  if (!r) return;
+  for (u32 i = 0; i < r->count; ++i) r->saves[i].live = false;
+  if (r->path && !r->broken) ff_town_roster_write(r, time ? (f64)net_sim_tick(time, 0) / 60.0 : r->saved_at);
+  if (r->lock.handle) os_file_lock_release(&r->lock);
+}
+
+#endif

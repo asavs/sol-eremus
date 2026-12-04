@@ -44,7 +44,7 @@ static f32 ff_interact_model(EcsWorld *ecs, RendererState *renderer, const FfMod
 }
 
 static FfPick ff_interact_pick(FfPlay *p, EcsWorld *ecs, RendererState *renderer,
-                               v3 origin, v3 dir, f32 limit) {
+                               v3 origin, v3 dir, f32 limit, const v3 *ground_hit) {
   FfPick result = {.mob=-1};
   for (u32 i=0; i<p->count; i++) {
     FfPlayMob *m = p->mobs+i;
@@ -57,6 +57,11 @@ static FfPick ff_interact_pick(FfPlay *p, EcsWorld *ecs, RendererState *renderer
     f32 t = ff_interact_model(ecs,renderer,&c->model,origin,dir,limit);
     if (t < limit) { result = (FfPick){.mob=-1,.coin=c->serial}; limit = t; }
   }
+  if (ground_hit && result.mob < 0 && !result.coin)
+    for (FfPlayCoin *c=p->coins; c; c=c->next) {
+      f32 d = p->remote ? v3_distancesq(*ground_hit,c->pos) : ff_play_xz(*ground_hit,c->pos);
+      if (ff_play_coin_live(p,c) && d < .8f*.8f) { result.coin = c->serial; break; }
+    }
   return result;
 }
 
@@ -212,9 +217,9 @@ static b32 ff_play_step(FfPlay *p, FfInteraction *i, FfMotion *m, FfMotionInput 
   // ProcessMoveArrival returned before any TURNMOVE: the move state runs as it was, the destination kept
   b32 follow = m->has_dest;
   if (arrival == FF_ARRIVE_HOLD) m->has_dest = false;
-  ff_motion_process(m, speed, w);
+  if (!p->remote) ff_motion_process(m, speed, w);
   if (arrival == FF_ARRIVE_HOLD) m->has_dest = follow;
-  p->jumping = m->jump != FF_JUMP_NONE;
+  if (!p->remote) p->jumping = m->jump != FF_JUMP_NONE;
   p->chain = held || i->mode == FF_INTERACT_AUTO;
   i32 focus = p->target;
   ff_play_tick(p, ecs, assets, m->pos, FF_STEP_SECONDS);
@@ -226,7 +231,7 @@ static b32 ff_play_step(FfPlay *p, FfInteraction *i, FfMotion *m, FfMotionInput 
     ff_interact_cancel(i);
   }
   ff_play_face(p, m);
-  b32 died = m->died && p->hp > 0;
+  b32 died = !p->remote && m->died && p->hp > 0;
   m->died = false;
   if (died) {
     p->hp = 0;
@@ -262,7 +267,7 @@ static b32 ff_play_step(FfPlay *p, FfInteraction *i, FfMotion *m, FfMotionInput 
     m->locked = in.locked;
     if (in.clear) m->has_dest = false;
   }
-  p->jumping = m->jump != FF_JUMP_NONE;
+  if (!p->remote) p->jumping = m->jump != FF_JUMP_NONE;
   return died;
 }
 #endif

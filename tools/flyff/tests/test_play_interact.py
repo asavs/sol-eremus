@@ -16,7 +16,7 @@ class PlayInteractTests(unittest.TestCase):
             root = Path(tmp)
             (root / "private").mkdir()
             (root / "private/play.inc").write_text(_fixture())
-            for name in ("play_sim.h", "player_motion.h", "play_interact.h"):
+            for name in ("play_data.h", "combat.h", "play_sim.h", "player_motion.h", "play_interact.h"):
                 shutil.copyfile(ROOT / "src/flyff" / name, root / name)
             subprocess.run(["cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-Wno-unused-function",
                             "-isystem", str(ROOT / "hz/src"), "-I", str(root),
@@ -26,6 +26,9 @@ class PlayInteractTests(unittest.TestCase):
 
     def test_click_targeting_and_loot(self):
         self.run_probe()
+
+    def test_replicated_gold_and_item_keep_the_server_height_when_local_terrain_loads(self):
+        self.run_probe("drop")
 
     def test_coarse_and_fine_render_frames_step_identically(self):
         # ff_play_step at 16, 80 and 160 ms render frames with W pressed at 0.83 s, off every render boundary: identical
@@ -98,5 +101,6 @@ def _fixture():
     levels = [authored("Level", xp=30+i, cap=25, points=3) for i in range(61)]
     rows = dict(Mob=[mob], Spawn=groups, Job=[job, dict(job, id=33, item_id=404)],
                 Skill=[skill, dict(skill, id=253, level=28)],
+                SkillRank=[authored("SkillRank", skill=251, rank=1, min=16, max=21, fp=8, mp=1)],
                 Level=levels, Player=[authored("Player", id=55, radius=.5, speed=.1)])
     return _emit(rows, [(12, 0, -49), (14, 0, -53)])

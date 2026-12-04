@@ -211,7 +211,8 @@ class Authored:
                 "tokens": ["AddAttribute", "(", "1", ",", "7000", ",", "171", ",", "217", ",", "344", ")"],
             },
         )
-        items = [(item, {"dwAttackRange": "AR_SHORT", "dwAbilityMin": 5, "dwAbilityMax": 9}, {})]
+        items = [(item, {"dwAttackRange": "AR_SHORT", "dwAbilityMin": 5, "dwAbilityMax": 9}, {}),
+                 (ref("item", "II_AUTHORED", 94001), {"dwItemKind1": "IK1_GENERAL"}, {})]
         skills, ranks, jobs = [], [], []
         for i, (job, weapon, kind, skill, region) in enumerate(
             [
@@ -236,6 +237,7 @@ class Authored:
                         "dwLimitLevel1": 1 + i,
                         "dwAddSkillMin": None,
                         "dwAddSkillMax": None,
+                        "dwWeaponType": "WT_MELEE",
                     },
                     {"dwItemJob": j},
                 )
@@ -304,6 +306,8 @@ class Authored:
             },
         )
         table("propItem.txt", "items", sheet(items))
+        table("propDropEvent.inc", "eventDrops", {"tokens": []})
+        table("except.txt", "regionalExceptions", {"records": []})
         table("propSkill.txt", "skills", sheet(skills))
         table("propSkillAdd.csv", "skillRanks", sheet(ranks))
         table(
@@ -316,7 +320,30 @@ class Authored:
         )
 
     def catalog(self, name):
-        return {"worlds": self.worlds, "models": self.models}[name]
+        drops = {
+            "probabilityDenominator": 3000000000,
+            "dropLuck": {"rows": [[0] * 11 for _ in range(122)]},
+            "randomOptions": {"options": [], "indexByLevel": [-1] * 160},
+            "rates": {"itemDropRate": 1.0, "goldDropRate": 1.0, "monsterItemDropRate": 1.0, "monsterPenyaRate": 1.0},
+            "monsters": {
+                "931": {
+                    "symbol": "MI_AUTHORED",
+                    "level": 6,
+                    "rank": "RANK_LOW",
+                    "correctionValue": 25,
+                    "maxItem": 2,
+                    "gold": {"min": 21, "max": 31},
+                    "items": [{"item": {"id": 94001, "symbol": "II_AUTHORED"}, "probability": 300000000, "level": 0, "count": -1}],
+                    "kinds": [
+                        {"kind3": "IK3_AXE", "minRare": 1, "maxRare": 4, "candidates": []},
+                        {"kind3": "IK3_SWD", "minRare": 1, "maxRare": 4, "candidates": [
+                            {"id": 94001, "symbol": "II_AUTHORED", "itemLevel": 3, "rare": 2, "kind1": "IK1_GENERAL"}]},
+                    ],
+                    "questItems": [],
+                }
+            },
+        }
+        return {"worlds": self.worlds, "models": self.models, "tables": {"drops": drops}}[name]
 
     def json(self, key):
         return self.docs[key]
@@ -332,6 +359,10 @@ class PlayDataTests(unittest.TestCase):
         updated, text = prepare_play(self.pack, self.select)
         self.assertEqual(before, self.select)
         self.assertEqual(updated["focus_gltf"], [31, 7, -41])
+        # Maxitem and the DropItem rows from the drop table; dwNumber -1 is one drop that Maxitem does not count
+        self.assertIn(".max_item=2", text)
+        self.assertIn("{.item=94001u,.probability=300000000u,.spec=0,.count=1,.counted=0,.option=0}", text)
+        self.assertIn("{.item=94001u,.spec=0,.kind=0,.luck=2,.option=0}", text)
         self.assertTrue(set(MOTIONS) <= set(updated["model_motions"]["47:931"]))
         self.assertEqual(updated["motions"], updated["model_motions"][self.select["player"]])
         self.assertTrue(

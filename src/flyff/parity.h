@@ -24,6 +24,9 @@ static void ff_par_rect(StringBuilder *b, FfAppletRect r) {
 static const char *ff_par_applet_symbol(i32 id) {
   // M opens APP_MAP (228), which shows the full-screen CWorldMap and is itself never a visible window
   if (id == 228) return "CWorldMap";
+  // the client names these APP_SHOP_ and APP_CONFIRM_BUY_ (aliases of APP_SHOPEX and APP_CONFIRM_BUYEX)
+  if (id == FF_APP_SHOP) return "APP_SHOP_";
+  if (id == FF_APP_CONFIRM_BUY) return "APP_CONFIRM_BUY_";
   i32 slot = ff_applet_slot(id);
   return slot >= 0 ? ff_applet_windows[slot].symbol : NULL;
 }
@@ -34,9 +37,176 @@ static void ff_par_list(StringBuilder *b, b32 *first, const char *v) {
   *first = false;
 }
 
+// a quest by its QUEST_* symbol, or its id as a string for the request-box quests that have none
+static void ff_par_quest(StringBuilder *b, u32 id) {
+  const FfQuestProp *p = ff_quest_prop(id);
+  if (p && p->symbol && p->symbol[0]) ff_par_str(b, p->symbol);
+  else sb_append_format(b, "\"%\"", fmt_u32(id));
+}
+
 static void ff_par_line(StringBuilder *b) {
   log_info("Flaris: parity %", fmt_cstr(sb_get(b)));
   sb_clear(b);
+}
+
+static void ff_par_item_map(StringBuilder *b, const FfItemContainer *c) {
+  sb_append_char(b, '{');
+  b32 first = true;
+  for (u32 i = 0; i < c->size; ++i) {
+    u32 item = c->slots[i].item;
+    if (!item || ff_items_find(c, item) != (i32)i) continue;
+    ff_par_list(b, &first, ff_item_prop(item)->symbol);
+    sb_append_format(b, ":%", fmt_i32(ff_items_count(c, item)));
+  }
+  sb_append_char(b, '}');
+}
+
+static void ff_par_target(StringBuilder *b, b32 *first, const char *name, FfAppletRect r) {
+  if (r.w <= 0 || r.h <= 0 || sb_remaining(b) < 120) return;
+  ff_par_list(b, first, name);
+  sb_append_char(b, ':');
+  ff_par_rect(b, r);
+}
+
+// trace-schema.md 3.2-3.8: bag, equipment, bank, shop, taskbar item slots and the item events, plus the
+// screen rects the runner aims its item inputs at
+static void ff_parity_items(FlyffRuntime *s, StringBuilder *b, f32 cw, f32 ch) {
+  Allocator ta = tctx_temp_allocator(NULL);
+  const FfItemUi *u = &s->items;
+  const FfApplets *a = &s->applets;
+  sb_append(b, "inventory {\"bag\":");
+  ff_par_item_map(b, &u->items.bag);
+  sb_append(b, ",\"slots\":[");
+  b32 first = true;
+  for (u32 i = 0; i < u->items.bag.size; ++i) {
+    const FfItemElem *e = &u->items.bag.slots[i];
+    if (!e->item) continue;
+    sb_append_format(b, "%[%,", fmt_cstr(first ? "" : ","), fmt_u32(i));
+    ff_par_str(b, ff_item_prop(e->item)->symbol);
+    sb_append_format(b, ",%,%]", fmt_i32(e->count), fmt_i32(e->hitpoint));
+    first = false;
+  }
+  sb_append(b, "]}");
+  ff_par_line(b);
+
+  sb_append(b, "equipment {\"parts\":{");
+  first = true;
+  for (u32 i = 0; i < FF_PARTS_MAX; ++i) {
+    ff_par_list(b, &first, ff_parts_names[i]);
+    sb_append_char(b, ':');
+    ff_par_str(b, u->items.equip[i].item ? ff_item_prop(u->items.equip[i].item)->symbol : NULL);
+  }
+  sb_append(b, "},\"hitpoint\":{");
+  first = true;
+  for (u32 i = 0; i < FF_PARTS_MAX; ++i) {
+    ff_par_list(b, &first, ff_parts_names[i]);
+    if (u->items.equip[i].item) sb_append_format(b, ":%", fmt_i32(u->items.equip[i].hitpoint));
+    else sb_append(b, ":null");
+  }
+  sb_append(b, "}}");
+  ff_par_line(b);
+
+  sb_append_format(b, "bank {\"open\":%,\"items\":", fmt_cstr(ff_applet_find_open(a, FF_APP_BANK, NULL) >= 0 ? "true" : "false"));
+  ff_par_item_map(b, &u->items.bank[0]);
+  sb_append_format(b, ",\"penya\":%}", fmt_i32(u->items.bank_penya[0]));
+  ff_par_line(b);
+
+  CString npc = u->shop_npc >= 0 ? ff_npcs[u->shop_npc].key : NULL;
+  sb_append(b, "shop {\"npc\":");
+  ff_par_str(b, npc);
+  sb_append(b, ",\"tabs\":{");
+  for (i32 t = 0; npc && t < 4; ++t) {
+    sb_append_format(b, "%\"%\":[", fmt_cstr(t ? "," : ""), fmt_i32(t));
+    first = true;
+    for (i32 i = 0, at; (at = ff_shop_find(npc, t, i)) >= 0 && sb_remaining(b) > 80; ++i)
+      ff_par_list(b, &first, ff_item_prop(ff_shop_items[at].item)->symbol);
+    sb_append_char(b, ']');
+  }
+  sb_append(b, "}}");
+  ff_par_line(b);
+  sb_append(b, "shop_prices {");
+  for (i32 t = 0; npc && t < 4; ++t) {
+    sb_append_format(b, "%\"%\":{", fmt_cstr(t ? "," : ""), fmt_i32(t));
+    first = true;
+    for (i32 i = 0, at; (at = ff_shop_find(npc, t, i)) >= 0 && sb_remaining(b) > 80; ++i) {
+      const FfItemProp *p = ff_item_prop(ff_shop_items[at].item);
+      ff_par_list(b, &first, p->symbol);
+      sb_append_format(b, ":%", fmt_u32(MAX(1u, p->cost)));
+    }
+    sb_append_char(b, '}');
+  }
+  sb_append_char(b, '}');
+  ff_par_line(b);
+
+  sb_append(b, "taskbar {\"slots\":{");
+  for (i32 i = 0; i < 9; ++i) {
+    sb_append_format(b, "%\"F%\":", fmt_cstr(i ? "," : ""), fmt_i32(i + 1));
+    if (u->taskbar[i]) sb_append_format(b, "\"item:%\"", fmt_cstr(ff_item_prop(u->taskbar[i])->symbol));
+    else sb_append(b, "null");
+  }
+  sb_append(b, "}}");
+  ff_par_line(b);
+
+  sb_append(b, "item_events [");
+  first = true;
+  for (u32 n = u->log_seq > FF_ITEM_LOG ? u->log_seq - FF_ITEM_LOG : 0; n < u->log_seq; ++n) {
+    const FfItemEvent *e = &u->log[n % FF_ITEM_LOG];
+    const FfItemProp *p = ff_item_prop(e->item);
+    sb_append_format(b, "%[%,", fmt_cstr(first ? "" : ","), fmt_u32(e->seq));
+    ff_par_str(b, e->event);
+    sb_append_char(b, ',');
+    ff_par_str(b, p ? p->symbol : NULL);
+    sb_append_format(b, ",%]", fmt_i32(e->count));
+    first = false;
+  }
+  sb_append_char(b, ']');
+  ff_par_line(b);
+
+  sb_append(b, "targets {");
+  first = true;
+  ff_par_target(b, &first, "control:APP_INVENTORY.bag", ff_item_bag_area(a));
+  i32 shown = ff_item_bag_visible(a), cols = MAX(1, ff_item_bag_area(a).w / FF_ITEM_CELL);
+  for (i32 i = 0; i < shown && u->scroll * cols + i < (i32)u->items.bag.size; ++i) {
+    u32 item = u->items.bag.slots[u->scroll * cols + i].item;
+    if (item && ff_items_find(&u->items.bag, item) == u->scroll * cols + i)
+      ff_par_target(b, &first, str_format(&ta, "inventory_item:%", fmt_cstr(ff_item_prop(item)->symbol)).value,
+                    ff_item_cell(ff_item_bag_area(a), i));
+  }
+  for (u32 i = 0; i < ARRAY_SIZE(ff_item_equip_cells); ++i)
+    ff_par_target(b, &first,
+                  str_format(&ta, "control:APP_INVENTORY.equip_slot:%", fmt_cstr(ff_parts_names[ff_item_equip_cells[i].part])).value,
+                  ff_item_control(a, FF_APP_INVENTORY, ff_item_equip_cells[i].control));
+  FfAppletRect shop = ff_item_shop_area(a);
+  for (i32 t = 0; t < 4 && shop.w; ++t)
+    ff_par_target(b, &first, str_format(&ta, "control:APP_SHOP_.tab%", fmt_i32(t)).value, ff_item_shop_tab(a, t));
+  for (i32 i = 0, at; npc && (at = ff_shop_find(npc, u->shop_tab, ff_item_grid_first(shop, u->shop_scroll) + i)) >= 0; ++i) {
+    FfAppletRect r = ff_item_cell(shop, i);
+    if (r.y + r.h > shop.y + shop.h) break;
+    ff_par_target(b, &first, str_format(&ta, "shop_item:%", fmt_cstr(ff_item_prop(ff_shop_items[at].item)->symbol)).value, r);
+  }
+  FfAppletRect bank = ff_item_bank_area(a);
+  ff_par_target(b, &first, "control:APP_COMMON_BANK.slot0", bank);
+  for (i32 i = 0, shown = ff_item_grid_first(bank, u->bank_scroll); bank.w && shown + i < (i32)u->items.bank[0].size; ++i) {
+    u32 item = u->items.bank[0].slots[shown + i].item;
+    FfAppletRect r = ff_item_cell(bank, i);
+    if (r.y + r.h > bank.y + bank.h) break;
+    if (item && ff_items_find(&u->items.bank[0], item) == shown + i)
+      ff_par_target(b, &first, str_format(&ta, "bank_item:%", fmt_cstr(ff_item_prop(item)->symbol)).value, r);
+  }
+  static const struct { i32 window; const char *app, *control; } buttons[] = {
+    {FF_APP_CONFIRM_BUY, "APP_CONFIRM_BUY_", "WIDC_OK"}, {FF_APP_CONFIRM_BUY, "APP_CONFIRM_BUY_", "WIDC_CANCEL"},
+    {FF_APP_CONFIRM_BUY, "APP_CONFIRM_BUY_", "WIDC_PLUS"}, {FF_APP_CONFIRM_BUY, "APP_CONFIRM_BUY_", "WIDC_MINUS"},
+    {FF_APP_CONFIRM_BUY, "APP_CONFIRM_BUY_", "WIDC_MAX"}, {FF_APP_CONFIRM_SELL, "APP_CONFIRM_SELL", "WIDC_OK"},
+    {FF_APP_CONFIRM_SELL, "APP_CONFIRM_SELL", "WIDC_CANCEL"}, {FF_APP_CONFIRM_BANK, "APP_CONFIRM_BANK", "WIDC_EDIT1"},
+    {FF_APP_CONFIRM_BANK, "APP_CONFIRM_BANK", "WIDC_OK"}, {FF_APP_CONFIRM_BANK, "APP_CONFIRM_BANK", "WIDC_CANCEL"},
+  };
+  for (u32 i = 0; i < ARRAY_SIZE(buttons); ++i)
+    ff_par_target(b, &first, str_format(&ta, "control:%.%", fmt_cstr(buttons[i].app), fmt_cstr(buttons[i].control)).value,
+                  ff_item_control(a, buttons[i].window, buttons[i].control));
+  for (i32 i = 0; i < 9; ++i)
+    ff_par_target(b, &first, str_format(&ta, "control:APP_TASKBAR.slot:F%", fmt_i32(i + 1)).value, ff_item_task_slot(i, cw, ch));
+  sb_append_char(b, '}');
+  ff_par_line(b);
 }
 
 static void ff_parity_report(FlyffRuntime *s, f32 cw, f32 ch) {
@@ -59,8 +229,9 @@ static void ff_parity_report(FlyffRuntime *s, f32 cw, f32 ch) {
   ff_par_str(&b, motion);
   sb_append_format(&b, ",\"level\":%,\"job\":\"%\",\"exp\":%,\"penya\":%,\"hp\":%,\"hp_max\":%,\"mp\":%,\"mp_max\":%,"
                    "\"fp\":%,\"fp_max\":%,", fmt_i32(p->level), fmt_cstr(p->assist ? "JOB_ASSIST" : "JOB_VAGRANT"),
-                   fmt_i64(p->xp), fmt_i32(p->penya), fmt_i32(p->hp), fmt_i32(p->max_hp), fmt_i32(p->mp),
+                   fmt_i64(p->xp), fmt_i32(s->items.items.penya), fmt_i32(p->hp), fmt_i32(p->max_hp), fmt_i32(p->mp),
                    fmt_i32(p->max_mp), fmt_i32(p->fp), fmt_i32(p->max_fp));
+  ff_build_parity_buffs(&b, &s->build.buffs);
   sb_append_format(&b, "\"stats\":{\"str\":%,\"sta\":%,\"dex\":%,\"int\":%,\"remain_gp\":%},\"skill_points\":%,"
                    "\"attack_range\":[%,%],\"defense\":%,\"dead\":%,\"alive\":%,\"mode\":0}",
                    fmt_i32(p->strength), fmt_i32(p->stamina), fmt_i32(p->dexterity), fmt_i32(p->intelligence),
@@ -90,7 +261,9 @@ static void ff_parity_report(FlyffRuntime *s, f32 cw, f32 ch) {
   if (!t->hidden && t->mode != 2) ff_par_list(&b, &first, "APP_GUIDE");
   if (text) ff_par_list(&b, &first, "APP_GUIDE_TEXT");
   if (n->dialog_npc >= 0) ff_par_list(&b, &first, "APP_DIALOG"), ff_par_list(&b, &first, "APP_DIALOG_EX");
-  sb_append(&b, "],\"focus\":");
+  sb_append(&b, "],\"message_box_text\":");
+  ff_par_str(&b, ff_item_message_text(&s->applets));
+  sb_append(&b, ",\"focus\":");
   ff_par_str(&b, s->applets.focus > 0 ? ff_par_applet_symbol(s->applets.focus) : NULL);
   sb_append(&b, ",\"rects\":{");
   first = true;
@@ -134,6 +307,26 @@ static void ff_parity_report(FlyffRuntime *s, f32 cw, f32 ch) {
     if (ff_npcs[i].character && ff_npc_instance(&s->field, &ff_npcs[i]) &&
         ff_play_xz(ff_npcs[i].position, s->focus) <= 60.0f * 60.0f) ff_par_list(&b, &first, ff_npcs[i].key);
   sb_append(&b, "]}");
+  ff_par_line(&b);
+
+  // quest state as the original's QUEST arrays: active quests with state and kills, completed ids
+  const FfQuests *q = &s->quests;
+  sb_append(&b, "quests {\"quests\":{");
+  for (u32 i = 0; i < q->quest_count; ++i) {
+    if (i) sb_append_char(&b, ',');
+    ff_par_quest(&b, q->quests[i].id);
+    sb_append_format(&b, ":{\"state\":%,\"kills\":[%,%]}", fmt_i32(q->quests[i].state), fmt_i32(q->quests[i].kills[0]),
+                     fmt_i32(q->quests[i].kills[1]));
+  }
+  sb_append(&b, "},\"completed\":[");
+  for (u32 i = 0; i < q->completed_count; ++i) {
+    if (i) sb_append_char(&b, ',');
+    ff_par_quest(&b, q->completed[i]);
+  }
+  sb_append(&b, "]}");
+  ff_par_line(&b);
+
+  ff_build_parity_skills(&b, &s->build.skills);
   ff_par_line(&b);
 
   // screen geometry the runner aims at; never part of a trace
@@ -180,8 +373,23 @@ static void ff_parity_report(FlyffRuntime *s, f32 cw, f32 ch) {
       sb_append_char(&b, ':');
       ff_par_rect(&b, n->keys[i].rect);
     }
+    sb_append(&b, "},\"dialog_answers\":{");
+    first = true;
+    for (i32 i = 0; i < n->answer_count; ++i) {
+      ff_par_list(&b, &first, n->answers[i].key);
+      sb_append_char(&b, ':');
+      ff_par_rect(&b, n->answers[i].rect);
+    }
+    sb_append(&b, "},\"dialog_quests\":{");
+    for (i32 i = 0; n->list >= 0 && i < n->row_count[n->list]; ++i) {
+      if (i) sb_append_char(&b, ',');
+      ff_par_quest(&b, n->rows[n->list][i].id);
+      sb_append_char(&b, ':');
+      ff_par_rect(&b, n->rows[n->list][i].rect);
+    }
     sb_append_char(&b, '}');
   }
+  ff_build_parity_controls(&b, &s->applets);
   sb_append(&b, ",\"close\":{");
   first = true;
   for (i32 i = 0; i < FF_APPLET_WINDOW_COUNT; ++i) {
@@ -247,6 +455,23 @@ static void ff_parity_report(FlyffRuntime *s, f32 cw, f32 ch) {
   }
   sb_append(&b, "]}");
   ff_par_line(&b);
+
+  // what lies on the ground within 60 m as the server placed it: serial, item (0 Penya), amount and where it shows
+  sb_append(&b, "ground [");
+  first = true;
+  for (const FfPlayCoin *c = p->coins; c && sb_remaining(&b) > 120; c = c->next) {
+    if (!ff_play_coin_live(p, c) || ff_play_xz(c->pos, s->focus) > 60.0f * 60.0f) continue;
+    f32 sp[2] = {-1, -1};
+    if (v3_dot(v3_sub(c->pos, s->camera.pos), camera_forward(&s->camera)) > 0)
+      camera_project_to_screen(s->camera.view_proj, (vec3){c->pos.x, c->pos.y, c->pos.z}, cw, ch, sp);
+    if (!first) sb_append_char(&b, ',');
+    sb_append_format(&b, "{\"serial\":%,\"item\":%,\"amount\":%,\"screen\":[%,%]}", fmt_u64(c->serial),
+                     fmt_u32(c->item), fmt_i32(c->amount), fmt_i32((i32)sp[0]), fmt_i32((i32)sp[1]));
+    first = false;
+  }
+  sb_append(&b, "]");
+  ff_par_line(&b);
+  ff_parity_items(s, &b, cw, ch);
   log_info("Flaris: parity end");
 }
 

@@ -1,6 +1,46 @@
 #ifndef FLYFF_PLAY_CONTROLS_H
 #define FLYFF_PLAY_CONTROLS_H
 
+// the character the quest rules read and change (CUser on the world server)
+static i32 ff_qh_level(void *c) { return ((FlyffRuntime *)c)->play.level; }
+static i32 ff_qh_job(void *c) { return ((FlyffRuntime *)c)->play.job; }
+static i32 ff_qh_sex(void *c) { return ((FlyffRuntime *)c)->play.sex; }
+static i64 ff_qh_gold(void *c) { return ff_items_penya(&((FlyffRuntime *)c)->items.items); }
+static i32 ff_qh_exp_percent(void *c) {
+  FfPlay *p = &((FlyffRuntime *)c)->play;
+  // GetExpPercent (MoverParam.cpp L484-490): hundredths of a percent
+  return p->next_xp ? (i32)(p->xp * 10000 / p->next_xp) : 0;
+}
+static i32 ff_qh_item_count(void *c, u32 item) { return ff_items_quest_count(&((FlyffRuntime *)c)->items.items, item); }
+static i32 ff_qh_skill_level(void *c, u32 skill) {
+  const FfSkills *sk = &((FlyffRuntime *)c)->build.skills;
+  for (i32 i = 0; i < FF_JOB_SKILL_COUNT; ++i)
+    if (ff_job_skills[i].id == skill) return sk->level[i];
+  return 0;
+}
+static i32 ff_qh_empty_slots(void *c) {
+  const FfItemContainer *bag = &((FlyffRuntime *)c)->items.items.bag;
+  i32 n = 0;
+  for (u32 i = 0; i < bag->size; ++i) n += !bag->slots[i].item;
+  return n;
+}
+static b32 ff_qh_create_item(void *c, u32 item, i32 count) { return ff_items_create(&((FlyffRuntime *)c)->items.items, item, count); }
+static void ff_qh_remove_item(void *c, u32 item, i32 count) { ff_items_quest_remove(&((FlyffRuntime *)c)->items.items, item, count); }
+static b32 ff_qh_add_gold(void *c, i32 amount) { return ff_items_add_penya(&((FlyffRuntime *)c)->items.items, amount); }
+static void ff_qh_add_exp(void *c, i64 amount) { ((FlyffRuntime *)c)->quest_exp += amount; }
+static void ff_qh_add_skill_points(void *c, i32 amount) { ((FlyffRuntime *)c)->play.skill_points += amount; }
+static u32 ff_qh_random(void *c, u32 bound) {
+  FlyffRuntime *s = c;
+  s->quest_rng = s->quest_rng * 1664525u + 1013904223u;
+  return bound ? (s->quest_rng >> 8) % bound : 0;
+}
+static i32 ff_qh_tutorial(void *c) { return ((FlyffRuntime *)c)->tutorial.completed; }
+static void ff_qh_event(void *c, CString kind, u32 quest, i32 a, i32 b) {
+  (void)c;
+  const FfQuestProp *p = ff_quest_prop(quest);
+  log_info("Flaris: quest % % (%) % %", fmt_cstr(kind), fmt_u32(quest), fmt_cstr(p ? p->symbol : ""), fmt_i32(a), fmt_i32(b));
+}
+
 static void ff_game_cue(void *context, u32 actor, i32 cue, CString motion, u32 attacker) {
   FlyffRuntime *s = context;
   if (cue == FF_CUE_LEVEL) {
@@ -14,6 +54,255 @@ static void ff_game_cue(void *context, u32 actor, i32 cue, CString motion, u32 a
   if (cue == FF_CUE_HIT) {
     if (attacker == ff_player_spec.id) ff_media_impact(&s->media, s->play.weapon_id);
     else ff_media_mob_impact(&s->media, attacker);
+  }
+}
+
+#include "town_play.h"
+
+// the server's mobs over the sim's: spawn, position, HP, the hits that landed and the death, animated as they change
+static void ff_town_mobs_client(FlyffRuntime *s) {
+  FfPlay *p = &s->play;
+  TempAllocator ta = tctx_temp_allocator_begin(NULL);
+  b32 *seen = ALLOC_ARRAY(&ta.allocator, b32, p->count);
+  ecs_query_foreach(ecs_query(s->ecs, EcsIn(FfMob)), it) {
+    const FfMob *mobs = ecs_iter_get_component(&it, FfMob, 0);
+    for (i32 k = 0; k < it.count; k++) {
+      const FfMob *m = &mobs[k];
+      if (m->slot >= p->count || m->state == FF_TOWN_MOB_EMPTY) continue;
+      seen[m->slot] = true;
+      FfPlayMob *pm = &p->mobs[m->slot];
+      v3 pos = m->pos;
+      flyff_world_height(pos.x, pos.z, &pos.y);
+      if (pm->serial != m->serial || pm->state == FF_MOB_EMPTY) {
+        pm->serial = m->serial;
+        pm->state = m->state == FF_TOWN_MOB_CORPSE ? FF_MOB_CORPSE : FF_MOB_IDLE;
+        pm->pos = pm->home = pm->destination = pm->damage_anchor = pos;
+        pm->hp = m->hp, pm->max_hp = m->max_hp, pm->impacts_seen = m->hits, pm->strikes_seen = m->strike_seq;
+        pm->motion = NULL, pm->restart = true, pm->moving = pm->pending = pm->swinging = false;
+        continue;
+      }
+      pm->pos = pos;
+      pm->hp = m->hp;
+      // each strike the server resolved since the last snapshot, oldest first: a landed one plays the damage motion
+      // unless it was the killing blow; a miss or a block to nothing plays nothing
+      u32 from = m->strike_seq - pm->strikes_seen > FF_MOB_STRIKES ? m->strike_seq - FF_MOB_STRIKES : pm->strikes_seen;
+      for (u32 q = from; q != m->strike_seq; ++q) {
+        u32 at = q % FF_MOB_STRIKES;
+        if (m->strike_damage[at] <= 0) continue;
+        if (m->state == FF_TOWN_MOB_ALIVE) ff_play_mob_motion(p, pm, "MTI_DMG1");
+        ff_play_emit(p, pm->spec->id, FF_CUE_HIT, m->state == FF_TOWN_MOB_ALIVE ? pm->motion : NULL, ff_player_spec.id);
+      }
+      pm->strikes_seen = m->strike_seq;
+      pm->impacts_seen = m->hits;
+      if (m->state == FF_TOWN_MOB_CORPSE && pm->state != FF_MOB_CORPSE) {
+        pm->state = FF_MOB_CORPSE;
+        ff_play_mob_motion(p, pm, "MTI_DIE1");
+        ff_play_emit(p, pm->spec->id, FF_CUE_DIE, pm->motion, ff_player_spec.id);
+        if (p->target == (i32)m->slot) p->target = -1;
+      }
+    }
+  }
+  for (u32 i = 0; i < p->count; ++i)
+    if (!seen[i] && p->mobs[i].state != FF_MOB_CORPSE) p->mobs[i].state = FF_MOB_EMPTY;
+  tctx_temp_allocator_end(ta);
+}
+
+// the server's answer to a request it turned down, as the v15 client shows it
+static void ff_town_refused(FlyffRuntime *s, u32 tid, i32 op) {
+  log_info("Flaris: server refused request % (reason %)", fmt_i32(op), fmt_u32(tid));
+  CString text = tid == FF_TID_LACKMONEY       ? "You do not have enough Penya."
+                 : tid == FF_TID_LACKSPACE     ? "There is no room in your inventory."
+                 : tid == FF_TID_QUEST_NOSPACE ? ff_quest_text.no_space
+                 : tid == FF_TID_BANK_PIN      ? "The bank password does not match."
+                 : tid == FF_TID_PRIORITY      ? "Another player has priority on this item."
+                 : tid == FF_TID_HAND          ? "This weapon cannot attack yet."
+                                               : NULL;
+  if (text) ff_hud_message(&s->hud, &s->play, text);
+}
+
+// the server's character over the client's combat state: level, job, sex, experience, stats, points and job skills
+static void ff_town_character(FlyffRuntime *s, const FfCharacter *c, const FfProgress *g) {
+  FfPlay *p = &s->play;
+  p->level = c->level;
+  p->job = c->job, p->sex = c->sex, p->assist = c->job == FF_JOB_ASSIST;
+  p->xp = g->xp;
+  p->next_xp = p->level < ff_play_cap(p) ? ff_level_specs[p->level + 1].xp : 0;
+  i32 *const stat[FF_STAT_COUNT] = {&p->strength, &p->stamina, &p->dexterity, &p->intelligence};
+  const i32 base[FF_STAT_COUNT] = {g->str, g->sta, g->dex, g->intl};
+  for (i32 k = 0; k < FF_STAT_COUNT; ++k) *stat[k] = base[k] + s->items.bonus[k];
+  p->stat_points = g->stat_points;
+  p->skill_points = g->skill_points;
+  p->hp = c->hp, p->mp = g->mp, p->fp = g->fp;
+  FfSkills *sk = &s->build.skills;
+  for (i32 i = 0; i < FF_JOB_SKILL_COUNT; ++i) {
+    sk->level[i] = g->skill[i];
+    if (ff_job_skills[i].id == ff_skill_specs[0].id) p->clean_hit = sk->level[i] > 0;
+  }
+  if (!sk->warning) ff_skills_open(sk, p);
+  ff_play_pools(p, false);
+}
+
+// main lane: this machine's guest key from its store (IndexedDB in a browser). A missing one is made from the OS's
+// random source and used only once the store says it is kept; 0 until then, and for good when either fails
+static u64 ff_town_guest(FlyffRuntime *s) {
+  if (s->guest_ready || s->guest_failed) return s->guest_ready ? s->guest : 0;
+  if (!s->guest_op) s->guest_op = os_store_read("flaris-guest");
+  if (!s->guest_op) {
+    s->guest_failed = true;
+    return 0;
+  }
+  OsStoreState state = os_store_check(s->guest_op);
+  if (state == OS_STORE_PENDING) return 0;
+  b32 writing = s->guest != 0;
+  const u8 *value = NULL;
+  if (!writing && state == OS_STORE_DONE && os_store_value(s->guest_op, &value) == sizeof s->guest) {
+    mem_cpy(&s->guest, value, sizeof s->guest);
+    s->guest_ready = s->guest != 0;
+  }
+  if (writing) s->guest_ready = state == OS_STORE_DONE;
+  os_store_release(s->guest_op);
+  s->guest_op = NULL;
+  if (!writing && state == OS_STORE_MISSING && os_random_bytes(&s->guest, sizeof s->guest) && s->guest) {
+    s->guest_op = os_store_write("flaris-guest", (const u8 *)&s->guest, sizeof s->guest);
+    if (s->guest_op) return 0;
+  }
+  s->guest_failed = !s->guest_ready;
+  if (s->guest_failed) log_error("Flaris: this machine's guest key could not be read or kept; the town cannot keep a character");
+  return s->guest_ready ? s->guest : 0;
+}
+
+// a connection the server has not given a character yet: it names the guest key, or shows why it cannot play
+static void ff_town_waiting(FlyffRuntime *s, EcsEntity own, const FfSession *session) {
+  FfInput *in = ecs_component_get_mut(s->ecs, own, FfInput);
+  if (!in) return;
+  if (session->state == FF_SESSION_REFUSED || s->guest_failed) {
+    if (s->seen.session_shown) return;
+    s->seen.session_shown = true;
+    u32 why = session->state == FF_SESSION_REFUSED ? session->refused : FF_TID_KEY;
+    ff_hud_message(&s->hud, &s->play, why == FF_TID_BUSY   ? "This character is already playing."
+                                      : why == FF_TID_FULL ? "The town has no room for a new character."
+                                                           : "This machine's guest key could not be read or kept.");
+    return;
+  }
+  u64 guest = ff_town_guest(s);
+  if (guest && !s->seen.guest_sent) {
+    // the guest key goes before anything the player asks for
+    s->asks.count = s->asks.first = 0, s->asks.sent = false;
+    ff_town_ask(&s->asks, FF_REQ_GUEST, (u32)guest, (u32)(guest >> 32), 0, 0);
+    s->seen.guest_sent = true;
+  }
+  ff_town_ask_send(&s->asks, in, 0);
+}
+
+// the owned avatar's mover as the netcode predicts it, with a destination not yet taken already set
+static b32 ff_town_predicted(FlyffRuntime *s, FfMotion *m) {
+  const FfBody *b = s->seen.own ? ecs_component_get(s->ecs, s->seen.own, FfBody) : NULL;
+  const FfStride *t = s->seen.own ? ecs_component_get(s->ecs, s->seen.own, FfStride) : NULL;
+  if (!b || !t) return false;
+  *m = ff_town_motion(b, t);
+  if (s->seen.click != t->click) ff_motion_set_dest(m, s->seen.dest);
+  return true;
+}
+
+// main lane, before the netcode samples input: the owned avatar's input, then what the server says it holds
+static void ff_town_client(FlyffRuntime *s) {
+  if (!s->net) return;
+  for (u32 i = 0; i < s->play.picked_count; ++i) {
+    u32 request = ff_town_ask(&s->asks, FF_REQ_PICKUP, s->play.picked[i], 0, 0, 0);
+    for (FfPlayCoin *c = s->play.coins; c; c = c->next)
+      if (c->serial == s->play.picked[i]) c->request = request, c->asked = request != 0;
+  }
+  s->play.picked_count = 0;
+  // a request the full queue declined is not waiting for any answer: the player is told and may ask again
+  if (s->asks.declined) ff_hud_message(&s->hud, &s->play, "Too many requests are waiting. Try again."), s->asks.declined = false;
+  EcsEntity own = 0, waiting = 0;
+  ecs_query_foreach(ecs_query(s->ecs, EcsIn(NetGhost), EcsWith(FfInput)), it) {
+    const NetGhost *g = ecs_iter_get_component(&it, NetGhost, 0);
+    for (i32 k = 0; k < it.count; k++)
+      if (g[k].owner == 1 && g[k].id) {
+        if (ecs_component_get(s->ecs, it.entities[k], FfSession)) waiting = it.entities[k];
+        else own = it.entities[k];
+      }
+  }
+  FfSession session;
+  if (!own && ff_town_read_session(s->ecs, waiting, netcode_client(s->net), &session)) ff_town_waiting(s, waiting, &session);
+  s->seen.own = own;
+  if (!own) return;
+  FfInput *in = ecs_component_get_mut(s->ecs, own, FfInput);
+  const FfBody *body = ecs_component_get(s->ecs, own, FfBody);
+  const NetGhost *ghost = ecs_component_get(s->ecs, own, NetGhost);
+  if (!in || !body || !ghost) return;
+  // what the server holds of the avatar comes from its newest snapshot, which the predicted entity takes only when a
+  // rollback restores it
+  if (!ff_town_read_avatar(netcode_client(s->net), ghost->id, &s->seen)) return;
+  const FfPurse *purse = &s->seen.said.purse;
+  const FfBank *bank = &s->seen.said.bank;
+  const FfGear *gear = &s->seen.said.gear;
+  const FfCharacter *character = &s->seen.said.character;
+  const FfProgress *progress = &s->seen.said.progress;
+  const FfQuestLog *log = &s->seen.said.quests;
+  const FfFeed *feed = &s->seen.said.feed;
+  if (!s->seen.joined) {
+    // a returning character stands where it left, facing the way it faced, the camera behind it
+    s->seen.joined = true;
+    s->focus = s->play.position = body->pos;
+    s->seen.feed_seq = feed->seq;
+    s->seen.swings_seen = s->seen.said.stride.swings;
+    s->seen.own = own;
+    if (ff_town_predicted(s, &s->motion)) {
+      s->heading = ff_motion_heading(&s->motion);
+      ff_camera_lock(&s->cam, s->motion.angle);
+      ff_camera_frame(&s->cam, s->motion.angle, 15);
+    }
+  }
+  ff_town_client_combat(&s->seen, &s->asks, &s->play, &s->interact);
+  ff_town_client_input(&s->seen, &s->asks, in, netcode_client_input_tick(netcode_client(s->net)));
+  f32 fraction = 0;
+  s->play.server_time = (f32)netcode_client_server_tick(netcode_client(s->net), &fraction) / 60.0f;
+  ff_town_client_ground(s->ecs, &s->play, feed);
+  ff_town_mobs_client(s);
+  // a returning character's guide resumes after the chapter the server kept, which the quest precheck reads
+  if (progress->tutorial > s->tutorial.completed)
+    ff_tutorial_start(&s->tutorial, character->level, progress->tutorial, s->tutorial.mode, s->tutorial.family);
+  if (s->tutorial.completed > MAX(s->seen.tutorial, progress->tutorial)) {
+    if (ff_town_ask(&s->asks, FF_REQ_TUTORIAL, (u32)s->tutorial.completed, 0, 0, 0)) s->seen.tutorial = s->tutorial.completed;
+  }
+  b32 refused = false;
+  for (u32 n = MAX(s->seen.feed_seq, feed->seq > FF_TOWN_FEED ? feed->seq - FF_TOWN_FEED : 0); n < feed->seq; ++n) {
+    u32 at = n % FF_TOWN_FEED;
+    if (feed->kind[at] == FF_FEED_ITEM) ff_item_ui_logged(&s->items, feed->b[at] > 0 ? "item_add" : "item_remove", feed->a[at], feed->b[at] > 0 ? feed->b[at] : -feed->b[at]);
+    if (feed->kind[at] == FF_FEED_PENYA) ff_item_ui_logged(&s->items, "penya", 0, feed->b[at]);
+    if (feed->kind[at] == FF_FEED_LEVEL) ff_play_emit(&s->play, ff_player_spec.id, FF_CUE_LEVEL, NULL, 0);
+    if (feed->kind[at] == FF_FEED_USED) ff_item_ui_used(&s->items, feed->a[at]);
+    if (feed->kind[at] == FF_FEED_REVIVED) {
+      s->focus = s->play.position = body->pos;
+      s->motion = ff_motion_start(body->pos, s->heading);
+      ff_play_revived(&s->play);
+    }
+    if (feed->kind[at] == FF_FEED_REFUSED) {
+      refused = true;
+      ff_town_refused(s, feed->a[at], feed->b[at]);
+    }
+    if (feed->kind[at] == FF_FEED_QUEST)
+      log_info("Flaris: server quest % state %", fmt_u32(feed->a[at]), fmt_i32(feed->b[at]));
+  }
+  s->seen.feed_seq = feed->seq;
+  // the client shows only what the server holds; a refusal reloads all of it
+  if (refused || memcmp(&s->seen.purse, purse, sizeof *purse) || memcmp(&s->seen.bank, bank, sizeof *bank) ||
+      memcmp(&s->seen.gear, gear, sizeof *gear)) {
+    s->seen.purse = *purse, s->seen.bank = *bank, s->seen.gear = *gear;
+    ff_town_items_load(&s->items.items, purse, bank, gear);
+    ff_item_ui_stats(&s->items, &s->play);
+  }
+  ff_item_ui_bank(&s->items, &s->applets, bank->open, bank->locked);
+  if (refused || memcmp(&s->seen.quests, log, sizeof *log)) {
+    s->seen.quests = *log;
+    ff_town_quests_load(&s->quests, log, s->quests.host);
+  }
+  ff_npc_quest_answer(&s->town, &s->applets, feed);
+  if (refused || memcmp(&s->seen.character, character, sizeof *character) || memcmp(&s->seen.progress, progress, sizeof *progress)) {
+    s->seen.character = *character, s->seen.progress = *progress;
+    ff_town_character(s, character, progress);
   }
 }
 
@@ -32,8 +321,10 @@ static void ff_play_start_session(FlyffRuntime *s, b32 assist) {
   s->player_seq = 0;
   ff_play_init(&s->play, s->assets);
   ff_play_preset(&s->play, assist);
+  s->play.job = assist ? FF_JOB_ASSIST : FF_JOB_VAGRANT, s->play.sex = FF_SEX_MALE;
   s->play.on_cue = ff_game_cue;
   s->play.cue_context = s;
+  s->play.remote = s->net != NULL;
   s->play.line_blocked = ff_play_line_blocked;
   s->focus = ff_play_start;
   flyff_world_height(s->focus.x, s->focus.z, &s->focus.y);
@@ -46,6 +337,17 @@ static void ff_play_start_session(FlyffRuntime *s, b32 assist) {
   ff_applets_attach(&s->applets, &s->hud);
   ff_applets_start(&s->applets);
   ff_npcs_init(&s->town);
+  s->asks = (FfTownAsks){0};
+  s->seen = (FfTownSeen){0};
+  ff_item_ui_start(&s->items, &s->asks);
+  s->town.asks = &s->asks;
+  s->build = (FfBuild){.asks = &s->asks};
+  ff_quests_init(&s->quests, (FfQuestHost){s, ff_qh_level, ff_qh_job, ff_qh_sex, ff_qh_gold, ff_qh_exp_percent, ff_qh_item_count,
+                                           ff_qh_skill_level, ff_qh_empty_slots, ff_qh_create_item, ff_qh_remove_item,
+                                           ff_qh_add_gold, ff_qh_add_exp, ff_qh_add_skill_points, ff_qh_random, ff_qh_event,
+                                           ff_qh_tutorial});
+  s->town.quests = &s->quests;
+  s->quest_exp = 0;
   if (!ff_coll_ready) ff_collision_init();
   ff_tutorial_start(&s->tutorial, 1, 0, assist ? 2 : 0, 0);
   log_info("Flaris: % session; % native respawn groups", fmt_cstr(assist ? "Assist training" : "Vagrant"),
@@ -103,6 +405,14 @@ static i32 ff_play_next_target(FlyffRuntime *s) {
 static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_over) {
   InputSystem *in = &s->input;
   FfPlay *p = &s->play;
+  // network play: the frame's clicks and steps start from the mover the netcode predicts, and what they set becomes
+  // the input
+  FfMotion predicted;
+  b32 net_motion = s->net && ff_town_predicted(s, &predicted);
+  if (net_motion) {
+    s->motion = predicted;
+    s->focus = predicted.pos;
+  }
   for (u32 i=0; i<KEY_MAX; i++) {
     if (in->buttons[i].pressed_this_frame) { ff_media_audio_gesture(&s->media); break; }
   }
@@ -115,7 +425,8 @@ static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_ov
         e->key.type == MOUSE_4 || e->key.type == MOUSE_5) continue;
     p->skill_timer_stop = e->type == INPUT_EVENT_KEYUP;
   }
-  if (in->buttons[KEY_F10].pressed_this_frame) s->hud.confirm_reset = !s->hud.confirm_reset;
+  // the training class switch is local play only: the server owns a network character's job
+  if (in->buttons[KEY_F10].pressed_this_frame && !s->net) s->hud.confirm_reset = !s->hud.confirm_reset;
   if (in->buttons[KEY_ESCAPE].pressed_this_frame) {
     s->hud.confirm_reset = false;
     ff_play_escape(p, &s->interact, &s->motion);
@@ -126,6 +437,8 @@ static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_ov
       ff_equipment_release(s->ecs,s->assets,&s->equipped);
       ff_play_destroy(p,s->ecs,s->assets);
       ff_play_start_session(s,assist);
+    } else if (p->hp <= 0 && s->net) {
+      ff_town_ask(&s->asks, FF_REQ_REVIVE, 0, 0, 0, 0);
     } else if (p->hp <= 0) {
       ff_play_revive(p);
       s->focus = ff_play_revival;
@@ -167,10 +480,7 @@ static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_ov
     // the retail far plane, not the render camera's longer draw distance (World3D.cpp:106)
     b32 ground = flyff_ground_click(origin,dir,FF_CAMERA_FAR,&hit);
     f32 limit = ground ? v3_length(v3_sub(hit,origin)) : s->camera.far_plane;
-    FfPick pick = ff_interact_pick(p,s->ecs,s->renderer,origin,dir,limit);
-    // a Penya pile is a few centimetres tall, so a click on the ground beside it also takes it
-    for (FfPlayCoin *c=p->coins; ground && pick.mob < 0 && !pick.coin && c; c=c->next)
-      if (ff_play_coin_live(p,c) && ff_play_xz(hit,c->pos) < .8f*.8f) pick.coin = c->serial;
+    FfPick pick = ff_interact_pick(p,s->ecs,s->renderer,origin,dir,limit,ground ? &hit : NULL);
     f32 npc_limit = limit;
     i32 npc = pick.mob < 0 && !pick.coin ? ff_npc_pick(&s->field,s->ecs,s->renderer,origin,dir,&npc_limit) : -1;
     if (npc >= 0) {
@@ -226,6 +536,10 @@ clicked:
   // X is read as a level by ControlGround itself, so a tap between two passes is never seen
   FfMotionInput input = ff_motion_keys(w, back, left, right, s->keys.down[KEY_X] && !s->hud.confirm_reset,
                                        s->keys.down[KEY_SPACE]);
+  if (net_motion) {
+    s->seen.jump = s->seen.jump || in->buttons[KEY_SPACE].pressed_this_frame;
+    s->seen.clear = s->seen.clear || s->queued.clear;
+  }
   b32 was_walk = s->motion.walk;
   if (in->buttons[KEY_SPACE].pressed_this_frame) s->motion.jump_latch = true;
   s->motion.pos = s->focus;
@@ -248,8 +562,9 @@ clicked:
     ff_camera_recentre(&s->cam, s->motion.angle, dragging, wasd);
     input.clear = s->queued.clear;
     s->queued.clear = false;
-    // no server in this build: a skill request is accepted before the next step, the earliest OnUseSkill could land
-    ff_interact_accept(&s->interact, p);
+    // with no server a skill request is accepted before the next step, the earliest OnUseSkill could land; with one,
+    // when the server starts its swing (ff_town_client)
+    if (!s->net) ff_interact_accept(&s->interact, p);
     ff_play_hud_step(&s->hud, p);
     if (ff_play_step(p, &s->interact, &s->motion, input, s->keys.down[MOUSE_LEFT], ff_player_spec.speed,
                      &ff_motion_world, s->ecs, s->assets))
@@ -263,6 +578,19 @@ clicked:
       --s->landing;
     }
   }
+  if (net_motion) {
+    // the destination the steps set is a new click unless the prediction already follows it
+    if (s->motion.has_dest && (!predicted.has_dest || s->motion.dest.x != predicted.dest.x ||
+                               s->motion.dest.z != predicted.dest.z || s->motion.dest.y != predicted.dest.y)) {
+      ++s->seen.click;
+      s->seen.dest = s->motion.dest;
+    }
+    s->seen.keys = (w ? FF_KEY_AHEAD : 0) | (back ? FF_KEY_BACK : 0) | (left ? FF_KEY_LEFT : 0) |
+                   (right ? FF_KEY_RIGHT : 0) | (input.walk ? FF_KEY_WALK : 0) | (input.jump ? FF_KEY_JUMP : 0) |
+                   (s->hud.confirm_reset ? FF_KEY_LOCKED : 0) | (p->chain && p->next_action < 0 ? FF_KEY_CHAIN : 0) |
+                   (s->motion.has_dest ? FF_KEY_DEST : 0);
+    s->motion = predicted;
+  }
   s->focus = s->motion.pos;
   if (was_jump == FF_JUMP_NONE && s->motion.jump != FF_JUMP_NONE) log_info("Flaris: jump");
   if (was_walk != s->motion.walk) log_info("Flaris: %", fmt_cstr(s->motion.walk ? "walk" : "run"));
@@ -274,9 +602,12 @@ clicked:
     log_info("Flaris: kills %, earned XP %, player HP %/%",fmt_u32(p->kills),fmt_i64(p->earned_xp),
              fmt_i32(p->hp),fmt_i32(p->max_hp));
   if (!s->hud.confirm_reset) {
+    b32 shift = in->buttons[KEY_LEFT_SHIFT].is_pressed || in->buttons[KEY_RIGHT_SHIFT].is_pressed;
     for (i32 i=0; i<4; i++) {
-      if ((in->buttons[KEY_LEFT_SHIFT].is_pressed || in->buttons[KEY_RIGHT_SHIFT].is_pressed) &&
-          in->buttons[KEY_1+i].pressed_this_frame) ff_play_allocate(p,i);
+      if (!shift || !in->buttons[KEY_1+i].pressed_this_frame) continue;
+      if (s->net && p->hp > 0 && p->stat_points > 0)
+        ff_town_ask(&s->asks, FF_REQ_STATS, i == 0, i == 1, i == 2, i == 3);
+      else if (!s->net) ff_play_allocate(p,i);
     }
   }
   if (!s->player_live)

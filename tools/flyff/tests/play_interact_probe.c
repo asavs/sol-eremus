@@ -32,9 +32,21 @@ static i32 ff_model_play(EcsWorld *w, AssetSystem *a, FfModelInstance *m, CStrin
   return m->count && token;
 }
 static void ff_model_set_transform(EcsWorld *w, FfModelInstance *m, Transform tr) {}
+static void bind(FfModelInstance *model, v3 at, f32 half);
+static b32 probe_mesh_missing;
+static Transform probe_drop_transform;
 static f32 ff_equipment_gold_radius(i32 amount) { return .2f; }
+static f32 ff_equipment_ground_radius(u32 item) { return .3f; }
+static b32 ff_equipment_ground_spawn(EcsWorld *w, AssetSystem *a, u32 item, Transform tr, FfModelInstance *m) {
+  probe_drop_transform = tr;
+  if (probe_mesh_missing) return false;
+  bind(m, tr.position, ff_equipment_ground_radius(item));
+  return true;
+}
 static b32 ff_equipment_gold_spawn(EcsWorld *w, AssetSystem *a, u32 amount, Transform tr, FfModelInstance *m) {
-  m->count = 1;
+  probe_drop_transform = tr;
+  if (probe_mesh_missing) return false;
+  bind(m, tr.position, ff_equipment_gold_radius(amount));
   return true;
 }
 static const FfMotionDef *ff_model_motion_def(u32 type, u32 id, CString token) {
@@ -43,7 +55,12 @@ static const FfMotionDef *ff_model_motion_def(u32 type, u32 id, CString token) {
                                    .mark_count = 1};
   return token ? &clip : NULL;
 }
-static b32 flyff_world_height(f32 x, f32 z, f32 *h) { *h = 0; return true; }
+static enum { FLAT, UNAVAILABLE, SLOPE } probe_terrain;
+static b32 flyff_world_height(f32 x, f32 z, f32 *h) {
+  if (probe_terrain == UNAVAILABLE) return false;
+  *h = probe_terrain == SLOPE ? x * .5f + z : 0;
+  return true;
+}
 static b32 flyff_ground_step(v3 *p, v3 d, f32 n) {
   f32 len = v3_length(v3_sub(d, *p));
   if (!len || n <= 0) return false;
@@ -753,7 +770,50 @@ static void consumers(void) {
   ff_play_destroy(&p, NULL, &assets);
 }
 
+static void remote_drop(u32 item) {
+  AssetSystem assets = {0};
+  FfPlay p = {.hp=1, .remote=true, .allocator=&assets.allocator};
+  v3 server = {8, 11, 3}, terrain = server, dir = {0,0,-1};
+  p.position = server;
+  probe_terrain = UNAVAILABLE;
+  probe_mesh_missing = true;
+  assert(!flyff_world_height(server.x,server.z,&terrain.y));
+  FfPlayCoin *c = ff_play_place_coin(&p,71,item,50,server,180);
+  ff_play_coins(&p,NULL,&assets);
+  assert(!c->model.count && v3_distancesq(c->pos,server) == 0 && v3_distancesq(probe_drop_transform.position,server) == 0);
+  assert(ff_play_coin_in_range(&p,c));
+
+  probe_terrain = SLOPE;
+  probe_mesh_missing = false;
+  assert(flyff_world_height(server.x,server.z,&terrain.y) && terrain.y == 7);
+  ff_play_coins(&p,NULL,&assets);
+  assert(c->model.count && v3_distancesq(c->pos,server) == 0 && v3_distancesq(probe_drop_transform.position,server) == 0);
+  assert(!ff_interact_pick(&p,NULL,NULL,v3_add(terrain,(v3){0,0,4}),dir,4,&terrain).coin);
+  v3 beside = v3_add(server,(v3){.6f,0,0}), origin = v3_add(beside,(v3){0,0,4});
+  assert(!ff_interact_pick(&p,NULL,NULL,origin,dir,4,NULL).coin);
+  assert(ff_interact_pick(&p,NULL,NULL,origin,dir,4,&beside).coin == c->serial);
+  FfPick hit = ff_interact_pick(&p,NULL,NULL,v3_add(server,(v3){0,0,4}),dir,10,NULL);
+  assert(hit.coin == c->serial);
+  FfInteraction in = {0};
+  ff_interact_click(&in,&p,hit);
+  v3 dest;
+  f32 limit = 1 + .8f * (ff_player_spec.radius + (item ? .3f : .2f));
+  p.position.y = server.y - limit - .01f;
+  assert(!ff_play_pickup(&p) && ff_interact_step(&in,&p,false,&dest));
+  assert(v3_distancesq(dest,server) == 0 && !p.picked_count);
+  p.position.y = server.y - limit + .01f;
+  assert(!ff_interact_step(&in,&p,false,&dest) && p.picked_count == 1 && p.picked[0] == c->serial && c->asked);
+  ff_interact_click(&in,&p,hit);
+  assert(!ff_interact_step(&in,&p,false,&dest) && !ff_play_pickup(&p) && p.picked_count == 1);
+  ff_play_destroy(&p,NULL,&assets);
+}
+
 int main(int argc, char **argv) {
+  if (argc > 1 && !strcmp(argv[1], "drop")) {
+    remote_drop(0);
+    remote_drop(17);
+    return 0;
+  }
   if (argc > 1 && !strcmp(argv[1], "consumers")) {
     consumers();
     return 0;
@@ -796,20 +856,20 @@ int main(int argc, char **argv) {
   p.position = (v3){0};
 
   v3 ray = (v3){0, 0, -1};
-  assert(ff_interact_pick(&p, NULL, NULL, (v3){0, 1, 0}, ray, 100).mob == (i32)(near-p.mobs));
+  assert(ff_interact_pick(&p, NULL, NULL, (v3){0, 1, 0}, ray, 100, NULL).mob == (i32)(near-p.mobs));
   probe_instances[near->model.draws[0].entity].culled = true;
-  assert(ff_interact_pick(&p, NULL, NULL, (v3){0, 1, 0}, ray, 100).mob == (i32)(far-p.mobs));
+  assert(ff_interact_pick(&p, NULL, NULL, (v3){0, 1, 0}, ray, 100, NULL).mob == (i32)(far-p.mobs));
   probe_instances[near->model.draws[0].entity].culled = false;
 
   FfPlayCoin coin = {.serial = 900, .amount = 7, .expires = 100};
   coin.pos = (v3){0, 1, -3};
   bind(&coin.model, coin.pos, .2f);
   p.coins = &coin;
-  FfPick hit = ff_interact_pick(&p, NULL, NULL, (v3){0, 1, 0}, ray, 100);
+  FfPick hit = ff_interact_pick(&p, NULL, NULL, (v3){0, 1, 0}, ray, 100, NULL);
   assert(hit.mob < 0 && hit.coin == 900);
   coin.pos = (v3){0, 1, -20};
   bind(&coin.model, coin.pos, .2f);
-  assert(ff_interact_pick(&p, NULL, NULL, (v3){0, 1, 0}, ray, 100).mob == (i32)(near-p.mobs));
+  assert(ff_interact_pick(&p, NULL, NULL, (v3){0, 1, 0}, ray, 100, NULL).mob == (i32)(near-p.mobs));
   p.coins = NULL;
 
   FfInteraction in = {0};
@@ -876,22 +936,22 @@ int main(int argc, char **argv) {
   FfPlayCoin drop = {.serial = 5, .amount = 12, .expires = p.time + 50, .pos = (v3){0, 0, -30}};
   bind(&drop.model, drop.pos, .2f);
   p.coins = &drop;
-  p.penya = 0;
+  p.picked_count = 0;
   finish(&p, .01f);
   ff_interact_click(&in, &p, (FfPick){.coin = 5});
   assert(in.mode == FF_INTERACT_LOOT && p.target == -1);
-  assert(ff_interact_step(&in, &p, false, &destination) && destination.z == -30 && p.penya == 0);
+  assert(ff_interact_step(&in, &p, false, &destination) && destination.z == -30 && p.picked_count == 0);
   finish(&p, 0);
   p.position = drop.pos;
   assert(!ff_interact_step(&in, &p, false, &destination) && in.mode == FF_INTERACT_IDLE);
-  assert(p.penya == 12 && drop.amount == 0);
+  assert(p.picked_count == 1 && p.picked[0] == 5 && drop.amount == 0);
 
   FfPlayCoin gone = {.serial = 6, .amount = 4, .expires = p.time - 1, .pos = (v3){0, 0, -2}};
   bind(&gone.model, gone.pos, .2f);
   p.coins = &gone;
   ff_interact_click(&in, &p, (FfPick){.coin = 6});
   assert(in.mode == FF_INTERACT_LOOT);
-  assert(!ff_interact_step(&in, &p, false, &destination) && in.mode == FF_INTERACT_IDLE && p.penya == 12);
+  assert(!ff_interact_step(&in, &p, false, &destination) && in.mode == FF_INTERACT_IDLE && p.picked_count == 1);
 
   ff_interact_click(&in, &p, (FfPick){.mob = 0});
   ff_interact_click(&in, &p, (FfPick){.mob = -1});
@@ -902,13 +962,17 @@ int main(int argc, char **argv) {
   ff_play_revive(&p);
   assert(p.hp > 0);
 
-  FfPlayCoin *key = calloc(1, sizeof *key);
-  *key = (FfPlayCoin){.serial = 7, .amount = 3, .expires = p.time + 10, .pos = (v3){0, 0, -1}};
+  p.coins = NULL;
+  assert(ff_play_place_coin(&p, 7, 0, 3, (v3){0, 0, -1}, p.time + 180));
+  FfPlayCoin *key = p.coins;
+  assert(key && key->serial == 7 && key->amount == 3);
   bind(&key->model, key->pos, .2f);
-  p.coins = key;
-  p.position = (v3){0};
+  p.position = key->pos;
   finish(&p, 0);
-  assert(ff_play_pickup(&p) && p.penya == 15 && key->amount == 0);
+  assert(ff_play_pickup(&p) && p.picked_count == 2 && p.picked[1] == 7 && key->amount == 0);
+  i64 earned = p.earned_xp;
+  ff_play_gain(&p, 1);
+  assert(p.earned_xp == earned + 1);
   p.stat_points = 1;
   assert(ff_play_allocate(&p, 1));
   ff_play_tick(&p, NULL, &assets, p.position, 0);

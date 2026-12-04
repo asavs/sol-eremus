@@ -8,8 +8,8 @@ engine hz
 src_roots 1 src
 asset_roots 1 assets
 shader_roots 1 shaders
-test_roots 0
+test_roots 1 tests
 engine_version 0.7.1.002
 modules 0
 orientation landscape
-multiplayer false
+multiplayer true

@@ -1,0 +1,50 @@
+// The Flaris test composition root: hz/hzbuild test run --filter ff_ --no-gpu (in the prepared project)
+#include "tests/test_framework.h"
+#include "hz_engine.h"
+#include "host/host.h"
+
+// the test engine library has no host channel; the app's browser-ready message links against these
+b32 hz_host_send(u32 tag, const void *payload, u32 payload_size, HzHostBytes tail, u32 request_id, u32 flags) {
+  UNUSED(tag), UNUSED(payload), UNUSED(payload_size), UNUSED(tail), UNUSED(request_id), UNUSED(flags);
+  return false;
+}
+HzHostRequest hz_host_request(u32 tag, const void *payload, u32 payload_size, HzHostBytes tail, f64 timeout_s) {
+  UNUSED(tag), UNUSED(payload), UNUSED(payload_size), UNUSED(tail), UNUSED(timeout_s);
+  return (HzHostRequest){0};
+}
+
+void test_app_register(void) {
+  extern void app_register_types(void);
+  app_register_types();
+  REGISTER_TEST_MULTICORE(test_ff_town_refusals);
+  REGISTER_TEST_MULTICORE(test_ff_town_shop_preflight);
+  REGISTER_TEST_MULTICORE(test_ff_town_vagrant);
+  REGISTER_TEST_MULTICORE(test_ff_town_privacy);
+  REGISTER_TEST_MULTICORE(test_ff_town_restart);
+  REGISTER_TEST_MULTICORE(test_ff_town_roster_damage);
+  REGISTER_TEST_MULTICORE(test_ff_town_capacity);
+  REGISTER_TEST_MULTICORE(test_ff_town_critical);
+  REGISTER_TEST_MULTICORE(test_ff_town_shared_kill);
+  REGISTER_TEST_MULTICORE(test_ff_town_character);
+  REGISTER_TEST_MULTICORE(test_ff_town_bank);
+  REGISTER_TEST_MULTICORE(test_ff_town_row_schedule);
+  REGISTER_TEST_MULTICORE(test_ff_town_drops);
+  REGISTER_TEST_MULTICORE(test_ff_town_exp_share);
+  REGISTER_TEST_MULTICORE(test_ff_town_share_range);
+  REGISTER_TEST_MULTICORE(test_ff_town_kill_rewards);
+  REGISTER_TEST_MULTICORE(test_ff_town_loot);
+  REGISTER_TEST_MULTICORE(test_ff_town_motion);
+  REGISTER_TEST_MULTICORE(test_ff_town_skill);
+  REGISTER_TEST_MULTICORE(test_ff_town_client_combat);
+  REGISTER_TEST_MULTICORE(test_ff_town_counted_actions);
+  REGISTER_TEST_MULTICORE(test_ff_town_swing_hand);
+  REGISTER_TEST_MULTICORE(test_ff_town_skill_obstruction);
+  REGISTER_TEST_MULTICORE(test_ff_town_chain_substep);
+  REGISTER_TEST_MULTICORE(test_ff_town_overkill);
+  REGISTER_TEST_MULTICORE(test_ff_town_marker_refusal);
+  REGISTER_TEST_MULTICORE(test_ff_town_drop_rows);
+  REGISTER_TEST_MULTICORE(test_ff_town_drop_kind);
+  REGISTER_TEST_MULTICORE(test_ff_town_melee_oracle);
+  REGISTER_TEST_MULTICORE(test_ff_town_hits);
+  REGISTER_TEST_MULTICORE(test_ff_town_lossless);
+}

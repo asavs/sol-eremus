@@ -463,8 +463,9 @@ class PlayerAttackTests(unittest.TestCase):
         groups = [authored("Spawn", spec=0, count=1, seconds=2, attack_count=4, xmin=20, xmax=40, zmin=-50, zmax=-40)]
         levels = [authored("Level", xp=30 + i, cap=25, points=3) for i in range(61)]
         rows = dict(Mob=[mob], Spawn=groups, Job=[job, dict(job, id=33, item_id=404)], Skill=[skill, dict(skill, id=253)],
+                    SkillRank=[authored("SkillRank", skill=251, rank=1, min=16, max=21, fp=8, mp=1)],
                     Level=levels, Player=[authored("Player", id=55, radius=.5, speed=.1)])
-        cls.v = run_probe("player_attack_probe.c", "play_sim.h", "player_motion.h", play=_emit(rows, [(12, 0, -49), (14, 0, -53)]))
+        cls.v = run_probe("player_attack_probe.c", "play_sim.h", "player_motion.h", "play_data.h", "combat.h", play=_emit(rows, [(12, 0, -49), (14, 0, -53)]))
 
     def test_bare_melee_range_is_israngeobj_with_zero_arrival_range(self):
         # CMD_SetMeleeAttack(id) passes fRange 0 (WndWorld.cpp:6256, Mover.h:1328); IsRangeObj makes it 1 m and adds

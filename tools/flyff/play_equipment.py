@@ -3,7 +3,7 @@
 import math
 
 from .models import _glb
-from .play_data import _need, _one, _radius, _row, _uint
+from .play_data import _need, _one, _radius, _row, _uint, mover_drop_items
 from .world import _cstring, _float
 
 
@@ -50,7 +50,7 @@ def prepare_equipment(pack, selection):
     part = models["bindings"][provider]["parts"][tag]
     _need(part["chrSource"] == chr_src and part["motionBinding"] == owner, "carrier is not bound to player CHR")
     carrier, _ = _glb(pack.path(part["asset"]))
-    keys, weapons, tiers = set(), [], []
+    keys, weapons, tiers, ground = set(), [], [], []
 
     def item(symbol):
         rows = [_row(sheet, "item", symbol) for sheet in sheets]
@@ -77,6 +77,14 @@ def prepare_equipment(pack, selection):
         joint, local = _socket(shard["data"], carrier, suffix, role)
         cols = ",".join("{" + ",".join(map(_float, local[i:i+4])) + "}" for i in range(0, 16, 4))
         weapons.append(f"  {{{idx}u,{_cstring(joint)},{{.m={{{cols}}}}}}},")
+    def on_ground(mesh):
+        scale = mesh["scale"]
+        _need(type(scale) in (float, int) and 0 < scale < 1024, "invalid ground item scale")
+        source = _one((row["source"] for row in models["meshes"].values()
+                       if row["sourceRoot"] == "client" and any(v["asset"] == mesh["asset"] for v in row["variants"])),
+                      "native geometry for ground item mesh")
+        return scale, _radius(pack, models, [{"source": source, "asset": mesh["asset"]}], scale)
+
     previous = 0
     for n in range(1, 5):
         idx, server, client, mesh = item(f"II_GOLD_SEED{n}")
@@ -84,13 +92,15 @@ def prepare_equipment(pack, selection):
         upper = _uint(server["dwAbilityMax"]) if n != 4 else 0xffffffff
         _need(previous < upper, "non-increasing native gold brackets")
         previous = upper
-        scale = mesh["scale"]
-        _need(type(scale) in (float, int) and 0 < scale < 1024, "invalid ground item scale")
-        source = _one((row["source"] for row in models["meshes"].values()
-                       if row["sourceRoot"] == "client" and any(v["asset"] == mesh["asset"] for v in row["variants"])),
-                      "native geometry for gold mesh")
-        radius = _radius(pack, models, [{"source": source, "asset": mesh["asset"]}], scale)
+        scale, radius = on_ground(mesh)
         tiers.append(f"  {{{idx}u,{upper}u,{_float(scale)},{_float(radius)}}},")
+    # every item a selected mover can drop lies on the ground as its OT_ITEM mesh (CItem, ADDOBJ in Mover.cpp:7827, 7503)
+    for ident, symbol in mover_drop_items(pack, cfg["movers"]):
+        idx, _server, _client, mesh = item(symbol)
+        _need(idx == ident, f"drop table id disagrees with propItem for {symbol}")
+        scale, radius = on_ground(mesh)
+        ground.append(f"  {{{idx}u,{_float(scale)},{_float(radius)}}},")
     return "\n".join([f"static const u32 ff_equipment_type = {typ}u;",
                      "static const FfSocketDef ff_equipment_sockets[] = {", *weapons, "};",
-                     "static const FfGoldDef ff_gold_tiers[] = {", *tiers, "};", ""]), keys
+                     "static const FfGoldDef ff_gold_tiers[] = {", *tiers, "};",
+                     "static const FfGroundDef ff_ground_items[] = {", *(ground or ["  {0},"]), "};", ""]), keys

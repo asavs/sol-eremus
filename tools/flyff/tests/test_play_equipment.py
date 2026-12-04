@@ -15,12 +15,17 @@ ROOT = Path(__file__).resolve().parents[3]
 class EquipmentFixture:
     def __init__(self, directory):
         self.root = directory
-        self.selection = {"player": "9:7", "parts": ["Body"], "gameplay": {"sword": "blade", "knuckle": "fist"}}
+        self.selection = {"player": "9:7", "parts": ["Body"], "gameplay": {"sword": "blade", "knuckle": "fist",
+                                                                         "movers": ["MI_TEST"]}}
         cols = ["dwItemKind1", "dwItemKind3", "dwParts", "bPartFile", "dwAbilityMax"]
         records = []
         self.models = {"bindings": {}, "meshes": {}, "skeletons": {"client:rig": {
             "sourceRoot": "client", "source": "rig", "decoded": "chr"}}}
         self.docs = {}
+        self.drops = {"drops": {"monsters": {"MI_TEST": {"symbol": "MI_TEST", "items": [
+            {"item": {"id": 101, "symbol": "blade"}}], "questItems": [{"item": {"id": 102, "symbol": "fist"}}], "kinds": []},
+            "MI_OTHER": {"symbol": "MI_OTHER", "items": [{"item": {"id": 103, "symbol": "II_GOLD_SEED1"}}],
+                         "questItems": [], "kinds": []}}}}
         for n, symbol in enumerate(["blade", "fist", *(f"II_GOLD_SEED{i}" for i in range(1, 5))], start=101):
             key = {"domain": "item", "symbol": symbol, "id": n}
             kind = "IK3_SWD" if symbol == "blade" else "IK3_KNUCKLEHAMMER"
@@ -34,8 +39,16 @@ class EquipmentFixture:
                                                         "geometry": symbol, "variants": [{"asset": ref}]}
             self.docs[symbol] = {"source": symbol, "bounds": [-1, 0, -1, 1, 2, 1]}
         items = {"data": {"columns": cols, "records": records}}
-        self.tables = {("server", "propItem.txt"): items, ("client", "propItem.txt"): items,
-                       ("server", "define.h"): {"data": {"symbols": {"OT_ITEM": 8}}}}
+        movers = {"columns": ["dwLevel"], "records": [
+            {"key": {"domain": "mover", "symbol": symbol, "id": n}, "references": {}, "values": [1]}
+            for n, symbol in enumerate(["MI_TEST", "MI_OTHER"], start=1)]}
+        def parsed(category, data):
+            return {"category": category, "status": "parsed", "data": data}
+        self.tables = {("server", "propItem.txt"): parsed("items", items["data"]), ("client", "propItem.txt"): items,
+                       ("server", "define.h"): {"data": {"symbols": {"OT_ITEM": 8}}},
+                       ("server", "propMover.txt"): parsed("movers", movers),
+                       ("server", "propDropEvent.inc"): parsed("eventDrops", {"tokens": []}),
+                       ("server", "except.txt"): parsed("regionalExceptions", {"records": []})}
         self.models["bindings"]["9:7"] = {"chrSource": "rig", "parts": {"Body": {
             "asset": "carrier.glb", "chrSource": "rig", "motionBinding": "9:7"}}}
         native = [0, 0, -1, 0, 0, 1, 0, 0, 1, 0, 0, 0, 2, 3, 4, 1]
@@ -55,8 +68,8 @@ class EquipmentFixture:
         return self.docs[ref]
 
     def catalog(self, name):
-        assert name == "models"
-        return self.models
+        assert name in ("models", "tables")
+        return self.models if name == "models" else self.drops
 
     def key(self, ref):
         return "flyff-local/" + ref
@@ -79,6 +92,8 @@ class EquipmentTests(unittest.TestCase):
         self.assertIn('{102u,"TEST0 R ForeArm"', text)
         self.assertIn("{103u,39u,2.0f,2.0f}", text)
         self.assertIn("{106u,4294967295u,2.0f,2.0f}", text)
+        ground = text.split("ff_ground_items[] = {")[1].split("};")[0]
+        self.assertEqual(ground.split(), ["{101u,2.0f,2.0f},", "{102u,2.0f,2.0f},"])
 
     def test_wrong_kind_is_not_a_sword(self):
         self.pack.selection["gameplay"]["sword"] = "fist"

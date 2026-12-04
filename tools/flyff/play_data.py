@@ -23,7 +23,8 @@ SCHEMA = {
         "unsigned": "id item_id",
         "const char *": "model_key name",
         "int": "level hp str sta dex hr er armor atk_min atk_max reattack_ms xp scan "
-        "npc_atk_bp pc_def_bp pc_atk_bp npc_def_bp gold_min gold_max",
+        "npc_atk_bp pc_def_bp pc_atk_bp npc_def_bp gold_min gold_max max_item random_opts correction unowned "
+        "kind_once",
         "float": "speed radius scale attack_range",
     },
     "Spawn": {"int": "spec count rgn_time seconds attack_count", "float": "x y z xmin zmin xmax zmax angle"},
@@ -39,6 +40,11 @@ SCHEMA = {
         "int": "level rank min max fp mp cooldown_ms cast_ms refer",
         "float": "range reach",
     },
+    "SkillRank": {"unsigned": "skill", "int": "rank min max fp mp"},
+    "MobDrop": {"unsigned": "item probability", "int": "spec count counted option"},
+    "MobKind": {"unsigned": "item", "int": "spec kind luck option"},
+    "Luck": {"unsigned": "chance"},
+    "Hand": {"unsigned": "item", "int": "job"},
     "Level": {"long long": "xp cap", "int": "points"},
     "Player": {"unsigned": "id", "float": "speed radius"},
 }
@@ -88,6 +94,63 @@ def _row(sheet, domain, key):
         _one((r for r in sheet["records"] if r["key"]["id"] == ident_id), f"{domain} ID {ident_id}")
     fields = dict(zip(sheet["columns"], record["values"], strict=True))
     return fields, record["references"], ident
+
+
+# the world server's language and sub-language (WORLDSERVER/WorldServer.rc:137-138: IDS_LANG 1, IDS_SUBLANG 0)
+SERVER_LANGUAGE = (1, 0)
+LANGUAGES = {"LANG_KOR": 0, "LANG_ENG": 1, "LANG_JAP": 2, "LANG_CHI": 3, "LANG_THA": 4, "LANG_TWN": 5, "LANG_GER": 6,
+             "LANG_SPA": 7, "LANG_FRE": 8, "LANG_HK": 9, "LANG_POR": 10, "LANG_VTN": 11, "LANG_RUS": 12}
+
+
+def _world_drop_except(pack):
+    """CProject::m_setExcept (LoadExcept, Project.cpp:4646-4730): items whose worldDrop is 0 in the server's language"""
+    out, lang, item = set(), None, None
+    for record in _table(pack, "except.txt", "regionalExceptions")["records"]:
+        values = record["values"]
+        if values and values[0] in LANGUAGES and len(values) > 1:
+            lang = (LANGUAGES[values[0]], values[1])
+        elif record.get("references", {}).get("0", {}).get("domain") == "item":
+            item = record["references"]["0"]["id"]
+        elif values and values[0] == "worldDrop" and lang == SERVER_LANGUAGE and values[2] == 0:
+            out.add(item)
+    return out
+
+
+def mover_drop_items(pack, movers):
+    """(id, symbol) of every item the movers can drop: their DropItem, DropKind and QuestItem rows and the level-range event rows
+    LoadDropEvent adds to their generator (Project.cpp:3612-3654)"""
+    drops = pack.catalog("tables")["drops"]["monsters"]
+    out = {(row["item"]["id"], row["item"]["symbol"]) for m in drops.values() if m["symbol"] in movers
+           for row in [*m["items"], *m["questItems"]]}
+    out |= {(c["id"], c["symbol"]) for m in drops.values() if m["symbol"] in movers for k in m["kinds"]
+            for c in k["candidates"]}
+    mover_sheet, item_sheet = _table(pack, "propMover.txt", "movers"), _table(pack, "propItem.txt", "items")
+    levels = [_row(mover_sheet, "mover", symbol)[0]["dwLevel"] for symbol in movers]
+    out |= {(e["id"], e["symbol"]) for e in _event_drops(pack, item_sheet) if any(e["low"] <= l <= e["high"] for l in levels)}
+    return sorted(out)
+
+
+def _event_drops(pack, item_sheet):
+    """CProject::LoadDropEvent (Project.cpp:3612-3654): each DropItem(item, probability, level, number, min, max) in
+    file order, the Buff Breaker's probability halved outside Korea, items in m_setExcept skipped"""
+    tokens = _table(pack, "propDropEvent.inc", "eventDrops")["tokens"]
+    excepted = _world_drop_except(pack)
+    out, i = [], 0
+    while i < len(tokens):
+        if tokens[i] != "DropItem":
+            i += 1
+            continue
+        args = tokens[i + 2 : i + 13 : 2]
+        _need(tokens[i + 1] == "(" and tokens[i + 13] == ")", "malformed DropItem event row")
+        item, _, iid = _row(item_sheet, "item", args[0])
+        probability = int(args[1])
+        if iid["symbol"] == "II_GEN_SKILL_BUFFBREAKER" and SERVER_LANGUAGE[0] != 0:
+            probability = int(probability * 0.5)
+        if iid["id"] not in excepted:
+            out.append(dict(item=item, id=_uint(iid["id"]), symbol=iid["symbol"], probability=probability, number=int(args[3]),
+                            low=int(args[4]), high=int(args[5])))
+        i += 14
+    return out
 
 
 def _ref(fields, refs, field, domain):
@@ -305,6 +368,9 @@ def _emit(rows, anchors):
             items.append("{" + ",".join(item) + "}")
         if label == "Player":
             lines.append(f"static const {typename} {var} = {items[0]};")
+        elif not items:
+            # C has no empty array: a selection without such rows gets a null table of count 0
+            lines.append(f"static const {typename} *const {var}s = ({typename} *)0;")
         else:
             lines.append(f"static const {typename} {var}s[] = {{\n" + ",\n".join(items) + "\n};")
             lines.append(f"#define FF_{label.upper()}_SPEC_COUNT {len(items)}")
@@ -341,6 +407,16 @@ def prepare_play(pack, selection):
     ranks = _table(pack, "propSkillAdd.csv", "skillRanks")
     names = _table(pack, "propMover.txt.txt", "locale")["strings"]
     rules = _table(pack, "propMoverEx.inc", "moverRules")
+    drops = pack.catalog("tables")["drops"]
+    event_drops = _event_drops(pack, item_sheet)
+    # m_anIndex[MAX_MONSTER_LEVEL] as CRandomOptItemGen::Arrange builds it (Project.cpp:4465-4515)
+    option_index = drops["randomOptions"]["indexByLevel"]
+    _need(len(option_index) == 160, "randomOptions.indexByLevel is not m_anIndex[MAX_MONSTER_LEVEL]")
+    # m_adwExpDropLuck[122][11] (Project.cpp:3414-3426), row-major
+    luck = drops["dropLuck"]["rows"]
+    _need(len(luck) == 122 and all(len(r) == 11 for r in luck), "dropLuck is not m_adwExpDropLuck[122][11]")
+    _need(all(v == 1.0 for k, v in drops["rates"].items() if k != "source"), "a drop rate other than 1.0 is not ported")
+    _need(drops["probabilityDenominator"] == 3000000000, "drop probabilities are not out of xRandom(3000000000)")
     elements = _attributes(pack)
     models = pack.catalog("models")
     bindings = models["bindings"]
@@ -367,6 +443,7 @@ def prepare_play(pack, selection):
         parts.append(part_row)
     _need(parts, "select native player parts")
     rows = {label: [] for label in SCHEMA}
+    rows["Luck"] = [{"chance": _uint(v)} for r in luck for v in r]
     rows["Player"].append(
         {
             "id": player_id,
@@ -426,6 +503,52 @@ def prepare_play(pack, selection):
             iid["symbol"] == m["dwAtk1"] and item["dwAttackRange"] == "AR_SHORT", "unsupported monster attack item"
         )
         scan, lo, hi = _rules(rules, mid)
+        # m_DropItemGenerator (LoadPropMoverEx, Project.cpp:2807-2871): Maxitem, then its DropItem rows in file order;
+        # DropGold heads every Flaris mover's list (propMoverEx.inc), so the gold roll comes first
+        drop = drops["monsters"].get(str(mid["id"]))
+        _need(
+            drop is not None and drop["symbol"] == symbol and drop["gold"] == {"min": lo, "max": hi},
+            f"{symbol}: drop table does not match its rules block",
+        )
+        # GenRandomOptItem reads m_anIndex[nLevel] at the mover's level itself, clamped to 159 (Project.cpp:4525-4530):
+        # it draws among that index + 1 options, none when it is -1
+        random_opts = option_index[min(m["dwLevel"], 159)] + 1
+        # m_DropKindGenerator in file order (Mover.cpp:7939-8072): each row's candidates are the GetMinIdx..GetMaxIdx
+        # slice of its kind's rarity-sorted array (Project.cpp:4582-4640), a row with none is skipped without a draw
+        for k, row in enumerate(r for r in drop["kinds"] if r["candidates"]):
+            for c in row["candidates"]:
+                _need(c["itemLevel"] >= 1, f"{symbol}: DropKind candidate {c['symbol']} has no item level")
+                rows["MobKind"].append(
+                    {
+                        "spec": n,
+                        "kind": k,
+                        "item": _uint(c["id"]),
+                        # m_adwExpDropLuck[dwItemLV > 120 ? 119 : dwItemLV - 1] (Mover.cpp:7985)
+                        "luck": 119 if c["itemLevel"] > 120 else c["itemLevel"] - 1,
+                        "option": int(c["kind1"] in ("IK1_WEAPON", "IK1_ARMOR")),
+                    }
+                )
+        # LoadDropEvent appends each row to every mover whose level is in its range, after propMoverEx's own rows
+        events = [
+            {"count": e["number"], "item": {"id": e["id"]}, "probability": e["probability"], "kind": e["item"]["dwItemKind1"]}
+            for e in event_drops
+            if e["low"] <= m["dwLevel"] <= e["high"]
+        ]
+        for row in drop["items"] + events:
+            _need(row["count"] == -1 or row["count"] >= 1, f"{symbol}: invalid drop count")
+            # GenRandomOptItem draws for weapons and armour only (Project.cpp:4517-4523)
+            kind = row.get("kind") or _row(item_sheet, "item", _uint(row["item"]["id"]))[0]["dwItemKind1"]
+            rows["MobDrop"].append(
+                {
+                    "spec": n,
+                    "item": _uint(row["item"]["id"]),
+                    "probability": _uint(row["probability"]),
+                    # dwNumber -1 drops one and is not counted toward Maxitem (Mover.cpp:7750-7752, 7834)
+                    "count": 1 if row["count"] == -1 else row["count"],
+                    "counted": int(row["count"] != -1),
+                    "option": int(kind in ("IK1_WEAPON", "IK1_ARMOR")),
+                }
+            )
         level = _count(m["wElementAtk"])
         _integer(m["eElementType"], 0, 5, "element")
         npc = pc = 10000
@@ -475,6 +598,13 @@ def prepare_play(pack, selection):
                 "npc_def_bp": pc,
                 "gold_min": lo,
                 "gold_max": hi,
+                "max_item": _count(drop["maxItem"]),
+                "random_opts": random_opts,
+                "correction": drop["correctionValue"],
+                # bJJim: nobody owns a RANK_SUPER or a MI_DEMIAN5/KEAKOON5/MUFFRIN5 drop (Mover.cpp:7797-7802, 7898-7902, 8027-8032)
+                "unowned": int(drop["rank"] == "RANK_SUPER" or symbol in ("MI_DEMIAN5", "MI_KEAKOON5", "MI_MUFFRIN5")),
+                # a RANK_SUPER mover stops after its first DropKind drop (Mover.cpp:8068-8072)
+                "kind_once": int(drop["rank"] == "RANK_SUPER"),
             }
         )
         add_clips(key, MOTIONS)
@@ -533,6 +663,14 @@ def prepare_play(pack, selection):
                 "attack4_motion": combo[3],
             }
         )
+        # every weapon of this kind the job wields with the same factor, speed, range and skill bonus resolves as this
+        # row (GetWeaponATK, GetAttackSpeed, GetMeleeSkillPower: MoverAttack.cpp:371-380, 156-189, 1514-1518)
+        same = ("dwItemJob", "dwItemKind3", "dwAttackRange", "eItemType", "dwHanded", "dwAttackSpeed", "dwAddSkillMin",
+                "dwAddSkillMax", "dwWeaponType")
+        for record in item_sheet["records"]:
+            other = dict(zip(item_sheet["columns"], record["values"], strict=True))
+            if all(other[k] == weapon[k] for k in same):
+                rows["Hand"].append({"job": len(rows["Job"]) - 1, "item": _uint(record["key"]["id"])})
         s, srefs, sid = _row(skill_sheet, "skill", skill)
         _need(
             s["dwItemJob"] == job
@@ -560,7 +698,7 @@ def prepare_play(pack, selection):
             _ref(s, srefs, motion_field, "motionSlot") == _motion(player, motion), "skill motion slot ID mismatch"
         )
         rank_key = _count(s["dwSubDefine"])
-        rank, rrefs, _ = _row(ranks, "skillRank", rank_key + 5 if rank_key < 5 else rank_key)
+        rank, rrefs, rident = _row(ranks, "skillRank", rank_key + 5 if rank_key < 5 else rank_key)
         _need(
             rank["dwSkillLvl"] == 1
             and rank["dwName"] == skill
@@ -585,6 +723,27 @@ def prepare_play(pack, selection):
             }
         )
         _need(region == "SRO_DIRECT" or rows["Skill"][-1]["range"] > 0, "missing area skill radius")
+        # every learned level's row (AddSkillProp by dwSubDefine and level, MoverAttack.cpp:1474): the rows after
+        # the first that name the same skill at the next level
+        level_row, ids = rank, {r["key"].get("id") for r in ranks["records"]}
+        next_id = _uint(rident["id"])
+        while True:
+            rows["SkillRank"].append(
+                {
+                    "skill": sid["id"],
+                    "rank": level_row["dwSkillLvl"],
+                    "min": level_row["dwAbilityMin"],
+                    "max": level_row["dwAtkAbilityMax"],
+                    "fp": _optional_count(level_row["dwRepFp"]),
+                    "mp": _optional_count(level_row["dwReqMp"]),
+                }
+            )
+            next_id += 1
+            if next_id not in ids:
+                break
+            level_row, _, _ = _row(ranks, "skillRank", next_id)
+            if level_row["dwName"] != skill or level_row["dwSkillLvl"] != rows["SkillRank"][-1]["rank"] + 1:
+                break
         add_clips(player_key, [*combo, motion])
     exp = _table(pack, "expTable.inc", "experience")
     _need(

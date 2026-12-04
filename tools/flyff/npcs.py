@@ -188,6 +188,7 @@ def prepare_npcs(pack, selection, textures):
         f"enum {{ FF_NPC_COUNT = {len(npcs)}, FF_NPC_MENU_RANGE = 20, FF_NPC_LINE_COUNT = {len(lines)} }};",
         f"#define FF_MMI_DIALOG {neuz['MMI_DIALOG']}u",
         f"#define FF_MMI_BANKING {neuz['MMI_BANKING']}u",
+        f"#define FF_MMI_TRADE {neuz['MMI_TRADE']}u",
         f"#define FF_MMI_GUILDBANKING {neuz['MMI_GUILDBANKING']}u",
         f"#define FF_MMI_ARENA_ENTER {neuz['MMI_ARENA_ENTER']}u",
         "static const FfNpc ff_npcs[] = {", *npcs, "};",

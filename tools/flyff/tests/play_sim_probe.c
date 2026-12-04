@@ -31,6 +31,8 @@ static i32 ff_model_play(EcsWorld *w,AssetSystem *a,FfModelInstance *m,CString t
 }
 static void ff_model_set_transform(EcsWorld *w,FfModelInstance *m,Transform tr) {}
 static f32 ff_equipment_gold_radius(i32 amount) { return .2f; }
+static f32 ff_equipment_ground_radius(u32 item) { return .2f; }
+static b32 ff_equipment_ground_spawn(EcsWorld *w,AssetSystem *a,u32 item,Transform tr,FfModelInstance *m) { return false; }
 static b32 ff_equipment_gold_spawn(EcsWorld *w,AssetSystem *a,u32 amount,Transform tr,FfModelInstance *m) {
   ++starts;
   m->count=1;
@@ -67,7 +69,7 @@ int main(void) {
   ff_play_gain(&p,73);
   assert(p.level==3 && p.xp==8 && p.skill_points==4 && p.stat_points==6);
   assert(!ff_play_allocate(&p,4) && ff_play_allocate(&p,1) && p.stamina==16 && p.stat_points==5);
-  assert(ff_play_final(200,8)==141 && ff_play_final(200,25)==19);
+  assert(ff_combat_final(200,8)==141 && ff_combat_final(200,25)==19);
   ff_play_population(&p);
   FfPlayMob *m=p.mobs;
   for (u32 i=0;i<p.count;i++) {
@@ -81,7 +83,9 @@ int main(void) {
   p.fp=0;
   assert(!ff_play_attack(&p,1,p.target) && p.skill_points==4);
   p.fp=p.max_fp;
-  assert(ff_play_attack(&p,1,p.target) && p.skill_points==3 && p.clean_hit);
+  assert(!ff_play_attack(&p,1,p.target) && p.skill_points==4);
+  p.clean_hit=true;
+  assert(ff_play_attack(&p,1,p.target) && p.skill_points==4);
   assert(!ff_play_attack(&p,1,p.target) && m->hp==100 && ff_play_movement_locked(&p));
   i32 ticks=0;
   while (p.swing.fired<0) ff_play_swing(&p), ++ticks;
@@ -149,15 +153,14 @@ int main(void) {
   assert(p.kills==34 && hit_cues==34 && p.fp==fp-8 && p.target==-1 && p.swing.active);
   while (p.swing.active) ff_play_tick(&p,NULL,&assets,p.position,.016f);
   p.seed=7;
-  ff_play_drop_gold(&p,m,0);
+  assert(ff_play_place_coin(&p,77,0,5,m->pos,p.time+180));
   ff_play_coins(&p,NULL,&assets);
   const FfPlayCoin *c=p.coins;
-  assert(c && c->amount>=3 && c->amount<6);
-  i32 gold=c->amount;
+  assert(c && c->amount==5 && c->serial==77);
   p.position=(v3){1000,0,0};
   assert(!ff_play_pickup(&p));
   p.position=c->pos;
-  assert(ff_play_pickup(&p) && p.penya==gold && !c->amount);
+  assert(ff_play_pickup(&p) && p.picked_count==1 && p.picked[0]==77 && !c->amount);
   for (i32 i=0;i<200;i++) ff_play_tick(&p,NULL,&assets,p.position,.1f);
   assert(m[0].hp==100 && m[0].serial==2 && p.kills==34 && releases>=70);
   p.hp=0;
