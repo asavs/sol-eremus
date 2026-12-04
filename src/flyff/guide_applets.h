@@ -440,12 +440,8 @@ static void ff_applet_body(const FfApplets *a, const FfMedia *m, const FfAppletV
                       (HzUIColor){210,200,186,255}, (i16)(z + 1));
     return;
   }
-  if (win->id == 195) {
-    ff_applet_label(ff_applet_at(f, 16, 120, f.w - 32, 16),
-                    STR_FROM_CSTR("Solo session - party play needs the game server."), 12,
-                    (HzUIColor){210,200,186,255}, (i16)(z + 1));
-    return;
-  }
+  // the party window (195) is drawn by play_party.h from the server's view
+  if (win->id == 195) return;
   if (win->id == 302) {
     ff_applet_label(ff_applet_at(f, 16, 250, f.w - 32, 16),
                     STR_FROM_CSTR("Friend list needs the game server."), 12,

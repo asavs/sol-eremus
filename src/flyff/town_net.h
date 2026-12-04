@@ -50,6 +50,14 @@ enum {
   FF_REQ_SKILL_BAR,   // a the Action Slot's five slots, three bits each: a job skill + 1, 0 empty (OnSkillTaskBar)
   FF_REQ_SKILL_STOP,  // the Action Slot stops (OnEndSkillQueue)
   FF_REQ_CAST_CANCEL, // a command given while an item's cast runs, which only cancels it (MoverMsg.cpp:182-208)
+  FF_REQ_PARTY_INVITE, // a the invitee's roster slot + 1 (SendPartyMemberRequest)
+  FF_REQ_PARTY_ACCEPT, // the pending invite's YES (SendAddPartyMember)
+  FF_REQ_PARTY_DECLINE, // a 0, or 3 from the refuse-party option (SendPartyMemberCancle)
+  FF_REQ_PARTY_LEAVE,  // (SendRemovePartyMember naming itself)
+  FF_REQ_PARTY_KICK,   // a the member's roster slot + 1 (SendRemovePartyMember)
+  FF_REQ_PARTY_LEADER, // a the member's roster slot + 1 (SendPartyChangeLeader)
+  FF_REQ_PARTY_ITEM,   // a the item share mode 0-3 (SendChangeShareItem)
+  FF_REQ_PARTY_EXP,    // a the EXP share mode 0-3 (SendChangeShareExp)
   FF_REQ_COUNT,
 };
 
@@ -71,6 +79,25 @@ enum {
   FF_FEED_STRUCK,      // a mob's strike: a its spawn slot | FF_AF_* << 16, b the HP it took (0 on a miss)
   FF_FEED_DEATH,       // a the spawn slot of the mob whose strike killed the character
   FF_FEED_NOTICE,      // a FF_TID_* the server told the player of a request that went ahead, b the request
+  FF_FEED_PARTY,       // a FF_PARTY_*, b the roster slot + 1 it names, or the party's new level
+  FF_FEED_REAP_FROM,   // a item: TID_GAME_REAPITEM "name from item", b the receiver's roster slot + 1
+};
+
+// FfFeed.a of FF_FEED_PARTY: the party texts a v15 client shows (DPClient.cpp:4338-4481, 4929-4941)
+enum {
+  FF_PARTY_INVITED = 1, // PARTYREQEST: b the leader inviting
+  FF_PARTY_CREATE,      // TID_GAME_PARTYCREATE
+  FF_PARTY_JOIN1,       // TID_GAME_PARTYJOIN1: b the member who joined
+  FF_PARTY_JOIN2,       // TID_GAME_PARTYJOIN2: b the leader whose party it joined
+  FF_PARTY_REMOVE,      // TID_GAME_PARTYREMOVE: b the member who left
+  FF_PARTY_EXIT,        // TID_GAME_PARTYEXIT
+  FF_PARTY_DESTROY,     // TID_GAME_PARTYDESTROY
+  FF_PARTY_LEADER,      // AddPartyChangeLeader: b the new leader
+  FF_PARTY_OFFLINE,     // PP_REMOVE 1: b the member who went
+  FF_PARTY_ONLINE,      // PP_REMOVE 0: b the member who came back
+  FF_PARTY_LEVEL,       // TID_GAME_PARTYLUP, TID_GAME_TROUPEUP at 10: b the new level
+  FF_PARTY_DECLINED,    // TID_GAME_PARTYFAILINVATE: b the invitee who said no
+  FF_PARTY_DENIED,      // TID_GAME_PARTYDENY: b the invitee whose option refuses parties
 };
 
 // the refusals the server reports (the TID a v15 client shows)
@@ -101,6 +128,19 @@ enum {
   FF_TID_LIMITHP,           // TID_GAME_LIMITHP: food past dwAbilityMin heals only 30% (DoUseItemFood)
   FF_TID_LIMITMP,           // TID_GAME_LIMITMP: the same for MP
   FF_TID_LIMITFP,           // TID_GAME_LIMITFP: the same for FP
+  FF_TID_PARTY_LEADER,      // TID_DIAG_0007: not the party's leader, or the party is full
+  FF_TID_FULLPARTY1,        // TID_GAME_FULLPARTY1: party level 1-5
+  FF_TID_FULLPARTY2,        // TID_GAME_FULLPARTY2: party level 6-9
+  FF_TID_FULLPARTY3,        // TID_GAME_FULLPARTY3
+  FF_TID_PARTY_OTHERSVR,    // TID_GAME_PARTYINVATEOTHERSVR: the invitee is not connected
+  FF_TID_PARTY_OTHER,       // TID_GAME_PARTYOTHER: the invitee is in another party
+  FF_TID_PARTY_EXISTCHR,    // TID_GAME_PARTYEXISTCHR: the invitee is already in this one
+  FF_TID_BATTLE_NOTPARTY,   // TID_GAME_BATTLE_NOTPARTY: the invitee is in attack mode
+  FF_TID_PARTY_DIFFERENT,   // TID_GAME_DIFFRENTPARTY
+  FF_TID_PARTY_NOINVITE,    // TID_GAME_PARTYNOINVATE: only the leader may add members
+  FF_TID_PARTY_MASTER,      // TID_GAME_PARTY_ALREADYMASTER
+  FF_TID_PARTY_NOTMEMBER,   // TID_GAME_PARTYNOTEXMEMBER
+  FF_TID_PARTY_NONE,        // TID_GAME_NOPARTY
 };
 
 // a connection before it plays: it names its key, the server binds it to a character or says why not
@@ -208,8 +248,10 @@ typedef struct FfGround {
   i32 amount;
   u32 holder;     // m_idHolder: roster slot + 1 of the only character who may ever take it, 0 none
   EcsEntity owner; // m_idOwn: the avatar that takes it first, 0 none
+  b32 mob;         // m_bDropMob: a death dropped it, so a party shares it (MoverEquip.cpp:2316; MoverActEvent.cpp:2501)
   v3 pos;
-  f32 dropped, expires;
+  u32 drop_tick; // the server tick it fell
+  f32 expires;
 } FfGround;
 
 // results land here as state: the newest FF_TOWN_FEED entries; a client shows what advanced seq
@@ -264,7 +306,7 @@ typedef struct FfInput {
   u32 click;
   NET_F(.max = 1) NetInputEvent action;
   u32 seq; // the request's sequence number; the server takes each one once
-  NET_F(.max = 24) u32 op; // overflow clamps to FF_REQ_COUNT, never a valid operation
+  NET_F(.max = 32) u32 op; // overflow clamps to FF_REQ_COUNT, never a valid operation
   u32 a, b, c, d;
 } FfInput;
 
@@ -335,6 +377,33 @@ typedef struct FfSkillBar {
   b32 approach;                  // the running slot's command waits to arrive in reach (ProcessMoveArrival)
 } FfSkillBar;
 
+// the character's party as its owner sees it, and an invite waiting on it: g_Party and the PARTYREQEST snapshot
+// (party.cpp:169-223; User.cpp:1353-1365). Members are roster slot + 1, the leader first
+#define FF_PARTY_MEMBERS 8 // MAX_PTMEMBER_SIZE_SPECIAL (party.h:34)
+ECS_COMPONENT_TYPEDEF(FfParty);
+HZ_REFLECT()
+NET_COMPONENT(.owner = NET_OWNER_ONLY)
+typedef struct FfParty {
+  u32 id, size; // id 0: no party
+  u32 me;       // this character's roster slot + 1 while it has a party
+  u32 member[FF_PARTY_MEMBERS];
+  i32 member_level[FF_PARTY_MEMBERS], member_job[FF_PARTY_MEMBERS];
+  u32 offline; // bit i: member i is away (m_bRemove)
+  i32 level, exp, point;
+  u32 share_item, share_exp;
+  u32 invite_from; // the inviting leader's roster slot + 1, 0 when no invite waits
+  i32 invite_level, invite_job;
+  u32 invite_seq; // counts the invites this character has been sent: which one waits, so a client can always answer it
+} FfParty;
+
+// who a character is to every viewer: its roster slot + 1, the id a party request names (m_idPlayer)
+ECS_COMPONENT_TYPEDEF(FfIdentity);
+HZ_REFLECT()
+NET_COMPONENT()
+typedef struct FfIdentity {
+  u32 slot;
+} FfIdentity;
+
 // the server's bookkeeping of an avatar: never sent
 ECS_COMPONENT_TYPEDEF(FfAvatar);
 HZ_REFLECT()
@@ -346,6 +415,7 @@ typedef struct FfAvatar {
   u32 contacts, releases; // the FfStride counts this tick has acted on
   f64 recovery_at;  // m_dwTickRecoveryStand: the next three-second recovery
   u32 atk_cnt;      // m_nAtkCnt in world processes: IsAttackMode while 0 < atk_cnt < SEC1 * 10 (Mover.cpp:9227-9230)
+  u32 battle_tick;  // the tick atk_cnt was last set to 1: InviteParty's attack mode is 600 ticks from it (spec 04 §9)
   u32 guard_until;  // m_nDead as the tick it runs out: before it no hit lands after a revival (DPSrvr.cpp:1086)
   u32 deaths;       // deaths so far: a system that clears state on death (buffs) acts when this moves
   u32 bank_pin;     // CUser::m_szBankPass as a number, 0 for the default 0000
@@ -400,6 +470,8 @@ typedef struct FfAvatarGhost {
   FfFeed feed;
   FfBuffs buffs;
   FfSkillBar skill_bar;
+  FfParty party;
+  FfIdentity identity;
   NET_LOCAL FfAvatar avatar;
 } FfAvatarGhost;
 

@@ -61,7 +61,8 @@ static b32 ff_town_read_avatar(NetcodeClient *cl, u32 id, FfTownSeen *view) {
          netcode_client_snapshot_component(cl, id, &FfFeed_net_desc, &view->said.feed, &at) &&
          netcode_client_snapshot_component(cl, id, &FfStride_net_desc, &view->said.stride, &at) &&
          netcode_client_snapshot_component(cl, id, &FfBuffs_net_desc, &view->said.buffs, &at) &&
-         netcode_client_snapshot_component(cl, id, &FfSkillBar_net_desc, &view->said.skill_bar, &at);
+         netcode_client_snapshot_component(cl, id, &FfSkillBar_net_desc, &view->said.skill_bar, &at) &&
+         netcode_client_snapshot_component(cl, id, &FfParty_net_desc, &view->said.party, &at);
 }
 
 static void ff_town_client_input(FfTownSeen *view, FfTownAsks *asks, FfInput *in, NetTick tick) {

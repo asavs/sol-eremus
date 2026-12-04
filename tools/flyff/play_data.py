@@ -49,6 +49,7 @@ SCHEMA = {
     "Luck": {"unsigned": "chance"},
     "Hand": {"unsigned": "item", "int": "job"},
     "Level": {"long long": "xp cap", "int": "points"},
+    "PartyLevel": {"int": "exp point"},
     "Player": {"unsigned": "id", "float": "speed radius"},
     "Revival": {"float": "x y z"},
     "RevivalRect": {"float": "xmin zmin xmax zmax x y z"},
@@ -823,4 +824,14 @@ def prepare_play(pack, selection):
     for index, (xp, _, points, cap) in enumerate(exp["levels"]):
         _need(index < 2 or xp > 0, "empty destination XP")
         rows["Level"].append({"xp": xp, "points": points, "cap": cap})
+    # expParty (expTable.inc, Project.cpp:3385-3396): Exp and Point pairs, indexed by the party's level
+    tokens = exp.get("tokens", [])
+    _need(tokens.count("expParty") == 1, "missing native party XP table")
+    at = tokens.index("expParty")
+    _need(tokens[at + 1] == "{" and "}" in tokens[at + 2 :], "malformed native party XP table")
+    pairs = tokens[at + 2 : tokens.index("}", at + 2)]
+    # the runtime reads rows 1-9, a regular party's levels below MAX_PARTYLEVEL 10 (ProjectCmn.h:28)
+    _need(len(pairs) >= 2 * 10 and len(pairs) % 2 == 0, "incomplete native party XP table")
+    for i in range(0, len(pairs), 2):
+        rows["PartyLevel"].append({"exp": _count(int(pairs[i])), "point": _count(int(pairs[i + 1]))})
     return result, _emit(rows, anchors)

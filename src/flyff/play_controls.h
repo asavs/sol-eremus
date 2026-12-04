@@ -35,6 +35,13 @@ static u32 ff_qh_random(void *c, u32 bound) {
   return bound ? (s->quest_rng >> 8) % bound : 0;
 }
 static i32 ff_qh_tutorial(void *c) { return ((FlyffRuntime *)c)->tutorial.completed; }
+// g_Party as the server last sent it (FfParty), away members counted
+static i32 ff_qh_party(void *c, b32 *leader) {
+  const FfParty *v = &((FlyffRuntime *)c)->seen.said.party;
+  if (!v->id) return 0;
+  *leader = v->member[0] == v->me;
+  return (i32)v->size;
+}
 static void ff_qh_event(void *c, CString kind, u32 quest, i32 a, i32 b) {
   (void)c;
   const FfQuestProp *p = ff_quest_prop(quest);
@@ -108,7 +115,7 @@ static CString ff_town_tid_text(u32 tid) {
                  : tid == FF_TID_LIMITHP       ? (CString)ff_limit_hp_text
                  : tid == FF_TID_LIMITMP       ? (CString)ff_limit_mp_text
                  : tid == FF_TID_LIMITFP       ? (CString)ff_limit_fp_text
-                                               : NULL;
+                                               : ff_party_refused_text(tid);
 }
 
 // the server's answer to a request it turned down, as the v15 client shows it
@@ -254,6 +261,7 @@ static void ff_town_client(FlyffRuntime *s) {
       ff_camera_frame(&s->cam, s->motion.angle, 15);
     }
   }
+  ff_party_nearby(&s->party, s->ecs, own);
   ff_town_client_bar(&s->seen, &s->asks, &s->hud, &s->play);
   ff_town_client_combat(&s->seen, &s->asks, &s->play, &s->interact);
   if (ff_town_client_bank(&s->seen, &s->asks, body->pos, s->items.bank_closing)) ff_item_ui_moved(&s->items, &s->applets);
@@ -310,6 +318,7 @@ static void ff_town_client(FlyffRuntime *s) {
     if (feed->kind[at] == FF_FEED_NOTICE && ff_town_tid_text(feed->a[at]))
       ff_hud_message(&s->hud, &s->play, ff_town_tid_text(feed->a[at]));
     ff_item_ui_bank_said(&s->items, &s->applets, feed->kind[at], feed->a[at], feed->b[at], feed->req[at]);
+    ff_party_said(&s->party, &s->hud, &s->play, feed->kind[at], feed->a[at], feed->b[at]);
     if (feed->kind[at] == FF_FEED_QUEST)
       log_info("Flaris: server quest % state %", fmt_u32(feed->a[at]), fmt_i32(feed->b[at]));
     if (feed->kind[at] == FF_FEED_BUFF) log_info("Flaris: npc buff % level % landed", fmt_u32(feed->a[at]), fmt_i32(feed->b[at]));
@@ -373,12 +382,13 @@ static void ff_play_start_session(FlyffRuntime *s, b32 assist) {
   s->asks = (FfTownAsks){0};
   s->seen = (FfTownSeen){0};
   ff_item_ui_start(&s->items, &s->asks);
+  ff_party_ui_start(&s->party, &s->allocator, s->net != NULL);
   s->town.asks = &s->asks;
   s->build = (FfBuild){.asks = &s->asks};
   ff_quests_init(&s->quests, (FfQuestHost){s, ff_qh_level, ff_qh_job, ff_qh_sex, ff_qh_gold, ff_qh_exp_percent, ff_qh_item_count,
                                            ff_qh_skill_level, ff_qh_empty_slots, ff_qh_create_item, ff_qh_remove_item,
                                            ff_qh_add_gold, ff_qh_add_exp, ff_qh_add_skill_points, ff_qh_random, ff_qh_event,
-                                           ff_qh_tutorial});
+                                           ff_qh_tutorial, ff_qh_party});
   s->town.quests = &s->quests;
   s->quest_exp = 0;
   if (!ff_coll_ready) ff_collision_init();
