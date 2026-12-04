@@ -36,6 +36,7 @@ typedef struct {
   u32 notice_seq;
   String (*said)(Allocator *a, u32 kind, u32 skill, i32 row); // the game's words for an NPC buff refusal
   u32 item_slots;
+  b32 revive, revival_down; // the Lodestar button was clicked since the runtime last asked; pressed on it
 } FfPlayHud;
 
 static FfPlayHudRect ff_hud_box(FfPlayHudRect parent, f32 x, f32 y, f32 w, f32 h) {
@@ -44,6 +45,7 @@ static FfPlayHudRect ff_hud_box(FfPlayHudRect parent, f32 x, f32 y, f32 w, f32 h
 
 static b32 ff_hud_hit(FfPlayHudRect p, const InputSystem *in, f32 w, f32 h) {
   if (p.anchor == UI_ATTACH_POINT_RIGHT_TOP) p.x += w;
+  if (p.anchor == UI_ATTACH_POINT_CENTER_TOP) p.x += w/2;
   if (p.anchor == UI_ATTACH_POINT_LEFT_BOTTOM) p.y += h;
   f32 x = in->mouse_pos.x-p.x, y = in->mouse_pos.y-p.y;
   return x >= 0 && x < p.w && y >= 0 && y < p.h;
@@ -76,6 +78,15 @@ static void ff_hud_buff_said(FfPlayHud *hud, const FfPlay *p, u32 kind, u32 skil
   hud->notices[hud->notice_seq++ % FF_HUD_NOTICES] = (FfHudNotice){.kind = kind, .skill = skill, .row = row, .end = p->time + 3};
 }
 
+// APP_REVIVAL, 176x128, centred at y 70 (resdata.inc:10964; WndField.cpp:12205-12208), shown while the server holds the
+// avatar's HP at 0 and closed only when it revives it (DPClient.cpp:2040-2043, 3271-3273)
+static const FfPlayHudRect ff_hud_revival = {-88,70,176,128,UI_ATTACH_POINT_CENTER_TOP};
+
+static b32 ff_hud_revival_open(const FfPlay *p) { return p->remote && p->hp <= 0; }
+
+// WIDC_REVIVAL_TO_LODESTAR at 12,12-152,32 (resdata.inc:10974)
+static FfPlayHudRect ff_hud_lodestar(void) { return ff_hud_box(ff_hud_revival,12,12,140,20); }
+
 // native: a world click clears the reserved skill and ends skill-bar execution
 // (WndWorld.cpp:6976 m_dwNextSkill / SendEndSkillQueue) and A/S/D/W clears auto-attack
 // (WndWorld.cpp:7739). The loaded shortcut slots stay; only execution stops.
@@ -101,6 +112,17 @@ static void ff_hud_use(FfPlayHud *hud, FfPlay *play, i32 slot) {
 
 static b32 ff_play_hud_input(FfPlayHud *hud, FfPlay *p, const InputSystem *in, f32 w, f32 h) {
   b32 over = ff_play_hud_over(in,w,h,hud->hidden);
+  if (!ff_hud_revival_open(p)) hud->revival_down = false;
+  else {
+    // a button acts on a release over it after a press over it; the window stays until the server's revival
+    b32 lodestar = ff_hud_hit(ff_hud_lodestar(),in,w,h);
+    over = over || ff_hud_hit(ff_hud_revival,in,w,h);
+    if (in->buttons[MOUSE_LEFT].pressed_this_frame) hud->revival_down = lodestar;
+    if (in->buttons[MOUSE_LEFT].released_this_frame) {
+      if (hud->revival_down && lodestar) hud->revive = true;
+      hud->revival_down = false;
+    }
+  }
   if (hud->confirm_reset) { hud->running = false; hud->drag = 0; return true; }
   for (i32 i=0; i<9; ++i)
     if (in->buttons[KEY_F1+i].pressed_this_frame && ff_hud_bound(hud,p,i))
@@ -295,6 +317,17 @@ static void ff_play_hud_draw(const FfPlayHud *hud, const FfMedia *m, const FfPla
   }
   FfPlayHudRect up = ff_hud_buttons[1].rect;
   ff_hud_label(ff_hud_box(up,0,up.h-2,up.w,15),str_format(&a,"%",fmt_i32(hud->page+1)),11,z+5);
+  if (ff_hud_revival_open(p)) {
+    HzUIElementDesc panel = ff_hud_element(ff_hud_revival,z+6);
+    panel.background_color = (HzUIColor){20,24,40,210};
+    ui_element_of(&panel) {}
+    FfPlayHudRect button = ff_hud_lodestar();
+    HzUIElementDesc face = ff_hud_element(button,z+7);
+    face.background_color = hud->revival_down ? (HzUIColor){90,110,170,255} : (HzUIColor){60,75,125,255};
+    ui_element_of(&face) {}
+    ff_hud_label(button,STR_FROM_CSTR("Return to Lodestar"),13,z+8);
+    ff_hud_label(ff_hud_box(ff_hud_revival,0,48,176,40),STR_FROM_CSTR("You have died."),15,z+8);
+  }
   FfPlayHudRect status = ff_hud_windows[0], caption = ff_hud_box(status,0,status.h+2,status.w,16);
   if (p->assist) ff_hud_label(caption,STR_FROM_CSTR("Assist training · test loadout"),13,z+1);
   if (hud->confirm_reset) {

@@ -3,9 +3,13 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+import weakref
 from pathlib import Path
 
+from tools.flyff import models
 from tools.flyff.play_data import MOTIONS, PLAYER_MOTIONS, prepare_play
+from tools.flyff.tests import rig_fixture as rig
+from tools.flyff.tests import smoke_pack as smoke
 
 
 def ref(domain, symbol, ident):
@@ -26,6 +30,10 @@ def sheet(rows):
 class Authored:
     def __init__(self):
         self.tables, self.docs = {}, {}
+        # each mob clip's MA_HIT key in seconds, None for a clip without one
+        self.hits = {"out/MTI_ATK1": 0.45, "mob/MTI_ATK3": 0.25}
+        self.clips = Path(tempfile.mkdtemp())
+        weakref.finalize(self, shutil.rmtree, self.clips)
 
         def table(path, cat, data):
             self.tables["server", path] = {"category": cat, "status": "parsed", "data": data}
@@ -41,7 +49,7 @@ class Authored:
             "motions": ["MTI_AUTHORED"],
             "gameplay": {"movers": ["MI_AUTHORED"], "sword": "TEST_SWORD", "knuckle": "TEST_FIST"},
         }
-        table("define.h", "definitions", {"symbols": {"OT_MOVER": t, "OT_REGION": 37}})
+        table("define.h", "definitions", {"symbols": {"OT_MOVER": t, "OT_REGION": 37, "RA_SAFETY": 128}})
         table("defineObj.h", "definitions", {"symbols": {"RI_BEGIN": 87, "RI_REVIVAL": 44}})
         world = {
             "key": "test",
@@ -63,17 +71,19 @@ class Authored:
                 type_id=37,
                 index=44,
                 region_key="flaris",
+                attributes=0,
                 requirements={"chao_key": 1},
                 target_key=0,
                 **pos(4, 4),
             ),
-            dict(kind="region", type_id=37, index=87, **pos(31, 41)),
+            dict(kind="region", type_id=37, index=87, attributes=0, **pos(31, 41)),
             dict(
                 kind="region",
                 type_id=37,
                 index=44,
                 region_key="flaris",
                 requirements={"chao_key": 0},
+                attributes=0,
                 target_key=0,
                 **pos(42, 49),
             ),
@@ -138,7 +148,7 @@ class Authored:
                 }
             },
         )
-        binding("MI_AUTHORED", mob)
+        binding("MI_AUTHORED", mob)["motions"]["MTI_ATK3"] = {"id": 25, "source": "clip/mob3", "asset": "mob/MTI_ATK3"}
         pm = b["motions"]
         combo = [("MTI_ATK2", 601), ("MTI_ATK3", 602), ("MTI_ATK4", 603)]
         for token, ident in combo + [("MTI_BACK", 604), ("MTI_JUMP1", 605), ("MTI_JUMP2", 606), ("MTI_JUMP3", 607),
@@ -153,6 +163,7 @@ class Authored:
         ]:
             pm[token] = {"id": ident, "source": "clip/" + token, "asset": "out/" + token}
         item = ref("item", "TEST_VIRTUAL", 729)
+        deathblow = ref("item", "TEST_DEATHBLOW", 734)
         monster = ref("mover", "MI_AUTHORED", mob)
         table(
             "propMover.txt",
@@ -169,6 +180,8 @@ class Authored:
                             "bKillable": 1,
                             "bFlying": 0,
                             "dwAtk1": item["symbol"],
+                            "dwAtk3": deathblow["symbol"],
+                            "dwHoldingTime": None,
                             "wElementAtk": 1,
                             "eElementType": 5,
                             "dwAtkMin": 23,
@@ -186,7 +199,7 @@ class Authored:
                             "fSpeed": 0.23,
                             "szName": "TEST_NAME",
                         },
-                        {"dwAtk1": item},
+                        {"dwAtk1": item, "dwAtk3": deathblow},
                     ),
                 ]
             ),
@@ -212,6 +225,8 @@ class Authored:
             },
         )
         items = [(item, {"dwAttackRange": "AR_SHORT", "dwAbilityMin": 5, "dwAbilityMax": 9}, {}),
+                 (deathblow, {"dwAbilityMin": 11, "dwAbilityMax": 12, "dwUseMotion": "MTI_ATK3"},
+                  {"dwUseMotion": ref("motionSlot", "MTI_ATK3", 25)}),
                  (ref("item", "II_AUTHORED", 94001), {"dwItemKind1": "IK1_GENERAL"}, {})]
         skills, ranks, jobs = [], [], []
         for i, (job, weapon, kind, skill, region) in enumerate(
@@ -348,6 +363,19 @@ class Authored:
     def json(self, key):
         return self.docs[key]
 
+    def key(self, ref):
+        return ref
+
+    def path(self, ref):
+        doc, data = rig.scene("motion")
+        hit = self.hits[ref]
+        doc["extras"] = {"flyffRig": {"schema": "flyff-rig-events-v1", "clips": [{
+            "name": doc["animations"][0]["name"], "durationSeconds": 1.0,
+            "attributes": [] if hit is None else [{"flags": 1, "seconds": hit}]}]}}
+        out = self.clips / ref.replace("/", "_")
+        out.write_bytes(smoke.glb(doc, data))
+        return out
+
 
 class PlayDataTests(unittest.TestCase):
     def setUp(self):
@@ -379,6 +407,9 @@ class PlayDataTests(unittest.TestCase):
 int main(void) {
   return !(ff_play_revival.x==42 && ff_mob_specs[0].id==931 && ff_player_spec.id==908 &&
            ff_player_spec.radius==2.5f && ff_mob_specs[0].atk_min==28 && ff_mob_specs[0].atk_max==44 &&
+           ff_mob_specs[0].atk3_min==34 && ff_mob_specs[0].atk3_max==47 &&
+           FF_REVIVAL_SPEC_COUNT==1 && ff_revival_specs[0].z==-49 &&
+           FF_SAFETY_RECT_COUNT==0 && ff_safety_rects==0 && FF_REVIVAL_RECT_COUNT==0 && ff_revival_rects==0 &&
            ff_mob_specs[0].npc_atk_bp==10171 && ff_mob_specs[0].pc_atk_bp==10000 &&
            ff_spawn_specs[0].zmin==-91 && ff_spawn_specs[0].zmax==-71 && ff_spawn_specs[0].z==-83 &&
            ff_spawn_specs[0].rgn_time==43 && ff_spawn_specs[0].seconds==15 &&
@@ -397,6 +428,21 @@ int main(void) {
                     check=True,
                 )
                 subprocess.run([exe], check=True)
+
+    def test_revive_rect_resolves_remote_point_and_preserves_reflected_bounds(self):
+        rows = self.pack.docs["rgn"]
+        point = dict(rows[2], region_key="far", position=[3100, 180, 2600], position_gltf=[3100, 180, -2600])
+        rect = dict(rows[2], region_key="far", target_key=1, rect=[11, 22, 55, 77])
+        rows.extend([rect, point, dict(rect, requirements={"chao_key": 1}),
+                     dict(rect, index=55, attributes=129), dict(rect, index=55, attributes=1)])
+        self.pack.worlds["worlds"][0]["sidecars"][".rgn"]["count"] = len(rows)
+        _, text = prepare_play(self.pack, self.select)
+        self.assertIn("#define FF_REVIVAL_SPEC_COUNT 2", text)
+        self.assertIn("#define FF_REVIVAL_RECT_COUNT 1", text)
+        self.assertIn("#define FF_SAFETY_RECT_COUNT 1", text)
+        self.assertIn("ff_revival_rects[] = {\n{.xmin=11.0f,.zmin=-77.0f,.xmax=55.0f,.zmax=-22.0f,"
+                      ".x=3100.0f,.y=180.0f,.z=-2600.0f}", text)
+        self.assertIn("ff_safety_rects[] = {\n{.xmin=11.0f,.zmin=-77.0f,.xmax=55.0f,.zmax=-22.0f}", text)
 
     def test_partial_region_not_clipped_or_fabricated(self):
         self.pack.docs["rgn"][-1]["rect"][2] = 270
@@ -420,3 +466,50 @@ int main(void) {
                 change(p)
                 with self.assertRaises(ValueError):
                     prepare_play(p, p.selection)
+
+
+class MobAttackMotionTests(unittest.TestCase):
+    def _item(self, p):
+        rows = p.tables["server", "propItem.txt"]["data"]
+        return next(r for r in rows["records"] if r["key"]["symbol"] == "TEST_DEATHBLOW"), rows["columns"]
+
+    def test_deathblow_item_motion_is_requested_bound_and_emitted(self):
+        p = Authored()
+        updated, text = prepare_play(p, p.selection)
+        self.assertIn("MTI_ATK3", updated["model_motions"]["47:931"])
+        self.assertIn('.attack3_motion="MTI_ATK3"', text)
+        # the model cook binds every requested clip onto the mob's render GLB
+        p.models["bindings"]["47:931"].update(asset="mob.glb", textureVariants={"0": "mob.glb"})
+        plan = models._plan(p, (), {"model_motions": {"47:931": updated["model_motions"]["47:931"]}})
+        self.assertIn(("MTI_ATK3", 25), {(t, i) for t, i, *_ in plan.motions})
+        self.assertIn("mob/MTI_ATK3", plan.jobs["mob.glb"])
+
+    def test_hit_key_on_the_first_frame_is_a_hit(self):
+        p = Authored()
+        p.hits.update({"out/MTI_ATK1": 0.0, "mob/MTI_ATK3": 0.0})
+        updated, _ = prepare_play(p, p.selection)
+        self.assertIn("MTI_ATK3", updated["model_motions"]["47:931"])
+
+    def test_rejects_missing_or_hitless_attack_clips(self):
+        cases = [
+            (lambda p: p.models["bindings"]["47:931"]["motions"].pop("MTI_ATK3"), "missing native MTI_ATK3"),
+            (lambda p: p.hits.update({"mob/MTI_ATK3": None}), "MTI_ATK3 has no hit event"),
+            (lambda p: p.hits.update({"out/MTI_ATK1": None}), "MTI_ATK1 has no hit event"),
+            (lambda p: p.models["bindings"]["47:931"]["motions"]["MTI_ATK3"].update(id=26), "ATK3 motion slot"),
+        ]
+        for change, message in cases:
+            with self.subTest(message=message):
+                p = Authored()
+                change(p)
+                with self.assertRaisesRegex(ValueError, message):
+                    prepare_play(p, p.selection)
+
+    def test_deathblow_without_a_use_motion_plays_atk1(self):
+        p = Authored()
+        record, columns = self._item(p)
+        record["values"][columns.index("dwUseMotion")] = None
+        del record["references"]["dwUseMotion"]
+        p.hits["mob/MTI_ATK3"] = None
+        updated, text = prepare_play(p, p.selection)
+        self.assertIn('.attack3_motion="MTI_ATK1"', text)
+        self.assertNotIn("MTI_ATK3", updated["model_motions"]["47:931"])

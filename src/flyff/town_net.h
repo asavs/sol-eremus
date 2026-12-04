@@ -63,6 +63,8 @@ enum {
   FF_FEED_BUFF_LEVEL,  // a skill: TID_GAME_NPCBUFF_LEVELLIMIT, the level is outside its SetBuffSkill range
   FF_FEED_BUFF_FAILED, // a skill: TID_GAME_NPCBUFF_FAILED, the matching Assist buff is held
   FF_FEED_BANK_PIN,    // AddChangeBankPass(1): the server keeps the new bank PIN
+  FF_FEED_STRUCK,      // a mob's strike: a its spawn slot | FF_AF_* << 16, b the HP it took (0 on a miss)
+  FF_FEED_DEATH,       // a the spawn slot of the mob whose strike killed the character
 };
 
 // the refusals the server reports (the TID a v15 client shows)
@@ -303,18 +305,22 @@ typedef struct FfAvatar {
   u32 applied; // the last request sequence taken
   u64 rng;
   u32 contacts, releases; // the FfStride counts this tick has acted on
-  f64 recovery_at;  // the next three-second recovery
-  f64 attack_mode;  // until when IsAttackMode holds: no standing recovery before it (Mover.cpp:8384-8405)
+  f64 recovery_at;  // m_dwTickRecoveryStand: the next three-second recovery
+  u32 atk_cnt;      // m_nAtkCnt in world processes: IsAttackMode while 0 < atk_cnt < SEC1 * 10 (Mover.cpp:9227-9230)
+  u32 guard_until;  // m_nDead as the tick it runs out: before it no hit lands after a revival (DPSrvr.cpp:1086)
+  u32 deaths;       // deaths so far: a system that clears state on death (buffs) acts when this moves
   u32 bank_pin;     // CUser::m_szBankPass as a number, 0 for the default 0000
   u32 bank_npc;     // the banker npc + 1 of the open bank session, 0 when none
   u32 pin_tick;     // the tick + 1 of the last PIN the server compared, 0 before any (the one-a-second throttle);
                     // spawned from and published to the character's roster entry, so a rejoin keeps it
   u32 buff_phase;   // where its 64-tick buff check falls: m_nCount starts at xRandom(128) (Mover.cpp:232)
-  b32 dead;         // the hit points were at 0 when the buffs last looked
 } FfAvatar;
 
-// a spawn region's mob: the server owns its life; every viewer animates what changes
-enum { FF_TOWN_MOB_EMPTY, FF_TOWN_MOB_ALIVE, FF_TOWN_MOB_CORPSE };
+// a spawn region's mob: the server owns its life; every viewer animates what changes. A corpse is OBJSTA_DEAD, then
+// OBJSTA_DISAPPEAR until it is deleted (ActionMoverState.cpp:540-579)
+enum { FF_TOWN_MOB_EMPTY, FF_TOWN_MOB_ALIVE, FF_TOWN_MOB_CORPSE, FF_TOWN_MOB_DISAPPEAR };
+// FfMob.act: what its AI does (CAIMonster's STATE_IDLE, STATE_RAGE, and an idle mover walking home)
+enum { FF_TOWN_ACT_IDLE, FF_TOWN_ACT_RAGE, FF_TOWN_ACT_RETURN };
 #define FF_MOB_STRIKES 8
 ECS_COMPONENT_TYPEDEF(FfMob);
 HZ_REFLECT()
@@ -324,7 +330,13 @@ typedef struct FfMob {
   u32 slot, spec, state, serial; // slot: its place in the spawn table, spec: ff_mob_specs, serial: counts its spawns
   i32 hp, max_hp;
   u32 hits;  // landed hits so far: a viewer plays the damage motion when it moves
-  f32 died;  // server seconds of its death, for the corpse
+  u32 act;      // FF_TOWN_ACT_*
+  b32 moving;   // it steps this tick
+  f32 yaw;      // the way it faces, radians about +Y
+  f32 speed;    // m_fSpeedFactor: 1 wandering, 2 chasing, 2.66 walking home
+  u32 target;   // the roster slot + 1 of the character it chases, 0 none
+  // its newest swing: the count, and 1 for OBJMSG_ATK1 or 3 for the deathblow
+  u32 swing_seq, swing_method;
   // the newest swings resolved on it, misses included, by sequence: strike[seq % FF_MOB_STRIKES]
   u32 strike_seq;
   u32 strike_avatar[FF_MOB_STRIKES]; // the swinging avatar's roster slot + 1

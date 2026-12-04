@@ -172,10 +172,20 @@ static b32 ff_interact_accept(FfInteraction *i, FfPlay *p) {
 }
 
 // The avatar's animation layer at a render sample: the clip token, looping or not, and for a swing its frame on the
-// simulated clock, hit-stop included (Model.cpp:13-31); seek is negative when the clip plays on its own clock
+// simulated clock, hit-stop included (Model.cpp:13-31); seek is negative when the clip plays on its own clock.
+// Remote, the server's HP decides death: MTI_DIE1 as long as it is 0, played from its start when this client saw the
+// fall, else held at its last frame as ANILOOP_CONT leaves it (ActionMoverMsg.cpp:964-966, ActionMoverState.cpp:531-533);
+// a swing outranks the struck reaction, which plays out its own clip
 static CString ff_play_pose(const FfPlay *p, const FfMotion *m, b32 landing, b32 *loop, f32 *seek) {
   *loop = false;
-  *seek = p->swing.active && p->player_motion ? p->swing.frame / 30.0f : -1;
+  *seek = -1;
+  if (p->remote && p->hp <= 0) {
+    const FfMotionDef *die = ff_model_motion_def(ff_player_type, ff_player_spec.id, "MTI_DIE1");
+    if (!p->fell && die) *seek = die->duration;
+    return "MTI_DIE1";
+  }
+  if (p->swing.active && p->player_motion) *seek = p->swing.frame / 30.0f;
+  if (p->remote && !p->swing.active && p->reaction && p->time < p->reaction_end) return p->reaction;
   return p->player_motion ? p->player_motion : (CString)ff_motion_clip(m, landing, loop);
 }
 
