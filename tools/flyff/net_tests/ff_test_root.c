@@ -51,4 +51,6 @@ void test_app_register(void) {
   REGISTER_TEST_MULTICORE(test_ff_town_buff_pang);
   REGISTER_TEST_MULTICORE(test_ff_town_buff_refusals);
   REGISTER_TEST_MULTICORE(test_ff_town_buff_roster);
+  REGISTER_TEST_MULTICORE(test_ff_town_buff_roster_file);
+  REGISTER_TEST_MULTICORE(test_ff_town_buff_clocks);
 }

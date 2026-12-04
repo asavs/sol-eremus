@@ -438,6 +438,22 @@ static b32 ff_town_roster_read(FfRoster *r, Allocator *a) {
   return false;
 }
 
+// server: NPCs an event stands in the town beside its own (CreateObj), each answering at FF_NPC_COUNT + its index
+enum { FF_TOWN_EVENT_NPCS = 8 };
+ECS_COMPONENT_TYPEDEF(FfTownEventNpcs);
+typedef struct FfTownEventNpcs {
+  CString key[FF_TOWN_EVENT_NPCS];
+  v3 position[FF_TOWN_EVENT_NPCS];
+  u32 count;
+} FfTownEventNpcs;
+
+static b32 ff_town_event_npc(EcsWorld *w, CString key, v3 at) {
+  FfTownEventNpcs *e = ecs_resource_get_mut(w, FfTownEventNpcs);
+  if (!e || e->count == FF_TOWN_EVENT_NPCS) return false;
+  e->key[e->count] = key, e->position[e->count++] = at;
+  return true;
+}
+
 // server: the netcode the tick reports views to
 ECS_COMPONENT_TYPEDEF(FfTownSide);
 typedef struct FfTownSide {
@@ -988,8 +1004,15 @@ static void ff_town_buff_rows(FfTownCtx *x, CString key) {
   if (cast) ff_town_max_hp(c, x->p.progress, x->p.gear, bs);
 }
 
+// an unknown index is acknowledged and changes nothing, as the unknown key is (DPSrvr.cpp:11123-11129)
 static u32 ff_town_npc_buff(FfTownCtx *x, u32 npc) {
-  if (ff_town_npc_close(npc, FF_MMI_NPC_BUFF, x->p.body->pos)) ff_town_buff_rows(x, ff_npcs[npc].key);
+  if (npc < FF_NPC_COUNT) {
+    if (ff_town_npc_close(npc, FF_MMI_NPC_BUFF, x->p.body->pos)) ff_town_buff_rows(x, ff_npcs[npc].key);
+    return 0;
+  }
+  const FfTownEventNpcs *e = ecs_resource_get(x->world, FfTownEventNpcs);
+  u32 k = npc - FF_NPC_COUNT;
+  if (e && k < e->count && v3_distancesq(e->position[k], x->p.body->pos) < FF_TOWN_MENU_RANGE_SQ) ff_town_buff_rows(x, e->key[k]);
   return 0;
 }
 
@@ -1652,7 +1675,8 @@ ecs_system(ff_town_buffs, EcsInOut(FfAvatar), EcsInOut(FfBuffs), EcsInOut(FfChar
 
 ecs_system(ff_town_requests, EcsIn(FfInput), EcsInOut(FfAvatar), EcsInOut(FfBody), EcsInOut(FfStride), EcsInOut(FfGear),
            EcsInOut(FfCharacter), EcsInOut(FfProgress), EcsInOut(FfPurse), EcsInOut(FfBank), EcsInOut(FfQuestLog),
-           EcsInOut(FfFeed), EcsInOut(FfBuffs), EcsResIn(NetSimTime), EcsResIn(FfTownMobs), ecs_deps(EcsExternIn(FfMob))) {
+           EcsInOut(FfFeed), EcsInOut(FfBuffs), EcsResIn(NetSimTime), EcsResIn(FfTownMobs), EcsResIn(FfTownEventNpcs),
+           ecs_deps(EcsExternIn(FfMob))) {
   NetTick tick = net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step);
   f32 now = (f32)tick / 60.0f;
   for (i32 i = 0; i < it->count; ++i) {
@@ -2000,6 +2024,7 @@ static b32 ff_town_server_init(EcsWorld *w, Allocator *al, CString roster_path) 
   ecs_resource_set(w, FfRoster, {.saves = ALLOC_ARRAY(al, FfTownSave, FF_TOWN_ROSTER), .path = roster_path});
   if (!ff_town_roster_read(ecs_resource_get_mut(w, FfRoster), al)) return false;
   ecs_resource_set(w, FfTownSide, {0});
+  ecs_resource_set(w, FfTownEventNpcs, {0});
   u32 dice = 0x5eed5eedu;
   os_random_bytes(&dice, sizeof dice);
   ecs_resource_set(w, FfTownFight, {.dice = dice});
