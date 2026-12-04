@@ -78,7 +78,8 @@ static void ff_town_mobs_client(FlyffRuntime *s) {
         pm->state = m->state == FF_TOWN_MOB_CORPSE ? FF_MOB_CORPSE : FF_MOB_IDLE;
         pm->pos = pm->home = pm->destination = pm->damage_anchor = pos;
         pm->hp = m->hp, pm->max_hp = m->max_hp, pm->impacts_seen = m->hits, pm->strikes_seen = m->strike_seq;
-        pm->motion = NULL, pm->restart = true, pm->moving = pm->pending = pm->swinging = false;
+        pm->motion = NULL, pm->restart = true, pm->moving = pm->pending = pm->swinging = pm->flung = false;
+        pm->fly = (v3){0};
         continue;
       }
       pm->pos = pos;
@@ -96,7 +97,7 @@ static void ff_town_mobs_client(FlyffRuntime *s) {
       pm->impacts_seen = m->hits;
       if (m->state == FF_TOWN_MOB_CORPSE && pm->state != FF_MOB_CORPSE) {
         pm->state = FF_MOB_CORPSE;
-        ff_play_mob_motion(p, pm, "MTI_DIE1");
+        ff_play_mob_death(p, pm, m->death_force, m->death_angle);
         ff_play_emit(p, pm->spec->id, FF_CUE_DIE, pm->motion, ff_player_spec.id);
         if (p->target == (i32)m->slot) p->target = -1;
       }

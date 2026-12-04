@@ -19,6 +19,8 @@ typedef struct {
   b32 aggressive, moving, pending, swinging, restart;
   u32 impacts_seen; // remote: the server's hit count last animated
   u32 strikes_seen; // remote: the server's strike sequence last played
+  v3 fly, fly_v;    // remote: a force death's flight off pos and its m_vDelta in metres a 16 ms step
+  b32 flung;        // remote: in that flight, OBJSTA_DMG_FLY
 } FfPlayMob;
 
 typedef struct FfPlayCoin {
@@ -69,6 +71,9 @@ typedef struct {
   FfSwing swing;
   b32 chain;
   i32 combo;
+  // remote: the pose's frame, which holds swing_hold steps at each melee skill hit the server swing passes
+  f32 shown_frame;
+  i32 swing_hold;
   // next_action is m_dwNextSkill, a shortcut slot reserved while an attack plays (-1 none), and cmd the command
   // ProcessMove runs on reaching cmd_target (SetCmd: -1 none, 0 melee, 1-2 skill slots). cmd_target is the destination
   // object m_idDest (-1 none), which outlives a spent command; dest_slot picks its arrival range
@@ -381,6 +386,47 @@ static void ff_play_mob_motion(FfPlay *s, FfPlayMob *m, CString token) {
   m->motion = clip ? token : NULL;
   m->motion_end = s->time+(clip ? clip->duration : 0);
   m->restart = true;
+}
+
+// a mob's death as the client shows it (DoDie, ActionMoverMsg.cpp:953-965, main-server build): a force death plays
+// MTI_DMGFLY and DoDamageFly(the killer's angle, 145, 0.25) throws it (ActionMover.cpp:445-452), any other falls in
+// MTI_DIE1
+static void ff_play_mob_death(FfPlay *s, FfPlayMob *m, b32 force, f32 angle) {
+  if (!force) {
+    ff_play_mob_motion(s, m, "MTI_DIE1");
+    return;
+  }
+  ff_play_mob_motion(s, m, "MTI_DMGFLY");
+  f32 xz = angle * (M_PI / 180.0f), y = 145.0f * (M_PI / 180.0f), level = m_sinf(y) * 0.25f;
+  m->fly_v = (v3){m_sinf(xz) * level, -m_cosf(y) * 0.25f, -m_cosf(xz) * level};
+  m->fly = (v3){0};
+  m->flung = true;
+}
+
+// one 16 ms step of that flight (ActionMover.cpp:212-215, 279-330): gravity takes 0.005 a step down to -0.5, the
+// external force carries it level undiminished, and once it comes down onto the ground it lies in MTI_DMGDIE
+// (ActionMoverState.cpp:478-497)
+static void ff_play_fling(FfPlay *s, FfPlayMob *m) {
+  if (!m->flung) return;
+  m->fly_v.y = m_maxf(m->fly_v.y - 0.005f, -0.5f);
+  m->fly = v3_add(m->fly, m->fly_v);
+  f32 ground = m->pos.y;
+  flyff_world_height(m->pos.x + m->fly.x, m->pos.z + m->fly.z, &ground);
+  if (m->fly_v.y > 0 || m->pos.y + m->fly.y > ground) return;
+  m->fly.y = ground - m->pos.y;
+  m->flung = false;
+  ff_play_mob_motion(s, m, "MTI_DMGDIE");
+}
+
+// one 16 ms step of the remote pose: the server never holds a melee skill at its hit, the client does for 4 steps
+// (ActionMoverState.cpp:656-658 is __CLIENT), so the pose stops there and runs on behind the server's clip
+static void ff_play_present_swing(FfPlay *s) {
+  if (!s->swing.active || !s->swing.skill) {
+    s->shown_frame = s->swing.frame, s->swing_hold = 0;
+    return;
+  }
+  if (s->swing_hold > 0) --s->swing_hold;
+  else s->shown_frame = m_minf(s->shown_frame + s->swing.step, s->swing.frame);
 }
 
 static void ff_play_player_reaction(FfPlay *s, CString token) {
@@ -707,7 +753,7 @@ static void ff_play_display(FfPlay *s, FfPlayMob *m, EcsWorld *w, AssetSystem *a
     return;
   }
   f32 size=m->spec->scale;
-  Transform tr={.position=m->pos,.rotation=quat_rotate_y(m->heading),.scale={size,size,size}};
+  Transform tr={.position=v3_add(m->pos,m->fly),.rotation=quat_rotate_y(m->heading),.scale={size,size,size}};
   if (!m->model.count && !ff_model_spawn_binding(w,assets,ff_player_type,m->spec->id,-1,tr,&m->model)) return;
   ff_model_set_transform(w,&m->model,tr);
   CString token=m->motion ? m->motion : m->moving ? "MTI_RUN" : "MTI_STAND";
@@ -722,9 +768,10 @@ static void ff_play_tick(FfPlay *s,EcsWorld *w,AssetSystem *assets,v3 player,f32
     ff_play_population(s);
     ff_play_swing(s);
     if (s->player_motion && s->hp>0 && !s->swing.active && s->time>=s->motion_end) s->player_motion=NULL;
-  }
+  } else ff_play_present_swing(s);
   for (u32 i=0;i<s->count;i++) {
     if (!s->remote) ff_play_brain(s,&s->mobs[i],dt);
+    else ff_play_fling(s,&s->mobs[i]);
     ff_play_display(s,&s->mobs[i],w,assets);
   }
   ff_play_coins(s,w,assets);

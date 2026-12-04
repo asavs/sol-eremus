@@ -18,6 +18,9 @@ MOTIONS = ("MTI_STAND", "MTI_WALK", "MTI_RUN", "MTI_ATK1", "MTI_DMG1", "MTI_DIE1
 # the avatar also backs with MTI_BACK and jumps through MTI_JUMP1..4 (ActionMoverState.cpp:254-262, 370-409;
 # ActionMoverMsg.cpp:516-519)
 PLAYER_MOTIONS = MOTIONS + ("MTI_BACK", "MTI_JUMP1", "MTI_JUMP2", "MTI_JUMP3", "MTI_JUMP4")
+# a mob flung by a force death flies in MTI_DMGFLY and lies in MTI_DMGDIE (ActionMoverMsg.cpp:953-960;
+# ActionMoverState.cpp:478-497)
+MOB_MOTIONS = MOTIONS + ("MTI_DMGFLY", "MTI_DMGDIE")
 SCHEMA = {
     "Mob": {
         "unsigned": "id item_id",
@@ -609,7 +612,7 @@ def prepare_play(pack, selection):
                 "fly_by_attack": int(m["dwClass"] not in ("RANK_SUPER", "RANK_MATERIAL", "RANK_MIDBOSS")),
             }
         )
-        add_clips(key, MOTIONS)
+        add_clips(key, MOB_MOTIONS)
 
     add_clips(player_key, PLAYER_MOTIONS)
     # one melee skill of a job: its propSkill row, its rank rows and its use motion (MoverAttack.cpp:1459-1539)

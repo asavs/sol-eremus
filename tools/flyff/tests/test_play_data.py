@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from tools.flyff.play_data import MOTIONS, PLAYER_MOTIONS, prepare_play
+from tools.flyff.play_data import MOB_MOTIONS, MOTIONS, PLAYER_MOTIONS, prepare_play
 
 
 def ref(domain, symbol, ident):
@@ -113,7 +113,7 @@ class Authored:
                 "textureEx": 0,
                 "textureVariants": {"0": symbol},
                 "motions": {
-                    k: {"id": i + 502, "source": "clip/" + k, "asset": "out/" + k} for i, k in enumerate(MOTIONS)
+                    k: {"id": i + 502, "source": "clip/" + k, "asset": "out/" + k} for i, k in enumerate(MOB_MOTIONS)
                 },
             }
             self.models["bindings"][key] = b
@@ -409,7 +409,7 @@ class PlayDataTests(unittest.TestCase):
         self.assertIn(".max_item=2", text)
         self.assertIn("{.item=94001u,.probability=300000000u,.spec=0,.count=1,.counted=0,.option=0}", text)
         self.assertIn("{.item=94001u,.spec=0,.kind=0,.luck=2,.option=0}", text)
-        self.assertTrue(set(MOTIONS) <= set(updated["model_motions"]["47:931"]))
+        self.assertTrue(set(MOB_MOTIONS) <= set(updated["model_motions"]["47:931"]))
         self.assertEqual(updated["motions"], updated["model_motions"][self.select["player"]])
         self.assertTrue(
             {"MTI_AUTHORED", "MTI_TEST_SW", "MTI_TEST_KN", "MTI_TEST_SKILL0", "MTI_TEST_SKILL1", "MTI_TEST_SKILL2",

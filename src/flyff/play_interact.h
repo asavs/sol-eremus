@@ -154,7 +154,8 @@ static b32 ff_interact_step(FfInteraction *i, FfPlay *p, b32 held, v3 *destinati
   }
   // UseFocusObj refuses a jumping mover, then CMD_SetMeleeAttack an attack in progress (WndWorld.cpp:6197-6205,
   // 6248-6256, 8518-8526; MoverMsg.cpp:427-445)
-  if (!p->jumping && !ff_play_movement_locked(p) && p->cmd < 0) ff_play_command(p,0);
+  // and never over a skill command, the server's queued one included (GetCmd() != OBJACT_USESKILL, WndWorld.cpp:8513)
+  if (!p->jumping && !ff_play_movement_locked(p) && p->cmd == -1) ff_play_command(p,0);
   return false;
 }
 
@@ -175,7 +176,7 @@ static b32 ff_interact_accept(FfInteraction *i, FfPlay *p) {
 // simulated clock, hit-stop included (Model.cpp:13-31); seek is negative when the clip plays on its own clock
 static CString ff_play_pose(const FfPlay *p, const FfMotion *m, b32 landing, b32 *loop, f32 *seek) {
   *loop = false;
-  *seek = p->swing.active && p->player_motion ? p->swing.frame / 30.0f : -1;
+  *seek = p->swing.active && p->player_motion ? (p->remote ? p->shown_frame : p->swing.frame) / 30.0f : -1;
   return p->player_motion ? p->player_motion : (CString)ff_motion_clip(m, landing, loop);
 }
 
@@ -245,7 +246,7 @@ static b32 ff_play_step(FfPlay *p, FfInteraction *i, FfMotion *m, FfMotionInput 
   } else if (p->request_slot >= 0) {
     // REQ_USESKILL outstanding: the general attack is guarded and ControlPlayer returns at once, so nothing is sent,
     // a jump included (WndWorld.cpp:8515-8536; WndWorldControlPlayer.cpp:76; ActionMoverMsg.cpp:509-518)
-  } else if ((held || i->mode == FF_INTERACT_AUTO) && i->mode != FF_INTERACT_LOOT && p->cmd <= 0) {
+  } else if ((held || i->mode == FF_INTERACT_AUTO) && i->mode != FF_INTERACT_LOOT && p->cmd <= 0 && p->cmd != FF_PLAY_FOLLOW) {
     if (i->mode == FF_INTERACT_AUTO || (i->mode == FF_INTERACT_PRESSED && p->time >= i->hold_at)) {
       ff_interact_step(i, p, held, &to);
       control = i->mode == FF_INTERACT_IDLE;

@@ -96,8 +96,18 @@ int main(void) {
   in.buttons[KEY_C].released_this_frame=true;
   ff_play_hud_input(&hud,&p,&in,1200,900);
   in.buttons[KEY_C].released_this_frame=false;
-  assert(!hud.launch && !hud.intent && hud.notice_seq==3);
+  assert(!hud.launch && !hud.intent && hud.notice_seq==2);
+  // accepted and shown as [Clean Hit]; then Brandish's slot appended: C waits until the server shows the new bar,
+  // so it never runs [Clean Hit, Brandish] while [Clean Hit] is drawn
   hud.queue[0]=1, hud.count=1, hud.bar_dirty=hud.drafting=false;
+  ff_hud_place(&hud,&p,2);
+  assert(hud.count==1 && hud.draft_count==2 && hud.drafting);
+  in.buttons[KEY_C].released_this_frame=true;
+  ff_play_hud_input(&hud,&p,&in,1200,900);
+  in.buttons[KEY_C].released_this_frame=false;
+  assert(!hud.launch && !hud.intent && hud.notice_seq==2);
+  // the server refused the edit: the bar drawn, [Clean Hit], is the one C runs
+  hud.bar_dirty=hud.drafting=false;
   // C held does nothing; it runs as it comes up
   in.buttons[KEY_C].pressed_this_frame=true;
   ff_play_hud_input(&hud,&p,&in,1200,900);
@@ -107,7 +117,7 @@ int main(void) {
   p.swing.active=true;
   in.buttons[KEY_C].released_this_frame=true;
   ff_play_hud_input(&hud,&p,&in,1200,900);
-  assert(!hud.launch && !hud.intent && hud.notice_seq==3);
+  assert(!hud.launch && !hud.intent && hud.notice_seq==2);
   p.swing.active=false;
   ff_play_hud_input(&hud,&p,&in,1200,900);
   in.buttons[KEY_C].released_this_frame=false;

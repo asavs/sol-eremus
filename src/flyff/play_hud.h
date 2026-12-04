@@ -183,8 +183,9 @@ static b32 ff_play_hud_input(FfPlayHud *hud, FfPlay *p, const InputSystem *in, f
       --*count;
     }
   }
-  // UseSkillQueue refuses a bar already running, an attack in progress or a jump without a word (WndTaskBar.cpp:2213-2216)
-  if (launch && (ff_hud_busy(hud) || p->swing.active || p->jumping)) launch = false;
+  // UseSkillQueue refuses a bar already running, an attack in progress or a jump without a word (WndTaskBar.cpp:2213-2216);
+  // network play also holds C while an edit is on its way, so the bar launched is the one drawn
+  if (launch && (ff_hud_busy(hud) || hud->drafting || p->swing.active || p->jumping)) launch = false;
   if (launch) {
     if (!hud->count) ff_hud_message(hud,p,"Drag a skill from the shortcut bar into the action slot.");
     else if (p->target < 0 || (u32)p->target >= p->count) ff_hud_message(hud,p,"Select a target for the action slot.");

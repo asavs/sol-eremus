@@ -630,7 +630,7 @@ typedef struct FfTownSeen {
   u32 keys, click;   // the movement FfInput carries: FF_KEY_* levels and the destinations set so far
   v3 dest;
   b32 jump, clear;   // a Space press or a ClearDest since the last input tick
-  u32 attack_request, swings_seen;
+  u32 attack_request, swings_seen, contacts_seen;
   v3 bank_at;        // where the avatar stood last frame: moving closes the bank (ff_town_client_bank)
   b32 bank_leave;    // it moved with a session open or asked for: the bank is closing until its close is acked
   u32 bank_close;    // that close request's sequence, 0 until it is queued
@@ -1802,6 +1802,7 @@ ecs_system(ff_town_mobs, EcsInOut(FfMob), EcsResInOut(FfTownMobs), EcsResInOut(F
         flyff_world_height(m->pos.x, m->pos.z, &m->pos.y);
         m->state = FF_TOWN_MOB_ALIVE;
         m->hp = m->max_hp;
+        m->death_force = false, m->death_angle = 0;
         ++m->serial;
         --avail;
       }
