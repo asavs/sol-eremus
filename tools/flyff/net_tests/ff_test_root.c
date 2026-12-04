@@ -39,6 +39,7 @@ void test_app_register(void) {
   REGISTER_TEST_MULTICORE(test_ff_town_motion);
   REGISTER_TEST_MULTICORE(test_ff_town_skill);
   REGISTER_TEST_MULTICORE(test_ff_town_client_combat);
+  REGISTER_TEST_MULTICORE(test_ff_town_client_hit_stop);
   REGISTER_TEST_MULTICORE(test_ff_town_counted_actions);
   REGISTER_TEST_MULTICORE(test_ff_town_swing_hand);
   REGISTER_TEST_MULTICORE(test_ff_town_skill_obstruction);

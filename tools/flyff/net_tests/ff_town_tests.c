@@ -2443,6 +2443,41 @@ void test_ff_town_counted_actions(void) {
   lane_sync();
 }
 
+// the client's skill hit-stop from replayed snapshots: the contact counter is the avatar's, so when swing A's hit and
+// release go unseen and B arrives at frame 0 the hit is A's and B's pose runs on; B's own hit, alone or arriving with
+// A's, holds 4 steps (ActionMoverState.cpp:656-658)
+void test_ff_town_client_hit_stop(void) {
+  if (is_main_thread()) {
+    FfTownSeen view = {0};
+    FfTownAsks asks = {0};
+    FfInteraction i = {0};
+    FfPlay p = {.remote = true, .target = -1, .cmd = -1, .cmd_target = -1, .next_action = -1, .request_slot = -1};
+    u32 clip = 0;
+    for (u32 c = 0; c < ARRAY_SIZE(ff_motion_defs) && !clip; ++c)
+      if (cstr_equal(ff_motion_defs[c].token, (CString)ff_skill_specs[0].motion)) clip = c + 1;
+    test_check_true(clip && ff_motion_defs[clip - 1].mark_count);
+    i32 key = ff_motion_defs[clip - 1].marks[0].key;
+    FfStride *t = &view.said.stride;
+    *t = (FfStride){.flags = FF_STRIDE_SWING | FF_STRIDE_SWING_SKILL, .clip = clip, .skill = 1, .swings = 1,
+                    .step = .5f, .fired = -1};
+    ff_town_client_combat(&view, &asks, &p, &i);
+    test_check_true(p.swing.skill && !p.swing_hold && view.swings_seen == 1);
+    t->swings = 2, t->contacts = 1;
+    ff_town_client_combat(&view, &asks, &p, &i);
+    test_check_true(!p.swing_hold && !p.shown_frame && view.contacts_seen == 1);
+    t->contacts = 2, t->fired = key, t->frame = (f32)key;
+    ff_town_client_combat(&view, &asks, &p, &i);
+    test_check_true(p.swing_hold == 4 && !p.shown_frame);
+    t->swings = 3, t->contacts = 4, t->fired = key, t->frame = (f32)key + .5f;
+    ff_town_client_combat(&view, &asks, &p, &i);
+    test_check_true(p.swing_hold == 4 && p.shown_frame == (f32)key + .5f);
+    t->swings = 4, t->contacts = 6, t->fired = -1, t->frame = 0;
+    ff_town_client_combat(&view, &asks, &p, &i);
+    test_check_true(!p.swing_hold && view.contacts_seen == 6);
+  }
+  lane_sync();
+}
+
 void test_ff_town_client_combat(void) {
   local_shared FtSim *s;
   local_shared i32 mob;
