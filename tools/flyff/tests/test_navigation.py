@@ -15,16 +15,18 @@ ROOT = Path(__file__).resolve().parents[3]
                      "requires a host C compiler and the Kaigen SDK math headers")
 class NavigationTests(unittest.TestCase):
     def test_picking_and_ground_stepping_at_native_scale(self):
-        for mpu in (1, 3, 16):
+        for mpu in (1, 3, 4, 16):
             with self.subTest(mpu=mpu), tempfile.TemporaryDirectory() as folder:
                 root = Path(folder)
                 pack = DomainFixture(root)
-                pack.world.update(descriptor={"mpu": mpu, "size": [12, 8]}, tiles=[], sidecars={})
+                pack.world.update(descriptor={"mpu": mpu, "size": [11, 8]}, tiles=[], sidecars={})
                 heights = [0.] * 16641
                 for z in range(129):
                     heights[z * 129 + 20] = 20
                 heights[4*129+3:4*129+5] = [10, 100]
                 heights[5*129+2:5*129+5] = [20, 50, 3]
+                heights[33*129+33] = 4
+                heights[80*129] = 16
                 (root / "h.f32le").write_bytes(GRID.pack(*heights))
                 for i, (x, z) in enumerate([(7, 3), (8, 3), (10, 3), (6, 2)]):
                     name = f"m{i}"
