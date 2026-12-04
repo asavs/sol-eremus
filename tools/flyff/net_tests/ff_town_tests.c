@@ -8873,6 +8873,7 @@ void test_ff_party_chain_battle(void) {
   local_shared FtSim *s;
   local_shared u32 slot, serial, sb, swings;
   local_shared NetTick release;
+  local_shared b32 started;
   if (is_main_thread()) s = fp_create(2, 1, 9600);
   lane_sync();
   ft_run(s, 720);  // past tick 600, so a battle tick of 0 would read as attack mode long over
@@ -8884,22 +8885,29 @@ void test_ff_party_chain_battle(void) {
     m->hp = 1000000, serial = m->serial;
     test_check_true(ff_town_gear_hand(FT_SERVER(s, 1, FfGear)));
     s->c[1].keys = FF_KEY_CHAIN;
-    swings = FT_SERVER(s, 1, FfStride)->swings;
+    swings = FT_SERVER(s, 1, FfStride)->swings, started = false;
     ff_town_ask(&s->c[1].asks, FF_REQ_ATTACK, slot, serial, 0, 0);
   }
   lane_sync();
-  ft_swing_started(s, swings);
+  // B's ATK1 starting on the server, a second at most
+  for (u32 n = 0; n < 90 && !started; ++n) {
+    ft_run(s, 1);
+    if (is_main_thread()) started = FT_SERVER(s, 1, FfStride)->swings != swings;
+    lane_sync();
+  }
   if (is_main_thread()) {
-    // the tick ATK1 lets go: its clip run forward from this tick's state
+    // the tick ATK1 lets go: its clip run forward from this tick's state, two seconds at most
     const FfStride *t = FT_SERVER(s, 1, FfStride);
-    test_check_true(t->combo == 0);
+    test_check_true(started && (t->flags & FF_STRIDE_SWING) && t->combo == 0);
     FfSwing shadow = ff_town_swing_of(t);
     u32 contacts = t->contacts;
+    b32 released = false;
     release = ft_tick(s);
-    for (b32 released = false; !released;) {
+    for (u32 n = 0; n < 120 && !released; ++n) {
       ++release;
       released = ff_swing_step(&shadow, ft_count, &contacts) == FF_SWING_RELEASED;
     }
+    test_check_true(released);
   }
   lane_sync();
   {
