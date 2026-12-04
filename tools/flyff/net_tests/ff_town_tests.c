@@ -53,6 +53,8 @@ typedef struct FtClient {
   u32 closes;     // the bank closes ff_town_client_bank has queued
   u32 repress;    // input ticks left on which it presses its waiting request again under the same sequence
   b32 leave_bank; // its bank window closed this frame (FfItemUi.bank_closing)
+  u32 open_req;   // the BANK_OPEN its PIN form waits on, 0 for none
+  u32 shown;      // frames the stock client showed the session while open_req (or, with none, nothing) asked for it
 } FtClient;
 
 typedef struct FtSim {
@@ -248,6 +250,9 @@ hz_internal void ft_client_frame(FtSim *s, u32 k) {
       NetTick written = c->view.input_tick;
       b32 sent = c->asks.sent;
       ff_town_client_input(&c->view, &c->asks, in, tick);
+      // as ff_town_client: the session ff_item_ui_bank is handed
+      if (!c->view.bank_leave && c->view.said.bank.open && (!c->open_req || ff_town_asked(&c->asks, c->open_req)))
+        ++c->shown;
       if (c->repress && sent && c->view.input_tick != written) net_input_event_set(&in->action), --c->repress;
     }
     ft_send(s, k, true, s->buf, netcode_client_write_commands(c->cl, s->buf, 1200), false);
@@ -4670,6 +4675,56 @@ void test_ff_town_bank_reach(void) {
     ft_bank_open_is(s, 0, 0);
   }
   lane_sync();
+  // 23d. a won OPEN answers with the session alone: the PIN form cancelled while it waits (FfItemUi.bank_closing) queues
+  // the close behind it, and the session it won is never shown
+  if (is_main_thread()) {
+    s->drop_snapshots = true, s->c[0].shown = 0, s->c[0].open_req = 0;
+    ff_town_ask(&s->c[0].asks, FF_REQ_BANK_OPEN, B, 0, 0, 0);
+  }
+  lane_sync();
+  ft_run(s, 10);
+  if (is_main_thread()) {
+    test_check_true(FT_SERVER(s, 0, FfBank)->open == B + 1);
+    s->c[0].leave_bank = true;
+  }
+  lane_sync();
+  ft_run(s, 10);
+  if (is_main_thread()) {
+    test_check_true(s->c[0].view.bank_leave && s->c[0].view.bank_close);
+    s->drop_snapshots = false;
+  }
+  lane_sync();
+  ft_run(s, 240);
+  if (is_main_thread()) {
+    test_check_true(!s->c[0].shown && !s->c[0].asks.count && !s->c[0].view.bank_leave);
+    ft_bank_open_is(s, 0, 0);
+  }
+  lane_sync();
+  // ... and a replacement's OPEN, queued behind that close, opens the bank, shown only once it is answered
+  if (is_main_thread()) {
+    s->drop_snapshots = true;
+    ff_town_ask(&s->c[0].asks, FF_REQ_BANK_OPEN, B, 0, 0, 0);
+  }
+  lane_sync();
+  ft_run(s, 10);
+  if (is_main_thread()) s->c[0].leave_bank = true;
+  lane_sync();
+  ft_run(s, FF_TOWN_PIN_TICKS);
+  if (is_main_thread()) {
+    test_check_true(s->c[0].view.bank_close && FT_SERVER(s, 0, FfBank)->open == B + 1);
+    s->c[0].open_req = ff_town_ask(&s->c[0].asks, FF_REQ_BANK_OPEN, B, 0, 0, 0);
+    s->drop_snapshots = false;
+  }
+  lane_sync();
+  ft_run(s, 240);
+  if (is_main_thread()) {
+    test_check_true(!s->c[0].shown && !s->c[0].asks.count && !s->c[0].view.bank_leave);
+    ft_bank_open_is(s, 0, B + 1);
+    s->c[0].open_req = 0;
+  }
+  lane_sync();
+  ft_ask(s, 0, FF_REQ_BANK_CLOSE, 0, 0, 0, 0);
+  ft_run(s, FF_TOWN_PIN_TICKS);
   // 24. an explicit close (OnCloseBankWnd, :3253-3261)
   ft_pin_ask(s, 0, FF_REQ_BANK_OPEN, B, 0);
   if (is_main_thread()) ft_bank_open_is(s, 0, B + 1);

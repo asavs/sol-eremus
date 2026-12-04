@@ -52,6 +52,7 @@ typedef struct {
   b32 pin_change;          // CWndBankPassword flag 1: the old PIN is typed, else it is 0000
   CString message;         // what the open message box says
   u32 pin_pending;         // the PIN request in flight (its sequence), 0 when none: its form stays up and takes no other
+  b32 pending_open;        // that request is BANK_OPEN, whose success comes as the session rather than a feed answer
   i32 move_src, move_slot; // the amount prompt's item stack (FF_ITEM_SRC_BAG or _BANK), else it moves Penya
   b32 bank_closing;        // the bank window closed: ff_town_client_bank owes the server its close
   i32 bank_npc;            // the banker the PIN prompt answers
@@ -252,13 +253,20 @@ static void ff_item_ui_type(FfItemUi *u, FfApplets *a) {
   u->typing = true, a->typing = false, a->chat[0] = 0;
 }
 
+// the player left the PIN request in flight: its answer replaces nothing, and an OPEN still unanswered owes a close
+// behind it (ff_town_client_bank), which also keeps the session it may win unseen
+static void ff_item_ui_drop_pin(FfItemUi *u) {
+  if (u->pin_pending && u->pending_open && ff_town_asked(u->asks, u->pin_pending)) u->bank_closing = true;
+  u->pin_pending = 0;
+}
+
 // APP_CONFIRM_BANK, empty (CDPClient::OnBankWindow mode 1, DPClient.cpp:2974-2998)
 static void ff_item_ui_pin_prompt(FfItemUi *u, FfApplets *a) {
   ff_applets_close(a, FF_APP_BANK_PASSWORD);
   u->entry[0] = 0;
   ff_item_open_centered(a, FF_APP_CONFIRM_BANK);
   ff_item_ui_type(u, a);
-  u->pin_pending = 0;
+  ff_item_ui_drop_pin(u);
 }
 
 // APP_BANK_PASSWORD: flag 0 sets the first PIN with the old field at 0000 (WndBank.cpp:563-566), flag 1 changes it
@@ -269,7 +277,7 @@ static void ff_item_ui_password(FfItemUi *u, FfApplets *a, b32 change) {
   u->pin_change = change, u->pin_field = change ? 0 : 1;
   ff_item_open_centered(a, FF_APP_BANK_PASSWORD);
   ff_item_ui_type(u, a);
-  u->pin_pending = 0;
+  ff_item_ui_drop_pin(u);
 }
 
 // a PIN form is open: it holds the keyboard
@@ -327,6 +335,7 @@ static void ff_item_ui_confirm_bank(FfItemUi *u, FfApplets *a) {
   }
   // the form stays up until the server answers (CDPClient::OnBankWindow replaces it, DPClient.cpp:3035-3052)
   if (u->bank_npc >= 0) u->pin_pending = ff_town_ask(u->asks, FF_REQ_BANK_OPEN, (u32)u->bank_npc, (u32)pin, 0, 0);
+  u->pending_open = true;
 }
 
 // CWndBankPassword OK -> SendChangeBankPass (WndBank.cpp:630-685): three four-character fields, else TID_DIAG_0025 and
@@ -347,13 +356,14 @@ static void ff_item_ui_password_ok(FfItemUi *u, FfApplets *a) {
   }
   u->pin_pending =
       ff_town_ask(u->asks, FF_REQ_BANK_PIN, (u32)ff_item_pin_value(u->pin[0]), (u32)ff_item_pin_value(u->pin[1]), 0, 0);
+  u->pending_open = false;
 }
 
 // the server's answer to a PIN (ff_town_bank_answer), a refusal also saying TID_DIAG_0028. It answers only the PIN
 // request in flight, by the sequence the feed entry carries (FfFeed.req), while its form is up: the answer to one a
 // move, a cancel or a close dropped replaces nothing
 static void ff_item_ui_bank_said(FfItemUi *u, FfApplets *a, u32 kind, u32 tid, i32 op, u32 req) {
-  if (!ff_item_ui_pin_open(a)) u->pin_pending = 0;
+  if (!ff_item_ui_pin_open(a)) ff_item_ui_drop_pin(u);
   u32 ask = ff_town_bank_answer(kind, tid, op);
   if (ask == FF_TOWN_BANK_ASK_NONE || !u->pin_pending || req != u->pin_pending) return;
   u->pin_pending = 0;
@@ -373,7 +383,7 @@ static void ff_item_ui_settle(FfItemUi *u) {
 static void ff_item_ui_moved(FfItemUi *u, FfApplets *a) {
   ff_applets_close(a, FF_APP_CONFIRM_BANK);
   ff_applets_close(a, FF_APP_BANK_PASSWORD);
-  u->pin_pending = 0;
+  ff_item_ui_drop_pin(u);
   if (ff_applet_find_open(a, FF_APP_BANK, NULL) >= 0) {
     ff_applets_close(a, FF_APP_BANK);
     ff_applets_close(a, FF_APP_TRADE_GOLD);
@@ -386,6 +396,11 @@ static void ff_item_ui_moved(FfItemUi *u, FfApplets *a) {
 // is CDPSrvr::OnCloseBankWnd
 static void ff_item_ui_bank(FfItemUi *u, FfApplets *a, u32 open, b32 locked) {
   u->bank_locked = locked;
+  if (open && !u->bank_open && u->pin_pending && u->pending_open && !ff_item_ui_pin_open(a)) {
+    // the session came for an OPEN whose form the X closed since: it stays unseen and is closed
+    u->pin_pending = 0, u->bank_closing = true;
+    return;
+  }
   if (open && !u->bank_open) {
     ff_applets_close(a, FF_APP_CONFIRM_BANK);
     u->typing = false, u->pin_pending = 0;
@@ -593,9 +608,11 @@ static u32 ff_item_ui_presses(const AppInputEvents *events) {
 }
 
 // returns true when the input belonged to the item windows
+// held: an editor held the keyboard as the frame began (ff_item_ui_frame), so no item shortcut fires this frame
 static b32 ff_item_ui_input(FfItemUi *u, FfApplets *a, FfPlay *p, FfPlayHud *hud, const InputSystem *in, f32 w, f32 h,
-                            f32 dt, u32 presses) {
+                            f32 dt, u32 presses, b32 held) {
   u->time += dt;
+  if (u->pin_pending && !ff_item_ui_pin_open(a)) ff_item_ui_drop_pin(u);
   FfAppletRect box;
   if (ff_applet_find_open(a, FF_APP_MESSAGEBOX, &box) >= 0) {
     f32 x = in->mouse_pos.x, y = in->mouse_pos.y;
@@ -609,7 +626,7 @@ static b32 ff_item_ui_input(FfItemUi *u, FfApplets *a, FfPlay *p, FfPlayHud *hud
   for (i32 i = 0; i < 9; ++i) {
     if (!u->taskbar[i]) continue;
     hud->item_slots |= 1u << i;
-    if (!in->buttons[KEY_F1 + i].pressed_this_frame || u->typing || a->typing) continue;
+    if (!in->buttons[KEY_F1 + i].pressed_this_frame || held || u->typing || a->typing) continue;
     // a taskbar item shortcut is SendDoUseItem on the first bag stack of that item
     i32 slot = ff_items_find(&u->items.bag, u->taskbar[i]);
     if (slot >= 0) ff_item_ui_use(u, p, slot);
@@ -720,7 +737,7 @@ static void ff_item_ui_frame(FfItemUi *u, FfApplets *a, FfPlay *p, FfPlayHud *hu
                              const InputSystem *in, f32 w, f32 h, f32 dt, u32 presses, b32 items, b32 blocked,
                              b32 guide_over, b32 held) {
   b32 keys = !held && !ff_item_ui_holds_keys(u, a);
-  if (items) ff_item_ui_input(u, a, p, hud, in, w, h, dt, presses);
+  if (items) ff_item_ui_input(u, a, p, hud, in, w, h, dt, presses, !keys);
   keys = keys && !ff_item_ui_holds_keys(u, a);
   if (blocked || !guide_over) ff_applets_input(a, view, in, w, h, blocked, keys);
   else if (keys && !ff_applet_chat_keys(a, in) && !ff_applet_keys(a, in) && in->buttons[KEY_ENTER].pressed_this_frame)

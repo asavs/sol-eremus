@@ -113,11 +113,11 @@ static void shop(void) {
       for (u32 j=0; j<u.items.bag.size; ++j) u.items.bag.slots[j]=(FfItemElem){.item=23,.count=1};
     InputSystem in = frame(MOUSE_LEFT);
     in.mouse_pos = (v2){stock.x+16,stock.y+16};
-    assert(ff_item_ui_input(&u,&a,&p,&hud,&in,1280,720,1,1) && u.press_src==FF_ITEM_SRC_SHOP);
+    assert(ff_item_ui_input(&u,&a,&p,&hud,&in,1280,720,1,1,false) && u.press_src==FF_ITEM_SRC_SHOP);
     in = frame(0);
     in.mouse_pos = (v2){bag.x+16,bag.y+16};
     in.buttons[MOUSE_LEFT].released_this_frame = true;
-    assert(ff_item_ui_input(&u,&a,&p,&hud,&in,1280,720,.1f,0));
+    assert(ff_item_ui_input(&u,&a,&p,&hud,&in,1280,720,.1f,0,false));
     assert((ff_applet_find_open(&a,FF_APP_MESSAGEBOX,NULL)>=0) == (i==0));
     assert((ff_applet_find_open(&a,FF_APP_CONFIRM_BUY,NULL)>=0) == (i==1));
     assert(asks.count == (i==2));
@@ -128,11 +128,11 @@ static void shop(void) {
     in = frame(MOUSE_LEFT);
     if (!i) {
       in.mouse_pos = (v2){stock.x+16,stock.y+16};
-      assert(ff_item_ui_input(&u,&a,&p,&hud,&in,1280,720,.1f,1));
+      assert(ff_item_ui_input(&u,&a,&p,&hud,&in,1280,720,.1f,1,false));
       assert(ff_applet_find_open(&a,dialog,NULL)>=0 && !u.press_src && asks.count==0);
     }
     in.mouse_pos = (v2){ok.x+ok.w/2,ok.y+ok.h/2};
-    assert(ff_item_ui_input(&u,&a,&p,&hud,&in,1280,720,.1f,1));
+    assert(ff_item_ui_input(&u,&a,&p,&hud,&in,1280,720,.1f,1,false));
     assert(ff_applet_find_open(&a,dialog,NULL)<0 && asks.count==i && (!i || asks.op==FF_REQ_BUY));
   }
 }
@@ -156,10 +156,11 @@ static void ui_frame(FfItemUi *u, FfApplets *a, InputSystem *in, u32 presses) { 
 static void step_moved(FfItemUi *u, FfApplets *a) { ff_item_ui_moved(u,a); ff_item_ui_bank(u,a,0,true); }
 static void step_opened(FfItemUi *u, FfApplets *a) { ff_item_ui_bank(u,a,1,true); }
 
-// Enter, the inventory's hotkey and a character on the frame a snapshot step closes the editor
+// Enter, the inventory's hotkey, a taskbar item's F1 and a character on the frame a snapshot step closes the editor
 static void dismissed(FfItemUi *u, FfApplets *a, void (*step)(FfItemUi *, FfApplets *)) {
   InputSystem in = frame(KEY_ENTER);
   in.buttons[KEY_I].pressed_this_frame = true;
+  in.buttons[KEY_F1].pressed_this_frame = true;
   in.mouse_pos = (v2){-100,-100};
   in.chars[in.chars_len++] = 'i';
   app_frame(u,a,&in,0,step);
@@ -399,19 +400,25 @@ static void bank(void) {
   u.bank_closing = false;
   ff_item_ui_bank(&u,&a,0,true);
   no_chat(&a,lines);
-  // a snapshot that opens the session closes the PIN form before the dispatch: that frame's Enter, hotkey and character
-  // still belong to the form, so chat stays shut and the inventory stays as it was
+  // a snapshot that opens the session closes the PIN form before the dispatch: that frame's Enter, hotkeys, F1 and
+  // character still belong to the form, so chat stays shut, the inventory stays as it was and no item is used
+  u.taskbar[0] = 23;
   ff_item_ui_npc(&u,&a,0,FF_MMI_BANKING);
   bank_keys(&u,&a,"1234",true);
+  u32 asked = asks.count;
   dismissed(&u,&a,step_opened);
   assert(!is_open(&a,FF_APP_CONFIRM_BANK) && is_open(&a,FF_APP_BANK) && is_open(&a,FF_APP_INVENTORY));
+  assert(asks.count==asked);
   no_chat(&a,lines);
+  bank_key(&u,&a,KEY_F1);
+  assert(asks.count==asked+1 && asks.op==FF_REQ_USE && asks.a==0);
   ff_item_ui_bank(&u,&a,0,true);
   // the same for a move that closes the form
   ff_item_ui_npc(&u,&a,0,FF_MMI_BANKING);
   bank_keys(&u,&a,"12",false);
+  asked = asks.count;
   dismissed(&u,&a,step_moved);
-  assert(!is_open(&a,FF_APP_CONFIRM_BANK) && is_open(&a,FF_APP_INVENTORY));
+  assert(!is_open(&a,FF_APP_CONFIRM_BANK) && is_open(&a,FF_APP_INVENTORY) && asks.count==asked);
   no_chat(&a,lines);
   // chat editing when the amount prompt opens lets go of the keyboard, and a move closing the prompt sends it nothing
   ff_item_ui_bank(&u,&a,1,true);
@@ -458,6 +465,39 @@ static void bank(void) {
   bank_key(&u,&a,0);
   ff_item_ui_bank_said(&u,&a,FF_FEED_REFUSED,FF_TOWN_BANK_ASK_PIN,FF_REQ_BANK_OPEN,asks.count);
   assert(!is_open(&a,FF_APP_CONFIRM_BANK) && !is_open(&a,FF_APP_MESSAGEBOX));
+  no_chat(&a,lines);
+  // an OPEN is answered by the session alone, with no feed entry: Cancel while it waits owes the server a close, which
+  // ff_town_client_bank queues behind it and which keeps that session unseen; one already answered owes none
+  u.bank_closing = false;
+  ff_item_ui_npc(&u,&a,0,FF_MMI_BANKING);
+  bank_keys(&u,&a,"1234",true);
+  bank_click(&u,&a,FF_APP_CONFIRM_BANK,"WIDC_CANCEL");
+  bank_key(&u,&a,0);
+  assert(u.bank_closing && !u.pin_pending);
+  u.bank_closing = false;
+  ff_item_ui_npc(&u,&a,0,FF_MMI_BANKING);
+  bank_keys(&u,&a,"1234",true);
+  asks.acked = asks.count;
+  bank_key(&u,&a,KEY_ESCAPE);
+  bank_key(&u,&a,0);
+  assert(!u.bank_closing && !u.pin_pending);
+  // Cancel then a replacement: the replacement's OPEN waits behind the close, its form up with its own request
+  ff_item_ui_npc(&u,&a,0,FF_MMI_BANKING);
+  bank_keys(&u,&a,"1234",true);
+  bank_click(&u,&a,FF_APP_CONFIRM_BANK,"WIDC_CANCEL");
+  ff_item_ui_npc(&u,&a,0,FF_MMI_BANKING);
+  assert(u.bank_closing);
+  bank_keys(&u,&a,"4321",true);
+  u32 fresh = asks.count;
+  ff_item_ui_bank(&u,&a,0,true);
+  assert(is_open(&a,FF_APP_CONFIRM_BANK) && u.pin_pending==fresh && asks.op==FF_REQ_BANK_OPEN && asks.b==4321);
+  // the X closed the form and the session its OPEN won arrives before the next dispatch: nothing opens, a close is owed
+  u.bank_closing = false;
+  ff_applets_close(&a,FF_APP_CONFIRM_BANK);
+  ff_item_ui_bank(&u,&a,1,true);
+  assert(!u.bank_open && !is_open(&a,FF_APP_BANK) && u.bank_closing && !u.pin_pending);
+  bank_key(&u,&a,0);
+  assert(!is_open(&a,FF_APP_BANK) && !is_open(&a,FF_APP_CONFIRM_BANK) && !u.typing);
   no_chat(&a,lines);
 }
 
