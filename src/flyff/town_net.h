@@ -94,6 +94,8 @@ enum {
   FF_PARTY_OFFLINE,     // PP_REMOVE 1: b the member who went
   FF_PARTY_ONLINE,      // PP_REMOVE 0: b the member who came back
   FF_PARTY_LEVEL,       // TID_GAME_PARTYLUP, TID_GAME_TROUPEUP at 10: b the new level
+  FF_PARTY_DECLINED,    // TID_GAME_PARTYFAILINVATE: b the invitee who said no
+  FF_PARTY_DENIED,      // TID_GAME_PARTYDENY: b the invitee whose option refuses parties
 };
 
 // the refusals the server reports (the TID a v15 client shows)
@@ -128,8 +130,6 @@ enum {
   FF_TID_PARTY_OTHER,       // TID_GAME_PARTYOTHER: the invitee is in another party
   FF_TID_PARTY_EXISTCHR,    // TID_GAME_PARTYEXISTCHR: the invitee is already in this one
   FF_TID_BATTLE_NOTPARTY,   // TID_GAME_BATTLE_NOTPARTY: the invitee is in attack mode
-  FF_TID_PARTY_DENY,        // TID_GAME_PARTYDENY: the invitee's option refuses parties
-  FF_TID_PARTY_FAILINVITE,  // TID_GAME_PARTYFAILINVATE: the invitee declined
   FF_TID_PARTY_DIFFERENT,   // TID_GAME_DIFFRENTPARTY
   FF_TID_PARTY_NOINVITE,    // TID_GAME_PARTYNOINVATE: only the leader may add members
   FF_TID_PARTY_MASTER,      // TID_GAME_PARTY_ALREADYMASTER
@@ -233,7 +233,8 @@ typedef struct FfGround {
   EcsEntity owner; // m_idOwn: the avatar that takes it first, 0 none
   b32 mob;         // m_bDropMob: a death dropped it, so a party shares it (MoverEquip.cpp:2316; MoverActEvent.cpp:2501)
   v3 pos;
-  f32 dropped, expires;
+  u32 drop_tick; // the server tick it fell
+  f32 expires;
 } FfGround;
 
 // results land here as state: the newest FF_TOWN_FEED entries; a client shows what advanced seq
@@ -367,6 +368,7 @@ HZ_REFLECT()
 NET_COMPONENT(.owner = NET_OWNER_ONLY)
 typedef struct FfParty {
   u32 id, size; // id 0: no party
+  u32 me;       // this character's roster slot + 1 while it has a party
   u32 member[FF_PARTY_MEMBERS];
   i32 member_level[FF_PARTY_MEMBERS], member_job[FF_PARTY_MEMBERS];
   u32 offline; // bit i: member i is away (m_bRemove)
@@ -375,6 +377,14 @@ typedef struct FfParty {
   u32 invite_from; // the inviting leader's roster slot + 1, 0 when no invite waits
   i32 invite_level, invite_job;
 } FfParty;
+
+// who a character is to every viewer: its roster slot + 1, the id a party request names (m_idPlayer)
+ECS_COMPONENT_TYPEDEF(FfIdentity);
+HZ_REFLECT()
+NET_COMPONENT()
+typedef struct FfIdentity {
+  u32 slot;
+} FfIdentity;
 
 // the server's bookkeeping of an avatar: never sent
 ECS_COMPONENT_TYPEDEF(FfAvatar);
@@ -441,6 +451,7 @@ typedef struct FfAvatarGhost {
   FfBuffs buffs;
   FfSkillBar skill_bar;
   FfParty party;
+  FfIdentity identity;
   NET_LOCAL FfAvatar avatar;
 } FfAvatarGhost;
 
