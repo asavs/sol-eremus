@@ -7,6 +7,7 @@ typedef struct FlyffPlacement {
   b32 has_motion;
   u32 motion;
   b32 top_pick;
+  const aabb *pick_box;
 } FlyffPlacement;
 
 typedef struct FlyffTile {
@@ -58,21 +59,22 @@ static b32 flyff_world_height(f32 x, f32 z, f32 *out_y) {
 // CWorld::GetLandHeight over CLandscape::GetHeight: the owning land's four cell corners blended bilinearly, in the
 // native order (World.cpp:1033-1042; lod.cpp:1205-1224). The camera's CheckBound samples this; the mover stands on
 // the cell's triangle (flyff_world_height).
+static b32 flyff_tile_land_height(const FlyffTile *tile, f32 x, f32 z, f32 *out_y) {
+  f32 u = x / ff_world_mpu - tile->x * 128;
+  f32 v = -z / ff_world_mpu - tile->z * 128;
+  if (!(u >= 0 && u < 128 && v >= 0 && v < 128)) return false;
+  i32 px = (i32)u, pz = (i32)v;
+  f32 dx = u - px, dz = v - pz;
+  const f32 *h = tile->height + pz * 129 + px;
+  f32 dy1 = h[0] * (1 - dx) * (1 - dz), dy2 = h[1] * dx * (1 - dz);
+  f32 dy3 = h[129] * (1 - dx) * dz, dy4 = h[130] * dx * dz;
+  *out_y = dy1 + dy2 + dy3 + dy4;
+  return true;
+}
+
 static b32 flyff_world_land_height(f32 x, f32 z, f32 *out_y) {
-  for (u32 n = 0; n < ARRAY_SIZE(ff_world_tiles); n++) {
-    const FlyffTile *tile = &ff_world_tiles[n];
-    f32 u = x / ff_world_mpu - tile->x * 128;
-    f32 v = -z / ff_world_mpu - tile->z * 128;
-    if (!(u >= 0 && u < 128 && v >= 0 && v < 128))
-      continue;
-    i32 px = (i32)u, pz = (i32)v;
-    f32 dx = u - px, dz = v - pz;
-    const f32 *h = tile->height + pz * 129 + px;
-    f32 dy1 = h[0] * (1 - dx) * (1 - dz), dy2 = h[1] * dx * (1 - dz);
-    f32 dy3 = h[129] * (1 - dx) * dz, dy4 = h[130] * dx * dz;
-    *out_y = dy1 + dy2 + dy3 + dy4;
-    return true;
-  }
+  for (u32 n = 0; n < ARRAY_SIZE(ff_world_tiles); n++)
+    if (flyff_tile_land_height(&ff_world_tiles[n], x, z, out_y)) return true;
   return false;
 }
 
@@ -110,26 +112,33 @@ static const FlyffTile *flyff_world_land(i32 gx, i32 gz) {
   return NULL;
 }
 
-// CWorld::GetLandTri2 on the client: both triangles of the cell holding native (x, z), the one under the point
-// first, in the source's vertex order (World.cpp:1192-1246)
-static b32 flyff_world_cell_tris(f32 x, f32 z, v3 *tri) {
+static v3 flyff_tile_vertex(const FlyffTile *land, i32 i, i32 j) {
+  f32 h = land->height[(j - land->z * 128) * 129 + i - land->x * 128];
+  return (v3){(f32)(i * ff_world_mpu), h, (f32)(j * ff_world_mpu)};
+}
+
+// GetLandTri and GetLandTri2 put the face under the point first (World.cpp:1192-1246, 1313-1349).
+static void flyff_tile_face(const FlyffTile *land, f32 u, f32 v, b32 second, v3 *a, v3 *b, v3 *c) {
   static const u8 order[4][6][2] = {{{0, 0}, {1, 1}, {1, 0}, {0, 0}, {0, 1}, {1, 1}},
                                     {{0, 0}, {0, 1}, {1, 1}, {0, 0}, {1, 1}, {1, 0}},
                                     {{0, 0}, {0, 1}, {1, 0}, {1, 0}, {0, 1}, {1, 1}},
                                     {{1, 0}, {0, 1}, {1, 1}, {0, 0}, {0, 1}, {1, 0}}};
-  f32 u = x / ff_world_mpu, v = z / ff_world_mpu;
-  if (!(u >= 0 && v >= 0)) return false;
   i32 gx = (i32)u, gz = (i32)v;
   f32 fx = u - gx, fz = v - gz;
   u32 odd = (u32)(gx + gz) & 1u;
-  const u8 (*o)[2] = order[odd * 2 + (odd ? !(fx + fz < 1.0f) : !(fx > fz))];
-  const FlyffTile *land = flyff_world_land(gx, gz);
+  const u8 (*o)[2] = order[odd * 2 + (odd ? !(fx + fz < 1.0f) : !(fx > fz))] + (second ? 3 : 0);
+  *a = flyff_tile_vertex(land, gx + o[0][0], gz + o[0][1]);
+  *b = flyff_tile_vertex(land, gx + o[1][0], gz + o[1][1]);
+  *c = flyff_tile_vertex(land, gx + o[2][0], gz + o[2][1]);
+}
+
+static b32 flyff_world_cell_tris(f32 x, f32 z, v3 *tri) {
+  f32 u = x / ff_world_mpu, v = z / ff_world_mpu;
+  if (!(u >= 0 && v >= 0)) return false;
+  const FlyffTile *land = flyff_world_land((i32)u, (i32)v);
   if (!land) return false;
-  for (u32 k = 0; k < 6; k++) {
-    i32 i = gx + o[k][0], j = gz + o[k][1];
-    f32 h = land->height[(j - land->z * 128) * 129 + i - land->x * 128];
-    tri[k] = (v3){(f32)(i * ff_world_mpu), h, (f32)(j * ff_world_mpu)};
-  }
+  flyff_tile_face(land, u, v, false, tri, tri + 1, tri + 2);
+  flyff_tile_face(land, u, v, true, tri + 3, tri + 4, tri + 5);
   return true;
 }
 

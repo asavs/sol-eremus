@@ -602,7 +602,7 @@ int main(void) {
   v3 top = ff_camera_pick_ray(from, at, 1600, 900, 800, 0);
   v3 edge = ff_camera_pick_ray(from, at, 1600, 900, 1600, 450);
   printf("pick_centre_dot %.6f\npick_top_degrees %.6f\npick_top_up %d\npick_edge_degrees %.6f\npick_edge_x %.6f\n",
-         v3_dot(centre, fwd), m_acosf(v3_dot(top, fwd)) * (180.0f / M_PI), top.y > centre.y,
-         m_acosf(v3_dot(edge, fwd)) * (180.0f / M_PI), edge.x);
+         v3_dot(centre, fwd), m_acosf(v3_dot(v3_normalize(top), fwd)) * (180.0f / M_PI), top.y > centre.y,
+         m_acosf(v3_dot(v3_normalize(edge), fwd)) * (180.0f / M_PI), edge.x);
   return 0;
 }

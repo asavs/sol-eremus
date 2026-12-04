@@ -1,0 +1,22 @@
+{
+  "asset": {"version": "2.0", "generator": "Sol Eremus authored click regression"},
+  "scene": 0,
+  "scenes": [{"nodes": [0]}],
+  "nodes": [{"mesh": 0}],
+  "meshes": [{"name": "rail", "primitives": [
+    {"attributes": {"POSITION": 1}, "indices": 2, "material": 0},
+    {"attributes": {"POSITION": 0}, "indices": 2, "material": 1}
+  ]}],
+  "materials": [{"name": "outrigger"}, {"name": "deck"}],
+  "accessors": [
+    {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [-2, 0.5, -2], "max": [2, 1.5, 2]},
+    {"bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC3", "min": [4, 0.5, -2], "max": [8, 1.5, 2]},
+    {"bufferView": 2, "componentType": 5123, "count": 3, "type": "SCALAR"}
+  ],
+  "bufferViews": [
+    {"buffer": 0, "byteOffset": 0, "byteLength": 36, "target": 34962},
+    {"buffer": 0, "byteOffset": 36, "byteLength": 36, "target": 34962},
+    {"buffer": 0, "byteOffset": 72, "byteLength": 6, "target": 34963}
+  ],
+  "buffers": [{"byteLength": 78, "uri": "data:application/octet-stream;base64,AAAAwAAAAD8AAABAAAAAQAAAwD8AAABAAAAAAAAAgD8AAADAAACAQAAAAD8AAABAAAAAQQAAwD8AAABAAADAQAAAgD8AAADAAAABAAIA"}]
+}

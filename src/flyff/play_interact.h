@@ -4,6 +4,7 @@
 typedef struct {
   i32 mob;
   u64 coin;
+  f32 origin_sq;
 } FfPick;
 
 enum { FF_INTERACT_IDLE, FF_INTERACT_PRESSED, FF_INTERACT_AUTO, FF_INTERACT_LOOT };
@@ -34,38 +35,66 @@ static f32 ff_interact_box(aabb box, v3 origin, v3 dir, f32 limit) {
   return far >= near && near < limit ? near : limit;
 }
 
+typedef struct { Transform transform; aabb bounds; } FfPickInstance;
+
+static b32 ff_draw_pick_instance(EcsWorld *ecs, RendererState *renderer, EcsEntity entity, FfPickInstance *out) {
+  const EcsModelInstance *model = ecs_component_get(ecs,entity,EcsModelInstance);
+  if (model) {
+    const RendererModelInstance *r = renderer_model_instance(renderer,model->instance);
+    if (!r || !r->visible || renderer_model_instance_culled(r)) return false;
+    *out = (FfPickInstance){r->transform,r->world_bounds};
+    return true;
+  }
+  const EcsSubMeshInstance *sub = ecs_component_get(ecs,entity,EcsSubMeshInstance);
+  const RendererSubMeshInstance *r = sub ? renderer_submesh_instance(renderer,sub->instance) : NULL;
+  const EcsVisibility *v = ecs_component_get(ecs,entity,EcsVisibility);
+  if (!r || (v && !v->visible) || !(r->view_mask & renderer_main_view_mask(renderer))) return false;
+  *out = (FfPickInstance){r->transform,r->world_bounds};
+  return true;
+}
+
 static f32 ff_interact_model(EcsWorld *ecs, RendererState *renderer, const FfModelInstance *model,
                              v3 origin, v3 dir, f32 limit) {
   f32 best = limit;
   for (u32 j=0; j<model->count; j++) {
-    const EcsModelInstance *draw = ecs_component_get(ecs,model->draws[j].entity,EcsModelInstance);
-    const RendererModelInstance *instance = draw ? renderer_model_instance(renderer,draw->instance) : NULL;
-    if (!instance || !instance->visible || renderer_model_instance_culled(instance)) continue;
-    best = ff_interact_box(instance->world_bounds,origin,dir,best);
+    FfPickInstance instance;
+    if (ff_draw_pick_instance(ecs,renderer,model->draws[j].entity,&instance))
+      best = ff_interact_box(instance.bounds,origin,dir,best);
   }
   return best;
 }
 
-static FfPick ff_interact_pick(FfPlay *p, EcsWorld *ecs, RendererState *renderer,
-                               v3 origin, v3 dir, f32 limit, const v3 *ground_hit) {
-  FfPick result = {.mob=-1};
+static b32 ff_highlight_model(EcsWorld *ecs, RendererState *renderer, const FfModelInstance *model,
+                              v3 position, v3 origin, v3 ray, f32 limit, f32 *nearest) {
+  f32 d = v3_distancesq(position,origin);
+  if (d >= *nearest || ff_interact_model(ecs,renderer,model,origin,ray,limit) >= limit) return false;
+  *nearest = d;
+  return true;
+}
+
+static FfPick ff_interact_pick(FfPlay *p, EcsWorld *ecs, RendererState *renderer, v3 origin, v3 ray, f32 limit) {
+  FfPick result = {.mob=-1,.origin_sq=FLT_MAX};
   for (u32 i=0; i<p->count; i++) {
     FfPlayMob *m = p->mobs+i;
     if (!ff_play_targetable(m)) continue;
-    f32 t = ff_interact_model(ecs,renderer,&m->model,origin,dir,limit);
-    if (t < limit) { result.mob = (i32)i; limit = t; }
+    if (ff_highlight_model(ecs,renderer,&m->model,m->pos,origin,ray,limit,&result.origin_sq)) result.mob = (i32)i;
   }
   for (FfPlayCoin *c=p->coins; c; c=c->next) {
     if (!ff_play_coin_live(p,c)) continue;
-    f32 t = ff_interact_model(ecs,renderer,&c->model,origin,dir,limit);
-    if (t < limit) { result = (FfPick){.mob=-1,.coin=c->serial}; limit = t; }
-  }
-  if (ground_hit && result.mob < 0 && !result.coin)
-    for (FfPlayCoin *c=p->coins; c; c=c->next) {
-      f32 d = p->remote ? v3_distancesq(*ground_hit,c->pos) : ff_play_xz(*ground_hit,c->pos);
-      if (ff_play_coin_live(p,c) && d < .8f*.8f) { result.coin = c->serial; break; }
+    if (ff_highlight_model(ecs,renderer,&c->model,c->pos,origin,ray,limit,&result.origin_sq)) {
+      result.mob = -1;
+      result.coin = c->serial;
     }
+  }
   return result;
+}
+
+static u64 ff_interact_ground_item(FfPlay *p, v3 point) {
+  for (FfPlayCoin *c=p->coins; c; c=c->next) {
+    f32 d = p->remote ? v3_distancesq(point,c->pos) : ff_play_xz(point,c->pos);
+    if (ff_play_coin_live(p,c) && d < .8f*.8f) return c->serial;
+  }
+  return 0;
 }
 
 static void ff_interact_cancel(FfInteraction *i) {

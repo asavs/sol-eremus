@@ -11,6 +11,7 @@
 // 785-795, 859-865, 1282-1297)
 typedef struct { u32 vert_first, vert_count, tri_first, tri_count; v3 lo, hi, bound_lo, bound_hi; } FfCollModel;
 typedef struct { u32 model; Transform transform; } FfCollInstance;
+typedef struct { i32 level, z, x; u32 first, count; b32 client_has_head; } FfCollBucket;
 
 #include "private/collision.inc"
 
@@ -179,15 +180,55 @@ static b32 ff_collision_line(v3 from, v3 to, f32 *t) {
   return hit;
 }
 
+typedef struct { v3 at; b32 server; u32 cell, member; const FfCollBucket *bucket; } FfCollLinks;
+
+static const FfCollBucket *ff_coll_bucket(i32 level, i32 z, i32 x) {
+  i32 lo = 0, hi = FF_COLL_BUCKETS;
+  while (lo < hi) {
+    i32 mid = lo + (hi-lo)/2;
+    const FfCollBucket *b = ff_coll_buckets + mid;
+    if (b->level == level && b->z == z && b->x == x) return b;
+    if (b->level < level || (b->level == level && (b->z < z || (b->z == z && b->x < x)))) lo = mid + 1;
+    else hi = mid;
+  }
+  return NULL;
+}
+
+// FOR_LINKMAP range zero (World.h:802–825,875–902): ascending level, native Z, X. Test the integer half-cell strictly.
+static b32 ff_coll_next(FfCollLinks *it, u32 *instance) {
+  for (;;) {
+    const FfCollBucket *b = it->bucket;
+    if (b && it->member < b->count && (!it->server || it->member < 1000)) {
+      u32 n = it->member++;
+      // InsNextNode leaves the first node alone and pushes the rest behind it (Obj.cpp:199–205).
+      b32 head = it->server || b->client_has_head;
+      u32 slot = head ? (n == 0 ? 0 : b->count - n) : b->count - 1 - n;
+      *instance = ff_coll_members[b->first + slot];
+      return true;
+    }
+    if (it->cell >= 7*4) return false;
+    u32 cell = it->cell++;
+    i32 level = (i32)(cell/4), span = FF_COLL_LINK_MPU << level;
+    i32 x = (i32)it->at.x, z = (i32)-it->at.z;
+    i32 bx = x/span - (x % span <= span/2) + (i32)(cell & 1);
+    i32 bz = z/span - (z % span <= span/2) + (i32)((cell >> 1) & 1);
+    it->bucket = bx < 0 || bz < 0 ? NULL : ff_coll_bucket(level, bz, bx);
+    it->member = 0;
+  }
+}
+
 // GetOverHeightForPlayer under __BOUND_BOX_COLLISION (WorldIntersect.cpp:356-400): the candidate is the first static
 // object whose box the 1 m segment meets without holding its start, else the last whose box holds it; only that
 // object's mesh is tested, so a miss there means no ceiling even when another object's mesh is crossed. The
-// prepared instance order stands in for the link map's.
-static b32 ff_collision_over(v3 from, f32 *t) {
+// prepared link buckets preserve the native candidate order.
+static b32 ff_collision_over(v3 from, b32 server, f32 *t) {
   if (!ff_coll_ready) ff_collision_init();
+  *t = 0;
   v3 to = {from.x, from.y + 1, from.z};
   i32 pick = -1;
-  for (u32 i = 0; i < FF_COLL_INSTANCES; ++i) {
+  FfCollLinks links = {.at = from, .server = server};
+  u32 i;
+  while (ff_coll_next(&links, &i)) {
     if (!ff_coll_box_meets(i, from, to)) continue;
     pick = (i32)i;
     if (!ff_coll_box_meets(i, from, from)) break;
@@ -200,7 +241,9 @@ static b32 ff_collision_support(v3 from, b32 server, f32 *top, v3 *slide) {
   if (!ff_coll_ready) ff_collision_init();
   v3 to = {from.x, from.y - 1.5f, from.z}, last = {0}, winner = {0};
   f32 highest = -65535.0f;
-  for (u32 i = 0; i < FF_COLL_INSTANCES; ++i) {
+  FfCollLinks links = {.at = from, .server = server};
+  u32 i;
+  while (ff_coll_next(&links, &i)) {
     v3 bl = ff_coll_box_lo[i], bh = ff_coll_box_hi[i];
     if (from.x < bl.x || from.x > bh.x || from.z < bl.z || from.z > bh.z || from.y < bl.y || to.y > bh.y) continue;
     f32 t;

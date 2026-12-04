@@ -47,7 +47,12 @@ static b32 ff_motion_server_support(void *context, v3 from, f32 *top, v3 *slide)
 
 static b32 ff_motion_over(void *context, v3 from, f32 *t) {
   UNUSED(context);
-  return ff_collision_over(from, t);
+  return ff_collision_over(from, false, t);
+}
+
+static b32 ff_motion_server_over(void *context, v3 from, f32 *t) {
+  UNUSED(context);
+  return ff_collision_over(from, true, t);
 }
 
 static f32 ff_motion_bound(void *context, u32 axis, f32 value) {
@@ -64,6 +69,7 @@ static const FfMotionWorld ff_motion_world = {.slide = ff_motion_slide, .height 
 static FfMotionWorld ff_motion_server_world(void) {
   FfMotionWorld w = ff_motion_world;
   w.support = ff_motion_server_support;
+  w.over = ff_motion_server_over;
   return w;
 }
 

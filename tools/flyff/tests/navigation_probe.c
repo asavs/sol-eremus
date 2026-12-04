@@ -21,10 +21,10 @@ static b32 close_to(v3 actual, v3 expected) {
   return v3_length(v3_sub(actual, expected)) < 0.002f;
 }
 
-static b32 pick_point(b32 (*query)(v3,v3,f32,FfSurfaceHit*), v3 origin, v3 ray, f32 limit, v3 *point) {
+static b32 pick_point(const FlyffWorldState *field, v3 origin, v3 ray, f32 limit, v3 *point) {
   FfSurfaceHit hit;
-  if (!query(origin,ray,limit,&hit)) return false;
-  *point = ray_at(origin,ray,hit.distance);
+  if (!flyff_ground_click(field, ~0u, origin, ray, limit, &hit)) return false;
+  *point = ray_at(origin,v3_normalize(ray),hit.distance);
   return true;
 }
 
@@ -32,29 +32,65 @@ int main(void) {
   f32 m = ff_world_mpu;
   v3 hit = {1, 2, 3};
   v3 down = {0,-1,0};
-  CHECK(!pick_point(flyff_world_pick,point(20, 30, 30), V3_UP, 500, &hit));
-  CHECK(!pick_point(flyff_world_pick,point(270, 30, 30), down, 500, &hit));
+  FlyffWorldState field = {0};
+  for (u32 i = 0; i < ARRAY_SIZE(ff_world_tiles); ++i) field.slots[i].tile = &ff_world_tiles[i];
+  CHECK(!pick_point(&field,point(20, 30, 30), V3_UP, 500, &hit));
+  CHECK(!pick_point(&field,point(10, -2, 30), V3_UP, 500, &hit));
+  CHECK(!pick_point(&field,point(270, 30, 30), down, 500, &hit));
   CHECK(close_to(hit, (v3){1,2,3}));
-  CHECK(!pick_point(flyff_world_pick,point(10, 10, 30), V3_RIGHT, 9.4f*m, &hit));
-  CHECK(pick_point(flyff_world_pick,point(10, 10, 30), V3_RIGHT, 9.5f*m, &hit));
+  CHECK(!pick_point(&field,point(10, 10, 30), V3_RIGHT, 12*m, &hit));
+  CHECK(pick_point(&field,point(10, 10, 30), V3_RIGHT, 16*m, &hit));
   CHECK(close_to(hit, point(19.5f, 10, 30)));
-  CHECK(pick_point(flyff_world_pick,point(30, 10, 30), (v3){-1,0,0}, 200*m, &hit));
+  CHECK(pick_point(&field,point(30, 10, 30), (v3){-1,0,0}, 200*m, &hit));
   CHECK(close_to(hit, point(20.5f, 10, 30)));
-  CHECK(pick_point(flyff_world_pick,point(18, 10, 18), v3_normalize((v3){1,0,-1}), 20*m, &hit));
+  CHECK(pick_point(&field,point(18, 10, 18), (v3){1,0,-1}, 20*m, &hit));
   CHECK(close_to(hit, point(19.5f, 10, 19.5f)));
-  CHECK(pick_point(flyff_world_pick,point(2.75f, 100, 4.25f), down, 100, &hit));
-  CHECK(close_to(hit, point(2.75f, 17.5f, 4.25f)));
-  CHECK(pick_point(flyff_world_pick,point(3.75f, 100, 4.75f), down, 100, &hit));
-  CHECK(close_to(hit, point(3.75f, 39, 4.75f)));
-  CHECK(pick_point(flyff_world_pick,point(128, 1, 29), down, 1, &hit));
+  CHECK(pick_point(&field,point(3, 100, 4), down, 100, &hit));
+  CHECK(close_to(hit, point(3, 10, 4)));
+  CHECK(pick_point(&field,point(4, 100, 5), down, 100, &hit));
+  CHECK(close_to(hit, point(4, 3, 5)));
+  CHECK(pick_point(&field,point(128, 1, 29), down, 1, &hit));
   CHECK(close_to(hit, point(128, 0, 29)));
-  CHECK(pick_point(flyff_world_pick,point(255, 10, 30), V3_RIGHT, 200*m, &hit));
+  // This march phase visits the ridge's back face first and breaks that X row (World3D.cpp:2393,2412).
+  CHECK(!pick_point(&field,point(255, 10, 30), V3_RIGHT, 320*m, &hit));
+  f32 wall = 149.5f*m;
+  CHECK(pick_point(&field,point(254, 10, 30), V3_RIGHT, 2*wall - 1, &hit));
   CHECK(close_to(hit, point(384+19.5f, 10, 30)));
-  // a ground click finds the land only within half the far plane: the wall 148.5 cells out
-  f32 wall = 148.5f*m;
-  CHECK(pick_point(flyff_ground_click,point(255, 10, 30), V3_RIGHT, 2*wall + 1, &hit) && close_to(hit, point(384+19.5f, 10, 30)));
-  CHECK(!pick_point(flyff_ground_click,point(255, 10, 30), V3_RIGHT, 2*wall - 1, &hit));
-  CHECK(pick_point(flyff_ground_click,point(255, 10, 30), V3_RIGHT, 512, &hit) == (wall < 256));
+  CHECK(!pick_point(&field,point(254, 10, 30), V3_RIGHT, 2*(wall - 4*m), &hit));
+  CHECK(pick_point(&field,point(254, 10, 30), V3_RIGHT, 512, &hit) == (wall < 256));
+  CHECK(!pick_point(&field,point(10, 16*m, 30), down, 8, &hit));
+  CHECK(pick_point(&field,point(10, 16*m, 30), (v3){0,-1.25f,0}, 8, &hit));
+  CHECK(close_to(hit, point(10, 0, 30)));
+  CHECK(pick_point(&field,point(510.75f, 10, 30), down, 512, &hit));
+  CHECK(!pick_point(&field,point(511, 10, 30), down, 512, &hit));
+  if (m == 4) {
+    v3 eye = point(32.25f, 10, 32.75f);
+    FfSurfaceHit land;
+    CHECK(flyff_ground_click(&field, ~0u, eye, down, 512, &land));
+    CHECK(m_absf(land.distance - 9.25f) < .00001f);
+    CHECK(close_to(land.normal, v3_normalize((v3){-1,1,0})));
+    f32 support;
+    CHECK(flyff_world_height(eye.x, eye.z, &support) && support == 1.0f);
+    f32 deck = ray_triangle_dist(eye, down, point(32, .875f, 32), point(33, .875f, 32), point(32, .875f, 33));
+    CHECK(deck == 9.125f && deck < land.distance && eye.y - support < deck);
+    u32 i = 0;
+    while (i < ARRAY_SIZE(ff_world_tiles) && (field.slots[i].tile->x != 7 || field.slots[i].tile->z != 3)) ++i;
+    CHECK(i < ARRAY_SIZE(ff_world_tiles));
+    CHECK(!flyff_ground_click(&field, ~(1u << i), eye, down, 512, &land));
+    CHECK(flyff_pick_land_normal(&field, eye, &hit));
+    // A visible march centre can sample a bilinear corner from a hidden neighbour, but not an unstreamed one.
+    v3 seam = point(127.875f, 10, 80);
+    CHECK(flyff_ground_click(&field, 1u << i, seam, down, 512, &land));
+    CHECK(m_absf(land.distance - 9.5f) < .00001f);
+    u32 j = 0;
+    while (j < ARRAY_SIZE(ff_world_tiles) && field.slots[j].tile->x != 8) ++j;
+    CHECK(j < ARRAY_SIZE(ff_world_tiles));
+    field.slots[j].tile = NULL;
+    CHECK(flyff_ground_click(&field, 1u << i, seam, down, 512, &land) && land.distance == 10);
+    field.slots[i].tile = NULL;
+    CHECK(!flyff_ground_click(&field, ~0u, eye, down, 512, &land));
+    CHECK(!flyff_pick_land_normal(&field, eye, &hit));
+  }
   v3 p = point(2.25f, -1000, 4.25f);
   CHECK(flyff_ground_step(&p, point(3.75f, -1000, 4.25f), 0.5f*m));
   CHECK(close_to(p, point(2.75f, 17.5f, 4.25f)));

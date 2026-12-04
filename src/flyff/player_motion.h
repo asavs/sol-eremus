@@ -543,14 +543,14 @@ static FfMotionInput ff_motion_keys(b32 w, b32 s, b32 a, b32 d, b32 walk, b32 ju
 }
 
 // GetPickRay: the cursor through the projection's 1/_11 and 1/_22 tangents, turned into the view's basis with world
-// up (vutil.cpp:591-608, World3D.cpp:106); returns the unit direction from the eye
+// up (vutil.cpp:591-608, World3D.cpp:106); keep the forward component at 1, including off-axis rays
 static v3 ff_camera_pick_ray(v3 eye, v3 look, f32 width, f32 height, f32 x, f32 y) {
   f32 tan_half = m_tanf(FF_CAMERA_FOV * 0.5f * (M_PI / 180.0f));
   v3 forward = v3_normalize(v3_sub(look, eye));
   v3 right = v3_normalize(v3_cross(forward, (v3){0, 1, 0}));
   v3 up = v3_cross(right, forward);
   f32 sx = (2 * x / width - 1) * tan_half * (width / height), sy = -(2 * y / height - 1) * tan_half;
-  return v3_normalize(v3_add(forward, v3_add(v3_scale(right, sx), v3_scale(up, sy))));
+  return v3_add(forward, v3_add(v3_scale(right, sx), v3_scale(up, sy)));
 }
 
 #endif

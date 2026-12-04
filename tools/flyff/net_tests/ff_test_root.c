@@ -18,6 +18,7 @@ void test_app_register(void) {
   app_register_types();
   REGISTER_TEST(test_ff_ground_pick);
   REGISTER_TEST(test_ff_ground_pick_pose);
+  REGISTER_GFX_TEST(test_ff_ground_cooked_dispatch);
   REGISTER_TEST(test_ff_ground_nowalk_oracle);
   REGISTER_TEST_MULTICORE(test_ff_town_refusals);
   REGISTER_TEST_MULTICORE(test_ff_town_shop_preflight);
@@ -129,4 +130,8 @@ void test_app_register(void) {
   REGISTER_TEST_MULTICORE(test_ff_party_invite_swing);
   REGISTER_TEST_MULTICORE(test_ff_party_confirm_recovers);
   REGISTER_TEST_MULTICORE(test_ff_party_chain_battle);
+  REGISTER_TEST_MULTICORE(test_ff_stride_nowalk_correction);
+  REGISTER_TEST_MULTICORE(test_ff_stride_nomove_correction);
+  REGISTER_TEST_MULTICORE(test_ff_stride_deck_correction);
+  REGISTER_TEST_MULTICORE(test_ff_stride_lip_correction);
 }

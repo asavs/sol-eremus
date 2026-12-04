@@ -169,6 +169,74 @@ def _mesh(doc, ref):
             _index(doc.get("materials", []), prim.get("material"), "source material")
 
 
+def _pick_stream(data, offset, count, stride, fmt):
+    row = struct.Struct("<" + fmt)
+    _require(count >= 0 and stride >= row.size and 0 <= offset <= len(data)
+             and (not count or offset + (count-1)*stride + row.size <= len(data)), "invalid top-pick vertex stream")
+    return [row.unpack_from(data, offset + i*stride) for i in range(count)]
+
+
+def validate_top_pick_mesh(pack, ref, geometry):
+    """Object3D.cpp:2380–2399 uses one physique joint per source vertex, never a blend."""
+    doc, data = _glb(pack.path(ref))
+    lod, = [lod for lod in geometry["lods"] if lod["level"] == 0]
+    parts = [p for p in lod["objects"] if p["type"] == 1 and any(d["triangles"] for d in p["draws"])]
+    nodes = [n for n in doc["nodes"] if "mesh" in n and "skin" in n]
+    _require(len(parts) == len(nodes), f"{ref}: missing native top-pick skin or render skin")
+    if not nodes:
+        return
+    raw = memoryview(pack.path(geometry["buffer"]).read_bytes())
+
+    def attr(index, kind, formats):
+        a = _index(doc["accessors"], index, "top-pick accessor")
+        fmt = formats.get(a["componentType"])
+        _require(fmt and a["type"] == kind and not a.get("normalized") and "sparse" not in a,
+                 f"{ref}: unsupported top-pick accessor")
+        v = _index(doc["bufferViews"], a["bufferView"], "top-pick bufferView")
+        start = v.get("byteOffset", 0)
+        _require(v["buffer"] == 0 and 0 <= start <= start+v["byteLength"] <= len(data), f"{ref}: bad top-pick view")
+        return _pick_stream(memoryview(data)[start:start+v["byteLength"]], a.get("byteOffset", 0), a["count"],
+                            v.get("byteStride", struct.calcsize("<"+fmt)), fmt)
+
+    for node in nodes:
+        obj_id = node.get("extras", {}).get("sourceObjectID")
+        matches = [part for part in parts if part["objectId"] == obj_id]
+        _require(len(matches) == 1, f"{ref}: cannot identify native top-pick skin")
+        part = matches[0]
+        parts.remove(part)
+
+        def native(name, fmt):
+            v = part["buffers"][name]
+            _require(v, f"{ref}: missing top-pick {name}")
+            return _pick_stream(raw, v["byteOffset"], v["count"], v["byteStride"], fmt)
+
+        positions, faces = native("vertices", "3f"), native("triangles", "3H")
+        source, physique = native("vertexToSource", "H"), native("sourcePhysiqueJoint", "i")
+        primitives = _index(doc["meshes"], node["mesh"], "top-pick mesh")["primitives"]
+        draws = [d for d in part["draws"] if d["triangles"]]
+        _require(len(primitives) == len(draws), f"{ref}: top-pick primitive count mismatch")
+        joint_count = len(_index(doc["skins"], node["skin"], "top-pick skin")["joints"])
+        for draw, prim in zip(draws, primitives):
+            a = prim["attributes"]
+            _require("JOINTS_1" not in a and "WEIGHTS_1" not in a and not prim.get("targets"),
+                     f"{ref}: unsupported top-pick skin influences")
+            vb = attr(a["POSITION"], "VEC3", {5126: "3f"})
+            joints = attr(a["JOINTS_0"], "VEC4", {5123: "4H"})
+            weights = attr(a["WEIGHTS_0"], "VEC4", {5126: "4f"})
+            ib = attr(prim["indices"], "SCALAR", {5123: "H", 5125: "I"})
+            start, count = draw["firstIndex"], draw["triangles"]
+            _require(start >= 0 and start % 3 == 0 and start//3 + count <= len(faces) and len(ib) == 3*count
+                     and len(vb) == len(joints) == len(weights), f"{ref}: top-pick draw mismatch")
+            for i, (idx,) in enumerate(ib):
+                old = faces[(start+i)//3][i%3]
+                src, = _index(source, old, "top-pick source vertex")
+                j, = _index(physique, src, "top-pick physique")
+                _require(0 <= j < joint_count and _index(vb, idx, "top-pick render vertex") ==
+                         _index(positions, old, "top-pick native vertex") and
+                         [(k, w) for k, w in zip(joints[idx], weights[idx]) if w] == [(j, 1.)],
+                         f"{ref}: top-pick render vertex differs from its native single-joint physique")
+
+
 def _native_opacity(doc, geometry):
     if "flyffO3D" not in doc.get("extras", {}):
         return

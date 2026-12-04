@@ -134,6 +134,7 @@ typedef int i32, b32, EcsWorld, AssetSystem, Allocator;
 typedef unsigned u32;
 typedef const char *CString;
 typedef struct { f32 x, y, z; } v3;
+typedef struct { v3 min, max; } aabb;
 typedef signed char i8;
 static v3 v3_add(v3 a, v3 b) { return (v3){a.x + b.x, a.y + b.y, a.z + b.z}; }
 static v3 v3_sub(v3 a, v3 b) { return (v3){a.x - b.x, a.y - b.y, a.z - b.z}; }

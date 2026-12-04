@@ -34,7 +34,7 @@ def bake(root):
     places = [Placement(typ, idx, f"{typ}:{idx}", (x, y, -532), (0, 0, 0, 1), (1, sy, 1), None)
               for typ, idx, x, y, sy in ((0, 0, 532, 3, 1), (0, 1, 542, 4, 2),
                                         (2, 0, 552, 3, 1), (0, 2, 560, 3, 1), (0, 1, 572, 4, 1))]
-    return bake_collision(pack, SimpleNamespace(tiles={(1, 1): Tile((1, 1), "", "", (), places)}))[0]
+    return bake_collision(pack, SimpleNamespace(mpu=4, tiles={(1, 1): Tile((1, 1), "", "", (), places)}))[0]
 
 
 @unittest.skipUnless(shutil.which("cc") and (ROOT / "hz/src/lib/hzmath.h").is_file(), "requires cc and Kaigen headers")

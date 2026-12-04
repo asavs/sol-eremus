@@ -18,6 +18,7 @@
 #include "flyff/play_sim.h"
 #include "flyff/play_interact.h"
 #include "flyff/surface_pick.h"
+#include "flyff/click_dispatch.h"
 #include "flyff/town_play.h"
 #include "flyff/media.h"
 #include "flyff/play_hud.h"
@@ -28,7 +29,8 @@
 typedef struct { RendererModelInstance drawn; SubMeshDesc part; } FtPickMesh;
 static void ft_pick_draw(const void *ctx, const FfDraw *draw, v3 origin, v3 dir, FfSurfaceHit *best) {
   const FtPickMesh *mesh = (const FtPickMesh*)ctx + draw->entity;
-  if (!ff_pick_visible(&mesh->drawn,origin,dir,best->distance)) return;
+  if (!mesh->drawn.visible || renderer_model_instance_culled(&mesh->drawn) ||
+      ff_interact_box(mesh->drawn.world_bounds,origin,dir,best->distance) >= best->distance) return;
   SubMeshDesc part = mesh->part;
   ff_pick_primitive(&part,m4_from_transform(mesh->drawn.transform),NULL,origin,dir,best);
 }
@@ -42,20 +44,24 @@ void test_ff_ground_pick(void) {
   test_check_true(flyff_world_height(origin.x,origin.z,&land));
   origin.y = land + 20;
   FfSurfaceHit ground, hit;
-  test_check_true(flyff_ground_click(origin,down,FF_CAMERA_FAR,&ground));
   v3 p[] = {{-1,0,1},{1,0,1},{0,1,-1}, {-1,-1,1},{1,-1,1},{0,0,-1}};
   u16 indices[] = {3,4,5,0,1,2};
   FtPickMesh meshes[3] = {0};
   FlyffPlacement places[3] = {0};
   FfModelInstance objects[3] = {0};
   FfDraw draws[3] = {0};
-  FlyffTile tile = {.placements=places, .count=3};
+  FlyffTile tile = *flyff_world_land((i32)(origin.x/ff_world_mpu),(i32)(-origin.z/ff_world_mpu));
+  tile.placements = places;
+  tile.count = 3;
   FlyffWorldState field = {.slots={{.tile=&tile,.objects=objects,.spawned=3}}};
+  test_check_true(flyff_ground_click(&field,1,origin,down,FF_CAMERA_FAR,&ground));
+  aabb bounds = {.min={-3,-8,-3},.max={3,0,3}};
   for (u32 i=0; i<3; ++i) {
     draws[i].entity = i;
     objects[i] = (FfModelInstance){.draws=draws+i,.count=1};
     places[i].top_pick = true;
-    places[i].transform.position = ray_at(origin,down,(f32)(3-i));
+    places[i].pick_box = &bounds;
+    places[i].transform = (Transform){.position=ray_at(origin,down,(f32)(3-i)),.scale=V3_ONE,.rotation=quat_identity()};
     meshes[i].drawn.transform = (Transform){.position=ray_at(origin,down,(f32)(3+i)), .rotation=quat_identity(), .scale={2,2,3}};
     meshes[i].drawn.world_bounds = (aabb){v3_sub(origin,(v3){4,10,4}),v3_add(origin,(v3){4,0,4})};
     meshes[i].drawn.visible = true;
@@ -63,27 +69,54 @@ void test_ff_ground_pick(void) {
     meshes[i].part = (SubMeshDesc){.indices=indices,.index_count=6,.positions=p,.vertex_count=6,.index_format=GPU_INDEX_FORMAT_U16};
   }
   // Ascending object-origin distance, but nearest face within that model. Its tilted normal survives nonuniform scale.
-  test_check_true(ff_scene_click(&field,meshes,ft_pick_draw,origin,down,FF_CAMERA_FAR,&hit));
+  test_check_true(ff_pick_surfaces(&field,1,meshes,ft_pick_draw,origin,down,FF_CAMERA_FAR,&hit));
   test_check_true(m_absf(hit.distance-4) < .002f && v3_dot(hit.normal,v3_normalize((v3){0,3,1})) > .999f);
   places[2].top_pick = false;
   meshes[1].drawn.current_lod = 1;
-  test_check_true(ff_scene_click(&field,meshes,ft_pick_draw,origin,down,FF_CAMERA_FAR,&hit) && m_absf(hit.distance-2) < .002f);
+  test_check_true(ff_pick_surfaces(&field,1,meshes,ft_pick_draw,origin,down,FF_CAMERA_FAR,&hit) && m_absf(hit.distance-2) < .002f);
   meshes[0].drawn.transform.position.x += 10;
-  test_check_true(ff_scene_click(&field,meshes,ft_pick_draw,origin,down,FF_CAMERA_FAR,&hit) && hit.distance == ground.distance);
+  test_check_true(ff_pick_surfaces(&field,1,meshes,ft_pick_draw,origin,down,FF_CAMERA_FAR,&hit) && hit.distance == ground.distance);
   // Horizontal plate, through the camera X/Z; identical distance gives terrain its own normal.
   meshes[0].drawn.transform.position = ray_at(origin,down,ground.distance);
   meshes[0].drawn.transform.scale = V3_ONE;
   meshes[0].drawn.world_bounds.min.y = land-5;
   p[2].y = 0;
-  test_check_true(ff_scene_click(&field,meshes,ft_pick_draw,origin,down,FF_CAMERA_FAR,&hit));
+  test_check_true(ff_pick_surfaces(&field,1,meshes,ft_pick_draw,origin,down,FF_CAMERA_FAR,&hit));
   test_check_true(hit.distance == ground.distance && v3_distancesq(hit.normal,ground.normal) < .000001f);
   meshes[0].drawn.transform.position = ray_at(origin,down,9);
-  test_check_true(ff_scene_click(&field,meshes,ft_pick_draw,origin,down,10,&hit) && m_absf(hit.distance-9) < .002f);
+  places[0].transform.position = meshes[0].drawn.transform.position;
+  test_check_true(ff_pick_surfaces(&field,0,meshes,ft_pick_draw,origin,down,10,&hit) && m_absf(hit.distance-9) < .002f);
+  test_check_true(v3_distancesq(hit.normal,ground.normal) < .000001f);
   meshes[0].drawn.transform.position = ray_at(origin,down,10);
-  test_check_true(!ff_scene_click(&field,meshes,ft_pick_draw,origin,down,10,&hit));
+  places[0].transform.position = meshes[0].drawn.transform.position;
+  test_check_true(!ff_pick_surfaces(&field,0,meshes,ft_pick_draw,origin,down,10,&hit));
   meshes[0].drawn.transform.position = ray_at(origin,down,8);
+  places[0].transform.position = meshes[0].drawn.transform.position;
   meshes[0].drawn.visible = false;
-  test_check_true(!ff_scene_click(&field,meshes,ft_pick_draw,origin,down,10,&hit));
+  test_check_true(!ff_pick_surfaces(&field,0,meshes,ft_pick_draw,origin,down,10,&hit));
+
+  v3 oblique = {1,-1,0};
+  meshes[0].drawn.visible = true;
+  places[0].transform.position = ray_at(origin,oblique,12);
+  meshes[0].drawn.transform.position = places[0].transform.position;
+  bounds = (aabb){.min={-6,-2,-3},.max={6,4,3}};
+  meshes[0].drawn.world_bounds = (aabb){v3_add(places[0].transform.position,bounds.min),
+                                         v3_add(places[0].transform.position,bounds.max)};
+  test_check_true(ff_pick_surfaces(&field,0,meshes,ft_pick_draw,origin,oblique,10,&hit));
+  test_check_true(m_absf(hit.distance-12*m_sqrtf(2)) < .001f);
+  test_check_true(!ff_pick_surfaces(&field,0,meshes,ft_pick_draw,origin,oblique,8,&hit));
+
+  // Native bilinear click height is .75, while the movement cell triangle is at 1. The deck wins between them.
+  static const f32 saddle[129*129] = {[11*129+11]=4};
+  tile.height = saddle;
+  origin = (v3){(tile.x*128+10)*4+1,8,-((tile.z*128+10)*4+3)};
+  test_check_true(flyff_ground_click(&field,1,origin,down,FF_CAMERA_FAR,&ground));
+  test_check_true(m_absf(ground.distance-7.25f) < .001f);
+  meshes[0].drawn.transform.position = places[0].transform.position = (v3){origin.x,.875f,origin.z};
+  meshes[0].drawn.world_bounds = (aabb){v3_add(places[0].transform.position,bounds.min),
+                                         v3_add(places[0].transform.position,bounds.max)};
+  test_check_true(ff_pick_surfaces(&field,1,meshes,ft_pick_draw,origin,down,FF_CAMERA_FAR,&hit));
+  test_check_true(m_absf(hit.distance-7.125f) < .001f);
 }
 
 void test_ff_ground_nowalk_oracle(void) {
@@ -116,6 +149,8 @@ void test_ff_ground_pick_pose(void) {
   ff_pick_primitive(&mesh,world,NULL,(v3){7,0,10},V3_UP,&hit);
   test_check_true(hit.distance == 20);
 }
+
+#include "ff_cooked_pick_test.inc"
 
 #define FT_MAX 10
 #define FT_PACKETS 8192
@@ -10014,3 +10049,5 @@ void test_ff_town_tutorial_06_short(void) {
   if (is_main_thread()) ft_destroy(s);
   lane_sync();
 }
+
+#include "ff_stride_tests.inc"
