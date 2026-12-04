@@ -18,7 +18,7 @@ typedef struct {
   FfPartyNear near[FF_PARTY_NEAR]; // the other characters this client sees, by slot
   u32 near_count;
   u32 selected; // the member picked in the list, roster slot + 1
-  u32 answered; // the leader whose invite this client last answered: one answer an invite
+  FfPartyConfirm confirm;
   char *note[FF_PARTY_NOTES]; // the HUD keeps a notice's pointer, so its text lives here until the ring comes round
   u32 note_seq;
   b32 online;   // a networked session: a solo one has no party
@@ -28,7 +28,8 @@ typedef struct {
 static void ff_party_ui_start(FfPartyUi *u, Allocator *a, b32 online) {
   for (u32 i = 0; i < FF_PARTY_NOTES; ++i)
     if (!u->note[i]) u->note[i] = ALLOC_ARRAY(a, char, 128);
-  u->near_count = u->selected = u->answered = u->note_seq = 0, u->online = online;
+  u->near_count = u->selected = u->note_seq = 0, u->online = online;
+  u->confirm = (FfPartyConfirm){0};
 }
 
 // the characters beside this one in the client's world, nearest roster slot first
@@ -59,13 +60,8 @@ static i32 ff_party_index_of(const FfParty *v, u32 slot) {
 
 static b32 ff_party_leads(const FfParty *v) { return v->id && v->member[0] == v->me; }
 
-static b32 ff_party_confirming(const FfPartyUi *u, const FfParty *v) { return v->invite_from && u->answered != v->invite_from; }
-
-// the confirm's answer: YES joins, NO declines with reason 0 (WndParty.cpp CWndPartyConfirm::OnChildNotify)
-static void ff_party_answer(FfPartyUi *u, const FfParty *v, FfTownAsks *asks, b32 yes) {
-  if (!ff_party_confirming(u, v)) return;
-  if (ff_party_ask(asks, yes ? FF_REQ_PARTY_ACCEPT : FF_REQ_PARTY_DECLINE, 0)) u->answered = v->invite_from;
-}
+// the confirm is modal while it shows: it owns the pointer and the keyboard, as the funds message box does
+static b32 ff_party_ui_holds(const FfPartyUi *u, const FfParty *v) { return u->online && ff_party_confirming(&u->confirm, v); }
 
 // ---------- layout ----------
 
@@ -83,35 +79,39 @@ static FfAppletRect ff_party_no_rect(FfAppletRect c) { return ff_applet_at(c, 16
 
 // ---------- input ----------
 
-// a left click on the confirm or the party window; the click is spent when it lands on either
+// the confirm takes Yes/No by click, Enter or Escape and spends every click while it shows; on the party window a click
+// is spent only by a party control, so its title bar still closes and drags it
 static void ff_party_ui_input(FfPartyUi *u, const FfApplets *a, const FfParty *v, InputSystem *in, FfTownAsks *asks, f32 w,
                               f32 h) {
-  if (!u->online || !in->buttons[MOUSE_LEFT].pressed_this_frame) return;
+  if (!u->online) return;
   f32 x = in->mouse_pos.x, y = in->mouse_pos.y;
-  if (ff_party_confirming(u, v)) {
+  b32 click = in->buttons[MOUSE_LEFT].pressed_this_frame;
+  if (ff_party_ui_holds(u, v)) {
     FfAppletRect c = ff_party_confirm_rect(w, h);
-    if (ff_applet_inside(c, x, y)) {
-      if (ff_applet_inside(ff_party_yes_rect(c), x, y)) ff_party_answer(u, v, asks, true);
-      if (ff_applet_inside(ff_party_no_rect(c), x, y)) ff_party_answer(u, v, asks, false);
-      in->buttons[MOUSE_LEFT].pressed_this_frame = false;
-      return;
-    }
+    b32 yes = in->buttons[KEY_ENTER].pressed_this_frame || (click && ff_applet_inside(ff_party_yes_rect(c), x, y));
+    b32 no = in->buttons[KEY_ESCAPE].pressed_this_frame || (click && ff_applet_inside(ff_party_no_rect(c), x, y));
+    if (yes || no) ff_party_confirm_answer(&u->confirm, v, asks, yes);
+    in->buttons[MOUSE_LEFT].pressed_this_frame = false;
+    return;
   }
+  if (!click) return;
   FfAppletRect f;
   if (ff_applet_find_open(a, FF_APP_PARTY, &f) < 0 || ff_applet_top(a, x, y) != ff_applet_slot(FF_APP_PARTY)) return;
+  b32 hit = false;
   for (u32 i = 0; i < v->size; ++i)
-    if (ff_applet_inside(ff_party_member_rect(f, i), x, y)) u->selected = v->member[i];
+    if (ff_applet_inside(ff_party_member_rect(f, i), x, y)) u->selected = v->member[i], hit = true;
   b32 leads = ff_party_leads(v), picked = ff_party_index_of(v, u->selected) > 0;
-  if (v->id && ff_applet_inside(ff_party_button_rect(f, FF_PARTY_LEAVE_BUTTON), x, y)) ff_party_ask(asks, FF_REQ_PARTY_LEAVE, 0);
-  if (leads && picked && ff_applet_inside(ff_party_button_rect(f, FF_PARTY_KICK_BUTTON), x, y))
-    ff_party_ask(asks, FF_REQ_PARTY_KICK, u->selected);
-  if (leads && picked && ff_applet_inside(ff_party_button_rect(f, FF_PARTY_LEADER_BUTTON), x, y))
-    ff_party_ask(asks, FF_REQ_PARTY_LEADER, u->selected);
-  if (leads && ff_applet_inside(ff_party_button_rect(f, FF_PARTY_ITEM_BUTTON), x, y))
-    ff_party_ask(asks, FF_REQ_PARTY_ITEM, (v->share_item + 1) % 4);
+  for (u32 b = 0; b < FF_PARTY_BUTTONS; ++b) {
+    if (!ff_applet_inside(ff_party_button_rect(f, b), x, y)) continue;
+    hit = true;
+    if (b == FF_PARTY_LEAVE_BUTTON && v->id) ff_party_ask(asks, FF_REQ_PARTY_LEAVE, 0);
+    if (b == FF_PARTY_KICK_BUTTON && leads && picked) ff_party_ask(asks, FF_REQ_PARTY_KICK, u->selected);
+    if (b == FF_PARTY_LEADER_BUTTON && leads && picked) ff_party_ask(asks, FF_REQ_PARTY_LEADER, u->selected);
+    if (b == FF_PARTY_ITEM_BUTTON && leads) ff_party_ask(asks, FF_REQ_PARTY_ITEM, (v->share_item + 1) % 4);
+  }
   for (u32 i = 0; i < u->near_count; ++i)
-    if (ff_applet_inside(ff_party_near_rect(f, i), x, y)) ff_party_ask(asks, FF_REQ_PARTY_INVITE, u->near[i].slot);
-  in->buttons[MOUSE_LEFT].pressed_this_frame = false;
+    if (ff_applet_inside(ff_party_near_rect(f, i), x, y)) ff_party_ask(asks, FF_REQ_PARTY_INVITE, u->near[i].slot), hit = true;
+  if (hit) in->buttons[MOUSE_LEFT].pressed_this_frame = false;
 }
 
 // ---------- what the server said ----------
@@ -129,6 +129,7 @@ static void ff_party_note(FfPartyUi *u, FfPlayHud *hud, const FfPlay *p, String 
 // a party feed entry as the v15 client words it (DPClient.cpp:4338-4481, 4531-4582, 4929-4941; TID_GAME_REAPITEM)
 static void ff_party_said(FfPartyUi *u, FfPlayHud *hud, const FfPlay *p, u32 kind, u32 a, i32 b) {
   if (kind != FF_FEED_PARTY && kind != FF_FEED_REAP_FROM) return;
+  ff_party_confirm_said(&u->confirm, kind, a, b);
   TempAllocator ta = tctx_temp_allocator_begin(NULL);
   Allocator *al = &ta.allocator;
   String who = ff_party_name(al, (u32)b), text = {0};
@@ -218,7 +219,7 @@ static void ff_party_ui_draw(const FfPartyUi *u, const FfApplets *a, const FfPar
                         12, text, (i16)(z + 1));
     }
   }
-  if (u->online && ff_party_confirming(u, v)) {
+  if (ff_party_ui_holds(u, v)) {
     FfAppletRect c = ff_party_confirm_rect(w, h);
     i16 z = (i16)(FF_APPLET_Z + 200);
     ff_party_box(c, (HzUIColor){24, 22, 20, 235}, z);

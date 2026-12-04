@@ -1727,6 +1727,26 @@ static void ff_party_back(EcsWorld *w, FfParties *ps, u32 slot, EcsEntity e) {
 
 // the regular party requests in the core's order (DPSrvr.cpp:9787-9840; DPCacheSrvr.cpp:720-1102). A refusal v15 sends
 // the requester comes back as its own; one it sends the leader lands in the leader's feed; "silent" changes nothing
+// client: the invite confirm (CWndPartyConfirm, DPClient.cpp:4483-4518): each INVITED the server sends opens it for that
+// leader, one answer closes it, and it shows only while the server's view still holds that leader's invite
+typedef struct {
+  u32 from; // the inviting leader's roster slot + 1
+  b32 open;
+} FfPartyConfirm;
+
+static void ff_party_confirm_said(FfPartyConfirm *c, u32 kind, u32 a, i32 b) {
+  if (kind == FF_FEED_PARTY && a == FF_PARTY_INVITED) c->from = (u32)b, c->open = true;
+}
+
+static b32 ff_party_confirming(const FfPartyConfirm *c, const FfParty *v) {
+  return c->open && v->invite_from && v->invite_from == c->from;
+}
+
+// YES joins, NO declines with reason 0 (WndParty.cpp CWndPartyConfirm::OnChildNotify)
+static void ff_party_confirm_answer(FfPartyConfirm *c, const FfParty *v, FfTownAsks *asks, b32 yes) {
+  if (ff_party_confirming(c, v) && ff_town_ask(asks, yes ? FF_REQ_PARTY_ACCEPT : FF_REQ_PARTY_DECLINE, 0, 0, 0, 0)) c->open = false;
+}
+
 #define FF_PARTY_BATTLE_TICKS 600u // attack mode's 150 world frames at 15 a second, as ticks (spec 04 §9)
 
 static u32 ff_party_request(EcsWorld *w, FfParties *ps, EcsEntity self, const FfInput *in, u32 tick) {
