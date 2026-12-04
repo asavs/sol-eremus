@@ -55,7 +55,7 @@ def prepare_items(pack):
             f"{v(f, 'dwEndurance')}u,{{{','.join(map(str, dst))}}},{{{','.join(map(str, adj))}}},"
             f"{v(f, 'dwSkillReady')}u,{s(v(f, 'dwHanded', -1))},{s(v(f, 'dwLimitLevel1', -1))},"
             f"{s(v(f, 'dwAbilityMin'))},{s(v(f, 'dwAbilityMax'))},{s(v(f, 'dwExclusive', -1))},"
-            f"{s(v(f, 'dwCircleTime', -1))},{1 if v(f, 'bPermanence') == 1 else 0}}},")
+            f"{s(v(f, 'dwCircleTime', -1))},{1 if v(f, 'bPermanence') == 1 else 0},{v(f, 'dwSkillReadyType')}u}},")
     lines.append("};")
     kinds = [k for k in symbols if k.startswith(("IK1_", "IK2_", "IK3_", "DST_", "PARTS_", "SEX_", "JOB_", "HD_"))]
     lines += [f"#define FF_{k} {_value(symbols, k)}" for k in sorted(kinds)

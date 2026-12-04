@@ -102,6 +102,7 @@ static void ff_town_refused(FlyffRuntime *s, u32 tid, i32 op) {
                  : tid == FF_TID_REQFP         ? (CString)ff_skill_reqfp_text
                  : tid == FF_TID_BLOCKTARGETING ? (CString)ff_skill_block_text
                  : tid == FF_TID_RESKILLPOINT  ? (CString)ff_skill_points_text
+                 : tid == FF_TID_BLINK_LIMIT   ? (CString)ff_blink_limit_text
                  // DoUseSkill's AddText of a raw string, never looked up in textClient (MoverSkill.cpp:638-646)
                  : tid == FF_TID_SKILLLEVEL1   ? "SkillLevel1 "
                                                : NULL;
@@ -290,6 +291,11 @@ static void ff_town_client(FlyffRuntime *s) {
   ff_town_client_input(&s->seen, &s->asks, in, netcode_client_input_tick(netcode_client(s->net)));
   f32 fraction = 0;
   s->play.server_time = (f32)netcode_client_server_tick(netcode_client(s->net), &fraction) / 60.0f;
+  // the server's item cast as its gauge shows it (MoverRender.cpp:1962-2010)
+  const FfItemProp *cast = purse->cast_slot ? ff_item_prop(purse->cast_item) : NULL;
+  s->hud.cast = cast && cast->ready_ms
+                    ? m_clampf(1.0f - ((f32)purse->cast_end / 60.0f - s->play.server_time) * 1000.0f / (f32)cast->ready_ms, .01f, 1)
+                    : 0;
   ff_town_client_ground(s->ecs, &s->play, feed);
   ff_town_mobs_client(s);
   // a returning character's guide resumes after the chapter the server kept, which the quest precheck reads

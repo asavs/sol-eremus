@@ -88,4 +88,7 @@ void test_app_register(void) {
   REGISTER_TEST_MULTICORE(test_ff_mob_redirect);
   REGISTER_TEST_MULTICORE(test_ff_mob_death_cleanup);
   REGISTER_TEST_MULTICORE(test_ff_mob_departed_share);
+  REGISTER_TEST_MULTICORE(test_ff_town_blinkwing);
+  REGISTER_TEST_MULTICORE(test_ff_town_mp_fp_consumables);
+  REGISTER_TEST_MULTICORE(test_ff_town_tutorial_04_06);
 }

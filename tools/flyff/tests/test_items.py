@@ -43,7 +43,7 @@ def items_inc(rows=ROWS):
         circle, permanent = timed or (-1, 0)
         lines.append(f'  {{{ident}u,"{symbol}",{k1}u,{k2}u,{k3}u,{job},{parts},{sex},{level},{cost}u,{pack}u,'
                      f"{endurance}u,{{{dst},-1,-1}},{{{adj},0,0}},{cool}u,{handed},{limit},{amin},{amax},{excl},"
-                     f"{circle},{permanent}}},")
+                     f"{circle},{permanent},0u}},")
     lines.append("};")
     lines += [f"#define FF_{k} {v}" for k, v in DEFINES.items()]
     return "\n".join(lines) + "\n"

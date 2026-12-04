@@ -43,6 +43,7 @@ typedef struct {
   String (*said)(Allocator *a, u32 kind, u32 skill, i32 row); // the game's words for an NPC buff refusal
   u32 item_slots;
   b32 revive, revival_down; // the Lodestar button was clicked since the runtime last asked; pressed on it
+  f32 cast;                    // network play: how much of the server's item cast has run, 0 when none runs
 } FfPlayHud;
 
 static FfPlayHudRect ff_hud_box(FfPlayHudRect parent, f32 x, f32 y, f32 w, f32 h) {
@@ -359,6 +360,10 @@ static void ff_play_hud_draw(const FfPlayHud *hud, const FfMedia *m, const FfPla
     ff_hud_label(ff_hud_box(r,0,-20,r.w,18),
       str_format(&a,"% <Lvl %>",fmt_cstr(target->name),fmt_i32(target->level)),14,z+2);
     ff_hud_label(r,str_format(&a,"% / %",fmt_i32(target->hp),fmt_i32(target->max_hp)),11,z+2);
+  }
+  if (hud->cast > 0) {
+    FfPlayHudRect r = ff_hud_bars[4].rect;
+    ff_hud_label(ff_hud_box(r,0,r.h+24,r.w,18),str_format(&a,"Casting %%",fmt_i32((i32)(hud->cast*100)),fmt_cstr("%")),13,z+2);
   }
   if (!(hud->hidden & 4)) {
     ff_hud_map(hud,m,p,pos,yaw,z);

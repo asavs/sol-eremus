@@ -24,6 +24,7 @@ typedef struct {
   u32 cool_ms;
   i32 handed, limit_level, ability_min, ability_max, exclusive, circle_time;
   b32 permanence;
+  u32 ready_ms; // dwSkillReadyType: the cast before the item is used, 0 for none
 } FfItemProp;
 
 // one CMover::m_ShopInventory row: a vendor's tab entry and the stack it sells (Mover.cpp:4591)

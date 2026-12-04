@@ -95,6 +95,7 @@ enum {
   FF_TID_BLOCKTARGETING,    // TID_GAME_BLOCKTARGETING: something stands between the arrived avatar and its target
   FF_TID_RESKILLPOINT,      // TID_RESKILLPOINT_ERROR: a rank past ExpertMax, below the current one, or short of points
   FF_TID_SKILLLEVEL1,       // DoUseSkill's AddText("SkillLevel1 "): the prerequisite skill's rank is short
+  FF_TID_BLINK_LIMIT,       // TID_PK_BLINK_LIMIT: a cast already runs, or its item left the bag before it completed
 };
 
 // a connection before it plays: it names its key, the server binds it to a character or says why not
@@ -118,6 +119,9 @@ typedef struct FfPurse {
   i32 hitpoint[FF_TOWN_BAG];
   f32 cool_until[4];
   f32 maintain_until[2];
+  // an item's ready time (STATE_BASEMOTION_MODE): m_dwUseItemId as the bag slot + 1 and the item it held, 0 for none,
+  // and m_nReadyTime as the tick the cast completes
+  u32 cast_slot, cast_item, cast_end;
 } FfPurse;
 
 // the three bank slots of CMover::m_Bank and their Penya, its owner only
