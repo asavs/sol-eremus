@@ -316,7 +316,7 @@ static b32 ff_play_line_blocked(void *context, v3 from, v3 to) {
 
 static void ff_play_start_session(FlyffRuntime *s, b32 assist) {
   s->play = (FfPlay){0};
-  s->hud = (FfPlayHud){0};
+  s->hud = (FfPlayHud){.said = ff_town_buff_said};
   s->queued = (FfMotionInput){0};
   s->interact = (FfInteraction){0};
   s->player_seq = 0;

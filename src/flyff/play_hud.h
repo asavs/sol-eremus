@@ -34,6 +34,7 @@ typedef struct {
   b32 approach, sent;
   FfHudNotice notices[FF_HUD_NOTICES];
   u32 notice_seq;
+  String (*said)(Allocator *a, u32 kind, u32 skill, i32 row); // the game's words for an NPC buff refusal
   u32 item_slots;
 } FfPlayHud;
 
@@ -308,7 +309,7 @@ static void ff_play_hud_draw(const FfPlayHud *hud, const FfMedia *m, const FfPla
     const FfHudNotice *e = &hud->notices[n % FF_HUD_NOTICES];
     if (e->end <= p->time) continue;
     FfPlayHudRect line = {-250,-75-22*(f32)--shown,500,22,UI_ATTACH_POINT_CENTER_BOTTOM};
-    ff_hud_label(line,e->text ? cstr_to_str(e->text) : ff_town_buff_said(&a,e->kind,e->skill,e->row),15,z+6);
+    ff_hud_label(line,e->text ? cstr_to_str(e->text) : hud->said ? hud->said(&a,e->kind,e->skill,e->row) : (String){0},15,z+6);
   }
 }
 

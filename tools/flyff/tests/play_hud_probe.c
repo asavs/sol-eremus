@@ -38,7 +38,7 @@ int main(void) {
     ff_play_hud_input(&hud,&p,&in,1200,900);
     in.buttons[KEY_F1+i].pressed_this_frame=false;
   }
-  assert(hud.approach && uses==1 && last==1 && hud.notice && p.cmd<0);
+  assert(hud.approach && uses==1 && last==1 && hud.notice_seq==1 && hud.notices[0].text && p.cmd<0);
   hud.approach=false;
   in.mouse_pos=(v2){80,869};
   in.buttons[MOUSE_LEFT].pressed_this_frame=true;
@@ -59,7 +59,7 @@ int main(void) {
   // the step's dispatch refused it: the slot stops
   p.next_action=-1;
   ff_play_hud_step(&hud,&p);
-  assert(!hud.running && hud.notice);
+  assert(!hud.running && hud.notice_seq==2 && hud.notices[1].text);
   in.buttons[KEY_C].pressed_this_frame=true;
   ff_play_hud_input(&hud,&p,&in,1200,900);
   in.buttons[KEY_C].pressed_this_frame=false;
