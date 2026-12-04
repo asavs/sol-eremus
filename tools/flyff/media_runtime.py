@@ -430,8 +430,8 @@ def prepare_media(pack, selection, extra_textures=()):
             _need(table["kind"] == kind, "cue table kind mismatch")
             cue = _lookup(table["byId"], str(number), f"{kind} ID in {table_id}")
             _need(cue["id"] == number, "cue identity mismatch")
-            # a monster's combat cue whose file the install lacks (MI_BABARI's SND_NPC_FLYBATDMGDIE1) plays nothing, as the
-            # client's sound load of an absent file does
+            # a combat cue found from the selected motions whose sound.inc row names a file the install lacks, with no source
+            # or asset (MI_BABARI's SND_NPC_FLYBATDMGDIE1), plays nothing, as the client's load of an absent file does
             if cue["status"] == "silent" or (kind == "sfx" and number in combat_cues and cue["status"] == "unmapped"
                                           and cue.get("asset") is None and cue.get("sourceId") is None):
                 _need(cue.get("asset") is None, "silent cue unexpectedly has audio")

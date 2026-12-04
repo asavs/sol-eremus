@@ -31,13 +31,15 @@ static u32 ff_xrandom(u32 *seed, u32 bound) {
 
 static u32 ff_fighter_roll(FfFighter *s, u32 bound) { return ff_xrandom(&s->seed, bound); }
 
-// the propJob row of the fighter's job, the local sim's Assist preset included; a job without a row reads the Vagrant's
-static const FfJobSpec *ff_fighter_job(const FfFighter *s) {
-  if (s->assist) return &ff_job_specs[1];
+// the propJob row of a job id; a job without a row reads the Vagrant's
+static const FfJobSpec *ff_job_spec(i32 job) {
   for (u32 i = 0; i < FF_JOB_SPEC_COUNT; ++i)
-    if ((i32)ff_job_specs[i].id == s->job) return &ff_job_specs[i];
+    if ((i32)ff_job_specs[i].id == job) return &ff_job_specs[i];
   return &ff_job_specs[0];
 }
+
+// the propJob row of the fighter's job, the local sim's Assist preset included
+static const FfJobSpec *ff_fighter_job(const FfFighter *s) { return s->assist ? &ff_job_specs[1] : ff_job_spec(s->job); }
 
 // CMover::GetStr/GetSta/GetDex/GetInt read base + buff parameter (MoverParam.cpp:2746); stat is FF_STAT_* order
 static i32 ff_fighter_stat(const FfFighter *s, i32 stat) {
@@ -71,10 +73,12 @@ static void ff_combat_recovery(const FfFighter *s, i32 max_hp, i32 max_mp, i32 m
   *fp = MIN(max_fp,*fp+(i32)(f-f*.1f));
 }
 
-static i32 ff_combat_final(i32 damage, i32 delta) {
-  f32 factor = delta > 0 ? m_cosf(3.1415926535f * MIN(delta,15) / 32) : 1;
+static i32 ff_combat_final_by(i32 damage, i32 delta, f32 factor) {
+  if (delta > 0) factor *= m_cosf(3.1415926535f * MIN(delta,15) / 32);
   return MAX(1,(i32)(damage * factor));
 }
+
+static i32 ff_combat_final(i32 damage, i32 delta) { return ff_combat_final_by(damage, delta, 1); }
 
 static i32 ff_combat_scaled(i32 value, i32 bp) {
   return (i32)(((i64)value * bp + 5000)/10000);
@@ -151,7 +155,7 @@ static i32 ff_mob_defended(const FfMobSpec *m, const FfFighter *d, i32 power, i3
 
 // PostCalcGeneric's block with GetBlockFactor's xRandom(80), drawn only when damage remains, then the NPC floor
 // (MoverAttack.cpp:731-760, 1419-1457)
-static i32 ff_mob_dealt(const FfMobSpec *m, const FfFighter *d, i32 power, i32 dmg, i32 roll, u32 *flags) {
+static i32 ff_mob_dealt_by(const FfMobSpec *m, const FfFighter *d, i32 power, i32 dmg, i32 roll, f32 factor, u32 *flags) {
   const FfJobSpec *j = ff_fighter_job(d);
   i32 la = m->level, ld = d->level, dex = ff_fighter_stat(d,2);
   if (dmg > 0) {
@@ -164,14 +168,27 @@ static i32 ff_mob_dealt(const FfMobSpec *m, const FfFighter *d, i32 power, i32 d
   }
   dmg = MAX(dmg,(i32)(power*.1f));
   if (!dmg) *flags &= ~(u32)(FF_AF_CRITICAL | FF_AF_FLYING);
-  return ff_combat_final(dmg,ld-la);
+  return ff_combat_final_by(dmg,ld-la,factor);
+}
+
+static i32 ff_mob_dealt(const FfMobSpec *m, const FfFighter *d, i32 power, i32 dmg, i32 roll, u32 *flags) {
+  return ff_mob_dealt_by(m,d,power,dmg,roll,1,flags);
+}
+
+// GetDamageMultiplier's berserk factor (MoverAttack.cpp:903-907): at or under the spec's percent of its maximum, by
+// GetHitPointPercent's MulDiv rounding (MoverParam.cpp:2939-2945), the NPC's landed damage takes the multiplier
+static f32 ff_mob_berserk(const FfMobSpec *m, i32 hp, i32 max_hp) {
+  if (m->berserk_hp <= 0 || max_hp <= 0) return 1;
+  i32 percent = (i32)(((i64)hp * 100 + max_hp / 2) / max_hp);
+  return percent <= m->berserk_hp ? m->berserk_mul : 1;
 }
 
 // One monster hit on a player at its hit frame: GetHitPower (MoverAttack.cpp:1348-1417), then ff_mob_defended and
 // ff_mob_dealt. lo and hi are GetHitMinMax of the swing's attack item, rate GetATKMultiplier. Every draw is the mover's
 // next xRand in v15's order: critical (IsCriticalAttack, :723-729), the fly-by a critical draws, attack, defense item,
 // block; consecutive words alternate parity, so a critical (an even word under 100) leaves the attack draw even
-static i32 ff_mob_hit(const FfMobSpec *m, i32 lo, i32 hi, f32 rate, const FfFighter *d, u32 *dice, u32 *flags) {
+static i32 ff_mob_hit_by(const FfMobSpec *m, i32 lo, i32 hi, f32 rate, f32 factor, const FfFighter *d, u32 *dice,
+                         u32 *flags) {
   *flags = FF_AF_GENERIC;
   if ((i32)ff_xrandom(dice,100) < m->dex/10) {
     ff_mob_critical(m,d,&lo,&hi);
@@ -181,7 +198,11 @@ static i32 ff_mob_hit(const FfMobSpec *m, i32 lo, i32 hi, f32 rate, const FfFigh
   i32 power = ff_mob_power(m,d,lo + (hi>lo ? (i32)ff_xrandom(dice,(u32)(hi-lo)) : 0),rate);
   i32 item = d->armor_min+(d->armor_max>d->armor_min ? (i32)ff_xrandom(dice,(u32)(d->armor_max-d->armor_min)) : 0);
   i32 dmg = ff_mob_defended(m,d,power,item);
-  return ff_mob_dealt(m,d,power,dmg,dmg > 0 ? (i32)ff_xrandom(dice,80) : 0,flags);
+  return ff_mob_dealt_by(m,d,power,dmg,dmg > 0 ? (i32)ff_xrandom(dice,80) : 0,factor,flags);
+}
+
+static i32 ff_mob_hit(const FfMobSpec *m, i32 lo, i32 hi, f32 rate, const FfFighter *d, u32 *dice, u32 *flags) {
+  return ff_mob_hit_by(m,lo,hi,rate,1,d,dice,flags);
 }
 
 // AddSkillProp at the learned level (MoverAttack.cpp:1474): that level's ability range and costs, the level as rank

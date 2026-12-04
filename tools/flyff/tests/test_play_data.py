@@ -205,13 +205,21 @@ class Authored:
             ),
         )
         table("propMover.txt.txt", "locale", {"strings": {"TEST_NAME": 'Spoke "runner"'}})
+        table("etc.txt.txt", "locale", {"strings": {"IDS_J0": "Wanderer", "IDS_J1": "Sellsword", "IDS_J3": "Helper"}})
+        table("etc.inc", "miscGameplayGroups", {"records": [
+            {"values": ["job"]},
+            {"values": ["JOB_VAGRANT", "IDS_J0", "JOB_VAGRANT", "JTYPE_BASE"]},
+            {"values": ["JOB_MERCENARY", "IDS_J1", "JOB_VAGRANT", "JTYPE_EXPERT"]},
+            {"values": ["JOB_ASSIST", "IDS_J3", "JOB_VAGRANT", "JTYPE_EXPERT"]},
+        ]})
         table(
             "propMoverEx.inc",
             "moverRules",
             {
                 "blocks": [{"owner": monster, "token": 1}],
                 "malformedBlocks": [],
-                "tokens": ["MI_AUTHORED", "{", "m_nAttackFirstRange", "=", "7", ";", "}"],
+                "tokens": ["MI_AUTHORED", "{", "m_nAttackFirstRange", "=", "7", ";", "AI", "{", "#battle", "{", "berserk",
+                           "10", "1.5", "}", "}", "}"],
                 "records": [{"op": "DropGold", "blockPath": ["MI_AUTHORED"], "fields": {"min": 21, "max": 31}}],
             },
         )
@@ -450,7 +458,7 @@ class PlayDataTests(unittest.TestCase):
         self.assertTrue(set(PLAYER_MOTIONS) <= set(updated["motions"]))
         if shutil.which("cc"):
             src = (
-                "typedef struct { float x,y,z; } v3;\n"
+                "#include <string.h>\ntypedef struct { float x,y,z; } v3;\n"
                 + text
                 + """
 int main(void) {
@@ -463,9 +471,10 @@ int main(void) {
            ff_spawn_specs[0].zmin==-91 && ff_spawn_specs[0].zmax==-71 && ff_spawn_specs[0].z==-83 &&
            ff_spawn_specs[0].rgn_time==43 && ff_spawn_specs[0].seconds==15 &&
            FF_SPAWN_POPULATION==7 && ff_mob_specs[0].gold_max==31 &&
-           ff_mob_specs[0].scan==7 && ff_mob_specs[0].speed==0.115f && ff_player_spec.speed==0.123f && ff_level_specs[2].xp==179 && ff_level_specs[3].xp==83 && FF_PARTYLEVEL_SPEC_COUNT==10 && ff_partylevel_specs[9].exp==66 && ff_partylevel_specs[1].exp==41 && ff_partylevel_specs[2].point==4 &&
+           ff_mob_specs[0].scan==7 && ff_mob_specs[0].berserk_hp==10 && ff_mob_specs[0].berserk_mul==1.5f && ff_mob_specs[0].speed==0.115f && ff_player_spec.speed==0.123f && ff_level_specs[2].xp==179 && ff_level_specs[3].xp==83 && FF_PARTYLEVEL_SPEC_COUNT==10 && ff_partylevel_specs[9].exp==66 && ff_partylevel_specs[1].exp==41 && ff_partylevel_specs[2].point==4 &&
            ff_job_specs[1].id==114 && FF_JOB_SPEC_COUNT==3 && ff_job_specs[2].id==115 && ff_job_specs[2].hp==3.25f &&
-           ff_job_specs[2].speed==3.25f && ff_job_specs[2].attack_motion==ff_job_specs[0].attack_motion && ff_skill_specs[1].range==7 && FF_SKILL_SPEC_COUNT==4 &&
+           ff_job_specs[2].speed==3.25f && !strcmp(ff_job_specs[2].name,"Sellsword") &&
+           !strcmp(ff_job_specs[2].symbol,"JOB_MERCENARY") && !strcmp(ff_job_specs[0].name,"Wanderer") && ff_job_specs[2].attack_motion==ff_job_specs[0].attack_motion && ff_skill_specs[1].range==7 && FF_SKILL_SPEC_COUNT==4 &&
            ff_skill_specs[2].id==741 && ff_skill_specs[2].level==10 && ff_skill_specs[2].fp==10 &&
            ff_skill_specs[2].refer==8 && ff_skill_specs[3].id==742 && ff_skill_specs[3].min==9 &&
            ff_skill_specs[3].max==10 && ff_skill_specs[3].level==15 && FF_SKILLRANK_SPEC_COUNT==4);

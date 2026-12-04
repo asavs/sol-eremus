@@ -2318,7 +2318,9 @@ static void ff_town_quest_end_complete(FfTownCtx *x, u32 npc, const FfQuests *qu
     // InitStat: the four stats back to 15 and m_nRemainGP = (level - 1) * 2 (ScriptLib.cpp:571-584)
     g->str = g->sta = g->dex = g->intl = 15;
     g->stat_points = (c->level - 1) * 2;
-    ff_town_pools(c, g, x->p.gear, x->p.buffs, false);
+    // the plain stat setters write no pool, so HP, MP and FP stay over a lower maximum until the next pool write
+    // (Mover.h:1144-1147; MoverParam.cpp:849-875, 889-908)
+    ff_town_max_hp(c, g, x->p.gear, x->p.buffs);
     log_info("Flaris: % changes job to %", fmt_cstr(ff_npcs[npc].key), fmt_i32(c->job));
     return;
   }
@@ -2969,8 +2971,9 @@ static void ff_mob_strike(const FfMobCtx *x, FfMob *m, FfMobBrain *b, const FfMo
   if (!b->strike_hit) return;
   FfFighter d = ff_mob_defender(x, e);
   b32 blow = b->strike_method == 3;
-  b->landed_damage = ff_mob_hit(spec, blow ? spec->atk3_min : spec->atk_min, blow ? spec->atk3_max : spec->atk_max,
-                                x->rates->monster_hit, &d, &b->dice, &b->landed_flags);
+  b->landed_damage = ff_mob_hit_by(spec, blow ? spec->atk3_min : spec->atk_min, blow ? spec->atk3_max : spec->atk_max,
+                                   x->rates->monster_hit, ff_mob_berserk(spec, m->hp, m->max_hp), &d, &b->dice,
+                                   &b->landed_flags);
 }
 
 // one ProcessAI (AIMonster.cpp:311-572, 1561-1787, 2055-2199): the messages since the last one, then the state's move

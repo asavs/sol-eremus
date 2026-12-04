@@ -147,6 +147,9 @@ static void ff_play_pools(FfPlay *s, b32 refill) {
   s->fp = refill ? s->max_fp : MIN(s->fp,s->max_fp);
 }
 
+// GetJobString's row (MoverParam.cpp:353-359): the job the character sheet and the parity trace name
+static const FfJobSpec *ff_play_job(const FfPlay *s) { return ff_job_spec(s->job); }
+
 static i32 ff_play_cap(const FfPlay *s) {
   return MIN(s->job == (i32)ff_job_specs[0].id ? 15 : 60, FF_LEVEL_SPEC_COUNT-1);
 }

@@ -27,13 +27,13 @@ SCHEMA = {
         "const char *": "model_key name attack3_motion",
         "int": "level hp str sta dex hr er armor atk_min atk_max atk3_min atk3_max reattack_ms xp scan "
         "npc_atk_bp pc_def_bp pc_atk_bp npc_def_bp gold_min gold_max max_item random_opts correction unowned "
-        "kind_once fly_by_attack near_split gold_row",
-        "float": "speed radius scale attack_range",
+        "kind_once fly_by_attack near_split gold_row berserk_hp",
+        "float": "speed radius scale attack_range berserk_mul",
     },
     "Spawn": {"int": "spec count rgn_time seconds attack_count", "float": "x y z xmin zmin xmax zmax angle"},
     "Job": {
         "unsigned": "id item_id",
-        "const char *": "attack_motion attack2_motion attack3_motion attack4_motion",
+        "const char *": "symbol name attack_motion attack2_motion attack3_motion attack4_motion",
         "float": "hp mp fp defense block critical weapon reach speed weapon_speed hp_recovery mp_recovery fp_recovery",
         "int": "atk_min atk_max add_skill_min add_skill_max",
     },
@@ -89,6 +89,18 @@ def _table(pack, path, category):
     doc = pack.tables["server", path]
     _need(doc["category"] == category and doc["status"] == "parsed", f"missing authoritative {path}")
     return doc["data"]
+
+
+def _job_names(pack):
+    # LoadEtc's job block: symbol, name text, base job, type (Project.cpp:908-930); GetJobString shows that name
+    # (MoverParam.cpp:353-359)
+    texts = _table(pack, "etc.txt.txt", "locale")["strings"]
+    names = {}
+    for record in _table(pack, "etc.inc", "miscGameplayGroups")["records"]:
+        v = record["values"]
+        if len(v) == 4 and v[0].startswith("JOB_") and v[1] in texts:
+            names.setdefault(v[0], texts[v[1]])
+    return names
 
 
 def _row(sheet, domain, key):
@@ -240,7 +252,7 @@ def _rules(data, ident):
     tokens = data["tokens"]
     i = block["token"]
     _need(i > 0 and tokens[i - 1 : i + 1] == [owner, "{"], "mover rules token/provenance mismatch")
-    depth, scan = 1, None
+    depth, scan, berserk = 1, None, None
     while depth:
         i += 1
         _need(i < len(tokens), "unterminated mover rules")
@@ -255,15 +267,22 @@ def _rules(data, ident):
                 "nonliteral/duplicate scan range",
             )
             scan = _integer(int(tokens[i + 2]), 1, 10, "attack-first range")
+        # AICMD_BERSERK: the HP percent at or under which the NPC's damage takes the multiplier (ProjectLux.cpp:338-342)
+        if depth > 1 and t == "berserk":
+            _need(berserk is None and i + 2 < len(tokens) and re.fullmatch(r"[0-9]{1,3}", tokens[i + 1])
+                  and re.fullmatch(r"[0-9]+(\.[0-9]+)?", tokens[i + 2]), "nonliteral/duplicate berserk")
+            berserk = _integer(int(tokens[i + 1]), 1, 100, "berserk HP percent"), float(tokens[i + 2])
+            _need(0 < berserk[1] < 20, "berserk damage multiplier out of range")
         depth += (t == "{") - (t == "}")
+    berserk = berserk or (0, 1.0)
     golds = [r["fields"] for r in data["records"] if r["blockPath"] == [owner] and r["op"] == "DropGold"]
     _need(len(golds) <= 1, "more than one native gold interval")
     # a block with no DropGold row, MI_BABARI's, gives the generator no gold row at all (Project.cpp:2807-2871)
     if not golds:
-        return scan if scan is not None else 10, None, None
+        return scan if scan is not None else 10, None, None, berserk
     gold = golds[0]
     _need(_count(gold["min"]) <= _count(gold["max"]), "reversed gold endpoints")
-    return scan if scan is not None else 10, gold["min"], gold["max"]
+    return scan if scan is not None else 10, gold["min"], gold["max"], berserk
 
 
 def _regions(pack, selection, ot_region, begin, revival, safety):
@@ -436,6 +455,7 @@ def prepare_play(pack, selection):
     mover_sheet = _table(pack, "propMover.txt", "movers")
     item_sheet = _table(pack, "propItem.txt", "items")
     job_table = _table(pack, "propJob.inc", "jobs")
+    job_names = _job_names(pack)
     skill_sheet = _table(pack, "propSkill.txt", "skills")
     ranks = _table(pack, "propSkillAdd.csv", "skillRanks")
     names = _table(pack, "propMover.txt.txt", "locale")["strings"]
@@ -551,7 +571,7 @@ def prepare_play(pack, selection):
         _need(
             iid["symbol"] == m["dwAtk1"] and item["dwAttackRange"] == "AR_SHORT", "unsupported monster attack item"
         )
-        scan, lo, hi = _rules(rules, mid)
+        scan, lo, hi, berserk = _rules(rules, mid)
         # m_DropItemGenerator (LoadPropMoverEx, Project.cpp:2807-2871): Maxitem, then its DropItem rows in file order;
         # DropGold heads every Flaris mover's list (propMoverEx.inc), so the gold roll comes first
         drop = drops["monsters"].get(str(mid["id"]))
@@ -648,6 +668,9 @@ def prepare_play(pack, selection):
                 "reattack_ms": m["dwReAttackDelay"],
                 "xp": m["dwExpValue"],
                 "scan": scan,
+                # GetDamageMultiplier's berserk factor (MoverAttack.cpp:903-907); 0 percent is none
+                "berserk_hp": berserk[0],
+                "berserk_mul": berserk[1],
                 # CreateObj halves an AII_MONSTER's fSpeed once (CreateObj.cpp:637-652); metres a 16 ms step
                 "speed": _num(m["fSpeed"]) / 2,
                 "radius": _radius(pack, models, [binding], scale),
@@ -786,6 +809,8 @@ def prepare_play(pack, selection):
         rows["Job"].append(
             {
                 "id": j["job"]["id"],
+                "symbol": job,
+                "name": _one((job_names[k] for k in [job] if k in job_names), f"{job} name"),
                 "item_id": wid["id"],
                 "hp": j["hp"],
                 "mp": j["mp"],
@@ -832,6 +857,8 @@ def prepare_play(pack, selection):
         {
             **rows["Job"][0],
             "id": m["job"]["id"],
+            "symbol": "JOB_MERCENARY",
+            "name": _one((job_names[k] for k in ["JOB_MERCENARY"] if k in job_names), "JOB_MERCENARY name"),
             **{k: m[k] for k in ("hp", "mp", "fp", "defense", "block", "critical")},
             "weapon": m["sword"],
             "speed": m["attackSpeed"],
