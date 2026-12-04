@@ -72,6 +72,7 @@ static void ff_slot_set(FfItemSlots s, u32 i, FfItemElem e) {
 // the CMover fields the equip and use checks read
 typedef struct {
   i32 level, job, sex;
+  u32 locked_parts;
   i32 *points[3], max_points[3];
   f32 now;
 } FfItemsWearer;
@@ -282,6 +283,7 @@ static b32 ff_slots_equip(FfItemSlots bag, FfItemSlots gear, u32 slot, FfItemsWe
   if (p->handed == FF_HD_TWO && p->parts == FF_PARTS_RWEAPON) displaced |= (1u << FF_PARTS_SHIELD) | (1u << FF_PARTS_RWEAPON);
   if (p->exclusive >= (i32)gear.size) return false;
   if (p->exclusive >= 0) displaced |= 1u << p->exclusive;
+  if (displaced & w.locked_parts) return false;
   i32 needed = 0;
   for (u32 i = 0; i < gear.size; ++i) needed += (displaced & (1u << i)) && ff_slot_get(gear, i).item;
   for (u32 i = 0; i < bag.size && needed > 0; ++i) needed -= !ff_slot_get(bag, i).item;

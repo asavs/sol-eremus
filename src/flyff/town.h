@@ -826,11 +826,17 @@ static u32 ff_town_buy(FfTownCtx *x, u32 npc, u32 entry, i32 count) {
   return 0;
 }
 
+// The accepted swing keeps its right-hand item through the last marker, including an equip that would displace it.
+static u32 ff_town_locked_parts(const FfStride *t) {
+  return t->flags & FF_STRIDE_SWING ? 1u << FF_PARTS_RWEAPON : 0;
+}
+
 static FfItemsWearer ff_town_wearer(FfTownCtx *x) {
   FfCharacter *c = x->p.character;
   FfProgress *g = x->p.progress;
   FfFighter f = ff_town_gear_fighter(c, g, x->p.gear);
-  FfItemsWearer w = {.level = c->level, .job = c->job, .sex = c->sex, .now = x->now, .points = {&c->hp, &g->mp, &g->fp}};
+  FfItemsWearer w = {.level = c->level, .job = c->job, .sex = c->sex, .now = x->now,
+                     .locked_parts = ff_town_locked_parts(x->stride), .points = {&c->hp, &g->mp, &g->fp}};
   ff_combat_max_pools(&f, &w.max_points[0], &w.max_points[1], &w.max_points[2]);
   return w;
 }
@@ -1267,6 +1273,7 @@ static u32 ff_town_request(FfTownCtx *x, const FfInput *in) {
     return 0;
   }
   case FF_REQ_TAKE_OFF:
+    if (in->a < FF_TOWN_PARTS && (ff_town_locked_parts(x->stride) & (1u << in->a))) return FF_TID_CANNOT_EQUIP;
     if (in->a >= FF_TOWN_PARTS || !x->p.gear->item[in->a] ||
         !ff_slots_unequip(ff_town_bag(x->p.purse), ff_town_worn(x->p.gear), (i32)in->a)) return FF_TID_LACKSPACE;
     ff_town_pools(x->p.character, x->p.progress, x->p.gear, false);

@@ -2288,6 +2288,93 @@ void test_ff_town_overkill(void) {
   lane_sync();
 }
 
+void test_ff_town_swing_hand(void) {
+  local_shared FtSim *s;
+  local_shared u32 mob, serial, wood, sword, sword_slot;
+  local_shared v3 at;
+  if (is_main_thread()) {
+    s = ft_create(NULL);
+    ft_client_open(s, 0, 7063u, 7063u);
+    s->latency_us = 1000, s->jitter_us = 1;
+    wood = ff_item_id("II_WEA_SWO_WOODEN"), sword = ff_item_id("II_WEA_SWO_LONG");
+  }
+  lane_sync();
+  ft_run(s, 60);
+  if (is_main_thread()) {
+    mob = (u32)ft_mob(s, 0, ff_play_start);
+    FfMob *m = ecs_component_get_mut(s->sw, ecs_resource_get(s->sw, FfTownMobs)->entity[mob], FfMob);
+    serial = m->serial, at = m->pos, m->hp = m->max_hp = 1000;
+    EcsEntity e = ft_avatar(s, 0);
+    ecs_component_get_mut(s->sw, e, FfCharacter)->level = 3;
+    FfProgress *g = ecs_component_get_mut(s->sw, e, FfProgress);
+    g->skill[0] = 1;
+    FfPurse *p = ecs_component_get_mut(s->sw, e, FfPurse);
+    test_check_true(ff_town_create_item(p, sword, 1));
+    sword_slot = (u32)ft_bag_slot(p, sword);
+  }
+  lane_sync();
+  ft_walk(s, 0, v3_add(at, (v3){1.0f, 0.0f, 0.0f}));
+  ft_ask(s, 0, FF_REQ_USE, sword_slot, 0, 0, 0);
+  for (u32 run = 0; run < 5; ++run) {
+    b32 skill = run == 1 || run == 3, replace = run == 2 || run == 3, boots = run == 4;
+    local_shared u32 attack, change;
+    local_shared i32 hp, mp, fp;
+    if (is_main_thread()) {
+      test_check_true(FT_SERVER(s, 0, FfGear)->item[FF_PARTS_RWEAPON] == sword && ft_bag_free(FT_SERVER(s, 0, FfPurse)) > 0);
+      ecs_resource_get_mut(s->sw, FfTownFight)->dice = 1;
+      FfProgress *g = ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfProgress);
+      mp = g->mp, fp = g->fp = 20;
+      hp = ft_mob_get(s->sw, mob)->hp;
+      attack = ff_town_ask(&s->c[0].asks, FF_REQ_ATTACK, mob, serial, skill, 0);
+      change = 0;
+    }
+    lane_sync();
+    for (u32 i = 0; i < 120; ++i) {
+      ft_run(s, 1);
+      local_shared b32 answered;
+      if (is_main_thread()) {
+        const FfFeed *f = FT_SERVER(s, 0, FfFeed);
+        if (!change && f->ack == attack) {
+          test_check_true(!f->refused && (FT_SERVER(s, 0, FfStride)->flags & FF_STRIDE_SWING));
+          u32 arg = replace ? (u32)ft_bag_slot(FT_SERVER(s, 0, FfPurse), wood) : boots ? FF_PARTS_FOOT : FF_PARTS_RWEAPON;
+          change = ff_town_ask(&s->c[0].asks, replace ? FF_REQ_USE : FF_REQ_TAKE_OFF, arg, 0, 0, 0);
+        }
+        answered = change && f->ack == change;
+        if (answered) {
+          test_check_true(f->refused == (boots ? 0 : FF_TID_CANNOT_EQUIP));
+          test_check_true((FT_SERVER(s, 0, FfStride)->flags & FF_STRIDE_SWING) && ft_mob_get(s->sw, mob)->strike_seq == run);
+        }
+      }
+      lane_sync();
+      if (answered) break;
+    }
+    ft_run(s, 120);
+    if (is_main_thread()) {
+      const FfMob *m = ft_mob_get(s->sw, mob), *seen = ft_mob_get(s->c[0].w, mob);
+      // With STR 15 and seed 1, v15's L3 Long Sword basic deals 35. Rank-one Clean Hit rolls 64 at [64,73]
+      // (MoverAttack.cpp:1459-1538); EventFunc.lua's +1 and the Aibatt's 1 skill defense cancel.
+      i32 damage = skill ? 64 : 35;
+      test_check_true(change && FT_SERVER(s, 0, FfFeed)->ack == change && s->c[0].view.said.feed.ack == change);
+      test_check_true(FT_SERVER(s, 0, FfFeed)->refused == (boots ? 0 : FF_TID_CANNOT_EQUIP));
+      test_check_true(m->strike_seq == run + 1 && seen && seen->strike_seq == m->strike_seq);
+      test_check_true(m->hp == hp - damage && m->strike_damage[run] == damage && m->strike_flags[run] == (skill ? FF_AF_MELEESKILL : FF_AF_GENERIC));
+      test_check_true(FT_SERVER(s, 0, FfProgress)->mp == mp && FT_SERVER(s, 0, FfProgress)->fp == fp - (skill ? 5 : 0));
+      test_check_true(FT_SERVER(s, 0, FfGear)->item[FF_PARTS_RWEAPON] == sword && s->c[0].view.said.gear.item[FF_PARTS_RWEAPON] == sword);
+      test_check_true(ft_bag_count(FT_SERVER(s, 0, FfPurse), wood) == 1 && ft_bag_count(FT_SERVER(s, 0, FfPurse), sword) == 0);
+      if (boots) test_check_true(!FT_SERVER(s, 0, FfGear)->item[FF_PARTS_FOOT] && !s->c[0].view.said.gear.item[FF_PARTS_FOOT]);
+      test_check_true(!(FT_SERVER(s, 0, FfStride)->flags & FF_STRIDE_SWING));
+    }
+    lane_sync();
+  }
+  ft_ask(s, 0, FF_REQ_TAKE_OFF, FF_PARTS_RWEAPON, 0, 0, 0);
+  if (is_main_thread()) {
+    test_check_true(!FT_SERVER(s, 0, FfFeed)->refused && !FT_SERVER(s, 0, FfGear)->item[FF_PARTS_RWEAPON]);
+    test_check_true(!s->c[0].view.said.gear.item[FF_PARTS_RWEAPON] && ft_bag_count(&s->c[0].view.said.purse, sword) == 1);
+    ft_destroy(s);
+  }
+  lane_sync();
+}
+
 void test_ff_town_skill_obstruction(void) {
   const v3 actor = {6970.798f, 99.714f, -3040.713f};
   const v3 across = {6971.479f, 99.714f, -3040.294f};
