@@ -21,7 +21,7 @@ typedef struct {
   u16 prev[6], exclusive[6];
   u32 job_count;
   u64 jobs;
-  i32 level_min, level_max, party, sex, skill, skill_level, pk_value, disguise, pet_exp, pet_level, tutorial_state;
+  i32 level_min, level_max, party, party_comp, party_num, party_leader, sex, skill, skill_level, pk_value, disguise, pet_exp, pet_level, tutorial_state;
   u32 begin_items_first, begin_items_count, begin_not_first, begin_not_count;
   u32 add_item[4];
   i32 add_item_num[4], add_gold, set_disguise;
@@ -33,7 +33,7 @@ typedef struct {
   i32 end_skill, end_skill_level, end_gold, end_level_min, end_level_max, end_exp_min, end_exp_max, end_pet_exp,
       end_pet_level, end_disguise, end_state, complete_oper;
   u16 complete[6];
-  i32 end_party;
+  i32 end_party, end_party_comp, end_party_num, end_party_leader;
   u32 end_one_first, end_one_count, end_items_first, end_items_count, rewards_first, rewards_count;
   i32 gold_min, gold_max, exp_min, exp_max, skill_point, pk_min, pk_max, teleport_world;
   u32 remove_item[8];
@@ -73,6 +73,7 @@ typedef struct {
   u32 (*random)(void *ctx, u32 bound);
   void (*event)(void *ctx, CString kind, u32 quest, i32 a, i32 b);
   i32 (*tutorial_state)(void *ctx); // CMover::GetTutorialState; a host without one is at state 0
+  i32 (*party)(void *ctx, b32 *leader); // the party's size with its away members, 0 for none; a host without one is solo
 } FfQuestHost;
 
 typedef struct {
@@ -203,8 +204,22 @@ static b32 ff_quest_items_hold(const FfQuestHost *h, u32 first, u32 count, b32 l
   return true;
 }
 
-// a solo character: no party, no guild, no pet, no disguise, PK value 0, no campus points
-static b32 ff_quest_party_ok(i32 cond) { return cond == 0 || cond == 1; }
+// the party conditions of __IsBeginQuestCondition (Mover.cpp L9741-9784) and __IsEndQuestCondition (L9433-9478): 1 needs
+// no party, 2 a party whose size compares to num by comp (0 equal, 1 at least, -1 at most; num 0 any size). The world's
+// begin check never sets bLeader, so a begin leader of -1 or 0 passes and any other fails; an end leader is 0 for
+// anyone, else bLeader + 1
+static b32 ff_quest_party_ok(const FfQuestHost *h, i32 cond, i32 comp, i32 num, i32 leader, b32 end) {
+  if (cond == 0) return true;
+  b32 is_leader = false;
+  i32 size = h->party ? h->party(h->ctx, &is_leader) : 0;
+  if (cond == 1) return size == 0;
+  if (cond != 2 || !size) return false;
+  if (end ? leader != 0 && leader - 1 != (i32)is_leader : leader != -1 && leader != 0) return false;
+  if (!num) return true;
+  return comp == 0 ? size == num : comp == 1 ? size >= num : comp == -1 && size <= num;
+}
+
+// the rest of a begin check reads a character with no guild, no pet, no disguise, PK value 0 and no campus points
 
 // __IsBeginQuestCondition (Mover.cpp L9658-10036) and, with next_level, __IsNextLevelQuest (L10039-10402): the same
 // checks without the inventory-space one, and a level below the minimum by at most five
@@ -232,7 +247,7 @@ static b32 ff_quest_begin_check(FfQuests *q, u32 id, b32 next_level) {
   if (p->job_count && !(job >= 0 && job < 64 && (p->jobs >> job) & 1)) return false;
   if (next_level ? !(level < p->level_min && level + 5 >= p->level_min)
                  : p->level_min && !(level >= p->level_min && level <= p->level_max)) return false;
-  if (!ff_quest_party_ok(p->party)) return false;
+  if (!ff_quest_party_ok(h, p->party, p->party_comp, p->party_num, p->party_leader, false)) return false;
   if (p->sex != -1 && p->sex != h->sex(h->ctx)) return false;
   if (p->skill && !(h->skill_level(h->ctx, (u32)p->skill) >= p->skill_level)) return false;
   if (p->pk_value > 0) return false;
@@ -277,7 +292,7 @@ static b32 ff_quest_end_condition(FfQuests *q, u32 id) {
     for (u32 i = 0; i < 6; ++i)
       if (p->complete[i] && !ff_quest_complete(q, p->complete[i])) return false;
   } else if (p->complete_oper != 0) return false;
-  if (!ff_quest_party_ok(p->end_party)) return false;
+  if (!ff_quest_party_ok(h, p->end_party, p->end_party_comp, p->end_party_num, p->end_party_leader, true)) return false;
   // SetEndCondOneItem (L9535-9590): any qualifying row with enough items satisfies the group; a row of the wrong sex,
   // job or holder item counts as skipped, and the group also holds when every row was skipped
   if (p->end_one_count) {
