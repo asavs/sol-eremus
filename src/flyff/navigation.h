@@ -19,7 +19,9 @@ static f64 ff_nav_crossing(f64 p, f64 d, i32 cell) {
   return d == 0 ? DBL_MAX : (cell + (d > 0) - p) / d;
 }
 
-static b32 flyff_world_pick(v3 origin, v3 unit_ray, f32 max_t, v3 *hit) {
+typedef struct { f32 distance; v3 normal; } FfSurfaceHit;
+
+static b32 flyff_world_pick(v3 origin, v3 unit_ray, f32 max_t, FfSurfaceHit *hit) {
   if (!hit || !ff_nav_finite(origin) || !ff_nav_finite(unit_ray) || !m_isfinitef(max_t) || max_t < 0)
     return false;
   const f64 mpu = ff_world_mpu, dx = unit_ray.x / mpu, dz = -unit_ray.z / mpu;
@@ -43,6 +45,9 @@ static b32 flyff_world_pick(v3 origin, v3 unit_ray, f32 max_t, v3 *hit) {
       f32 t = t0 < 0 ? t1 : (t1 < 0 ? t0 : m_minf(t0, t1));
       if (t >= 0 && t <= best) {
         best = t;
+        v3 e1 = t == t0 ? v3_sub(b, a) : v3_sub(d, odd ? b : a);
+        v3 e2 = t == t0 ? v3_sub(odd ? c : d, a) : v3_sub(c, odd ? b : a);
+        *hit = (FfSurfaceHit){t, v3_normalize(v3_cross(e1, e2))};
         found = true;
         break;
       }
@@ -52,13 +57,12 @@ static b32 flyff_world_pick(v3 origin, v3 unit_ray, f32 max_t, v3 *hit) {
       if (tz <= tx) j += dz > 0 ? 1 : -1;
     }
   }
-  if (found) *hit = ray_at(origin, unit_ray, best);
   return found;
 }
 
 // ControlGround's click on the land: ClientPointToVector marches the visible terrain only to half the far plane on the
 // client (World3D.cpp:2337-2369, 2421-2447; WndWorldControlPlayer.cpp:313-334)
-static b32 flyff_ground_click(v3 origin, v3 unit_ray, f32 far_plane, v3 *hit) {
+static b32 flyff_ground_click(v3 origin, v3 unit_ray, f32 far_plane, FfSurfaceHit *hit) {
   return flyff_world_pick(origin, unit_ray, far_plane * 0.5f, hit);
 }
 

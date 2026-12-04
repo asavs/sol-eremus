@@ -17,6 +17,23 @@ typedef struct {
   f32 hold_at;
 } FfInteraction;
 
+static f32 ff_interact_box(aabb box, v3 origin, v3 dir, f32 limit) {
+  f32 near = 0, far = limit;
+  for (u32 axis=0; axis<3; axis++) {
+    f32 p = V3_IDX(origin,axis), d = V3_IDX(dir,axis);
+    f32 lo = V3_IDX(box.min,axis), hi = V3_IDX(box.max,axis);
+    if (d == 0) {
+      if (p < lo || p > hi) { far = -1; break; }
+    } else {
+      f32 a = (lo-p)/d, b = (hi-p)/d;
+      near = m_maxf(near,m_minf(a,b));
+      far = m_minf(far,m_maxf(a,b));
+      if (far < near) break;
+    }
+  }
+  return far >= near && near < limit ? near : limit;
+}
+
 static f32 ff_interact_model(EcsWorld *ecs, RendererState *renderer, const FfModelInstance *model,
                              v3 origin, v3 dir, f32 limit) {
   f32 best = limit;
@@ -24,21 +41,7 @@ static f32 ff_interact_model(EcsWorld *ecs, RendererState *renderer, const FfMod
     const EcsModelInstance *draw = ecs_component_get(ecs,model->draws[j].entity,EcsModelInstance);
     const RendererModelInstance *instance = draw ? renderer_model_instance(renderer,draw->instance) : NULL;
     if (!instance || !instance->visible || renderer_model_instance_culled(instance)) continue;
-    aabb box = instance->world_bounds;
-    f32 near = 0, far = best;
-    for (u32 axis=0; axis<3; axis++) {
-      f32 p = V3_IDX(origin,axis), d = V3_IDX(dir,axis);
-      f32 lo = V3_IDX(box.min,axis), hi = V3_IDX(box.max,axis);
-      if (d == 0) {
-        if (p < lo || p > hi) { far = -1; break; }
-      } else {
-        f32 a = (lo-p)/d, b = (hi-p)/d;
-        near = m_maxf(near,m_minf(a,b));
-        far = m_minf(far,m_maxf(a,b));
-        if (far < near) break;
-      }
-    }
-    if (far >= near && near < best) best = near;
+    best = ff_interact_box(instance->world_bounds,origin,dir,best);
   }
   return best;
 }

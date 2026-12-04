@@ -35,9 +35,14 @@ static b32 ff_motion_line(void *context, v3 from, v3 to, f32 *t) {
   return ff_collision_line(from, to, t);
 }
 
-static b32 ff_motion_under(void *context, v3 from, f32 *top, v3 *slide) {
+static b32 ff_motion_support(void *context, v3 from, f32 *top, v3 *slide) {
   UNUSED(context);
-  return ff_collision_under(from, top, slide);
+  return ff_collision_support(from, false, top, slide);
+}
+
+static b32 ff_motion_server_support(void *context, v3 from, f32 *top, v3 *slide) {
+  UNUSED(context);
+  return ff_collision_support(from, true, top, slide);
 }
 
 static b32 ff_motion_over(void *context, v3 from, f32 *t) {
@@ -52,7 +57,14 @@ static f32 ff_motion_bound(void *context, u32 axis, f32 value) {
 
 static const FfMotionWorld ff_motion_world = {.slide = ff_motion_slide, .height = ff_motion_height,
                                               .land = ff_motion_land, .attribute = ff_motion_attribute, .land_slide = ff_motion_land_slide,
-                                              .line = ff_motion_line, .under = ff_motion_under,
+                                              .line = ff_motion_line, .support = ff_motion_support,
                                               .over = ff_motion_over, .clip = ff_motion_bound};
+
+// The predicting client and authority replay the same WORLDSERVER movement, including __SLIDE_060502.
+static FfMotionWorld ff_motion_server_world(void) {
+  FfMotionWorld w = ff_motion_world;
+  w.support = ff_motion_server_support;
+  return w;
+}
 
 #endif

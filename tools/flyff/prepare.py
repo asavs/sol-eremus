@@ -97,7 +97,7 @@ def write_project(pack, selection, project):
         from .items import prepare_items, prepare_shops
         from .quests import prepare_quests
         headers.extend(["town.h", "town_roster.h", "npc_data.h", "play_data.h", "combat.h", "items.h", "play_items.h", "play_party.h", "navigation.h", "collision.h", "player_motion.h", "motion_world.h", "play_interact.h", "play_sim.h", "play_hud.h", "play_equipment.h",
-                        "play_input.h", "play_controls.h", "town_play.h", "town_hud.h", "tutorial.h", "guide.h", "guide_applets.h",
+                        "play_input.h", "play_controls.h", "surface_pick.h", "town_play.h", "town_hud.h", "tutorial.h", "guide.h", "guide_applets.h",
                         "guide_npcs.h", "quests.h", "npcs.h", "effects.h", "parity.h",
                         "build_rules.h", "stats.h", "skills.h", "buffs.h", "build_ui.h"])
         selection, tables["play.inc"] = prepare_play(pack, selection)
@@ -122,7 +122,7 @@ def write_project(pack, selection, project):
         hud_refs |= tutorial_refs | applet_refs | npc_refs | town_refs
     for name in headers:
         shutil.copyfile(src / name, private.parent / name)
-    world, terrain, keys = prepare_world(pack, selection)
+    world, terrain, keys = prepare_world(pack, selection, model_registry=os.environ.get("FLYFF_MODEL_REGISTRY"))
     keys |= equipment_keys
     models, draws = prepare_models(pack, keys, selection)
     if playable:

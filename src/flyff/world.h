@@ -6,6 +6,7 @@ typedef struct FlyffPlacement {
   Transform transform;
   b32 has_motion;
   u32 motion;
+  b32 top_pick;
 } FlyffPlacement;
 
 typedef struct FlyffTile {
@@ -84,18 +85,18 @@ static f32 flyff_world_clip(u32 axis, f32 v) {
   return axis ? -native : native;
 }
 
-// CWorld::GetHeightAttribute reads the vertex at the truncated cell (World.cpp:1717-1734, lod.cpp:1633-1648);
-// outside the prepared window counts as NOMOVE so the mover stays on loaded ground
+// Both GetHeightAttribute paths multiply by a float reciprocal before truncating (World.cpp:1722-1734, 1745-1761).
 static u32 flyff_world_attribute(f32 x, f32 z) {
+  f32 inv_mpu = 1.0f / ff_world_mpu;
+  f32 col = x * inv_mpu, row = -z * inv_mpu;
   for (u32 n = 0; n < ARRAY_SIZE(ff_world_tiles); n++) {
     const FlyffTile *tile = &ff_world_tiles[n];
-    f32 u = x / ff_world_mpu - tile->x * 128;
-    f32 v = -z / ff_world_mpu - tile->z * 128;
-    if (!(u >= 0 && u < 128 && v >= 0 && v < 128))
+    i32 left = tile->x * 128, top = tile->z * 128;
+    if (!(col >= left && col < left + 128 && row >= top && row < top + 128))
       continue;
-    return tile->flags ? tile->flags[(u32)v * 129 + (u32)u] : 0;
+    return tile->flags ? tile->flags[((i32)row - top) * 129 + ((i32)col - left)] : 0;
   }
-  return 3;
+  return 3; // NOMOVE outside the prepared window
 }
 
 // the land owning native cell (gx, gz); its 129-vertex rows hold all four corners, so the cell reads every corner,
@@ -148,8 +149,8 @@ static b32 flyff_world_ray_tri(const v3 *t, v3 origin, v3 dir, f32 *dist) {
   return true;
 }
 
-// The terrain half of CWorld::ProcessUnderCollision without __SLIDE_060502, which only the internal and test server
-// builds define (WorldIntersect.cpp:1233, 1332-1379; VersionCommon.h:262, 405, 465): under a face whose normal is
+// The terrain half of CWorld::ProcessUnderCollision in both branches
+// (WorldIntersect.cpp:1183-1221, 1332-1379): under a face whose normal is
 // within 112 degrees of straight down (tilted past about 68 degrees), the feet move along the 0.2 m down vector
 // projected onto the face, stopped at the first neighbouring face in that direction. x and z are ours; the grid and the
 // result's z are negated to and from native.

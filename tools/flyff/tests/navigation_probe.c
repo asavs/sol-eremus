@@ -21,33 +21,40 @@ static b32 close_to(v3 actual, v3 expected) {
   return v3_length(v3_sub(actual, expected)) < 0.002f;
 }
 
+static b32 pick_point(b32 (*query)(v3,v3,f32,FfSurfaceHit*), v3 origin, v3 ray, f32 limit, v3 *point) {
+  FfSurfaceHit hit;
+  if (!query(origin,ray,limit,&hit)) return false;
+  *point = ray_at(origin,ray,hit.distance);
+  return true;
+}
+
 int main(void) {
   f32 m = ff_world_mpu;
   v3 hit = {1, 2, 3};
   v3 down = {0,-1,0};
-  CHECK(!flyff_world_pick(point(20, 30, 30), V3_UP, 500, &hit));
-  CHECK(!flyff_world_pick(point(270, 30, 30), down, 500, &hit));
+  CHECK(!pick_point(flyff_world_pick,point(20, 30, 30), V3_UP, 500, &hit));
+  CHECK(!pick_point(flyff_world_pick,point(270, 30, 30), down, 500, &hit));
   CHECK(close_to(hit, (v3){1,2,3}));
-  CHECK(!flyff_world_pick(point(10, 10, 30), V3_RIGHT, 9.4f*m, &hit));
-  CHECK(flyff_world_pick(point(10, 10, 30), V3_RIGHT, 9.5f*m, &hit));
+  CHECK(!pick_point(flyff_world_pick,point(10, 10, 30), V3_RIGHT, 9.4f*m, &hit));
+  CHECK(pick_point(flyff_world_pick,point(10, 10, 30), V3_RIGHT, 9.5f*m, &hit));
   CHECK(close_to(hit, point(19.5f, 10, 30)));
-  CHECK(flyff_world_pick(point(30, 10, 30), (v3){-1,0,0}, 200*m, &hit));
+  CHECK(pick_point(flyff_world_pick,point(30, 10, 30), (v3){-1,0,0}, 200*m, &hit));
   CHECK(close_to(hit, point(20.5f, 10, 30)));
-  CHECK(flyff_world_pick(point(18, 10, 18), v3_normalize((v3){1,0,-1}), 20*m, &hit));
+  CHECK(pick_point(flyff_world_pick,point(18, 10, 18), v3_normalize((v3){1,0,-1}), 20*m, &hit));
   CHECK(close_to(hit, point(19.5f, 10, 19.5f)));
-  CHECK(flyff_world_pick(point(2.75f, 100, 4.25f), down, 100, &hit));
+  CHECK(pick_point(flyff_world_pick,point(2.75f, 100, 4.25f), down, 100, &hit));
   CHECK(close_to(hit, point(2.75f, 17.5f, 4.25f)));
-  CHECK(flyff_world_pick(point(3.75f, 100, 4.75f), down, 100, &hit));
+  CHECK(pick_point(flyff_world_pick,point(3.75f, 100, 4.75f), down, 100, &hit));
   CHECK(close_to(hit, point(3.75f, 39, 4.75f)));
-  CHECK(flyff_world_pick(point(128, 1, 29), down, 1, &hit));
+  CHECK(pick_point(flyff_world_pick,point(128, 1, 29), down, 1, &hit));
   CHECK(close_to(hit, point(128, 0, 29)));
-  CHECK(flyff_world_pick(point(255, 10, 30), V3_RIGHT, 200*m, &hit));
+  CHECK(pick_point(flyff_world_pick,point(255, 10, 30), V3_RIGHT, 200*m, &hit));
   CHECK(close_to(hit, point(384+19.5f, 10, 30)));
   // a ground click finds the land only within half the far plane: the wall 148.5 cells out
   f32 wall = 148.5f*m;
-  CHECK(flyff_ground_click(point(255, 10, 30), V3_RIGHT, 2*wall + 1, &hit) && close_to(hit, point(384+19.5f, 10, 30)));
-  CHECK(!flyff_ground_click(point(255, 10, 30), V3_RIGHT, 2*wall - 1, &hit));
-  CHECK(flyff_ground_click(point(255, 10, 30), V3_RIGHT, 512, &hit) == (wall < 256));
+  CHECK(pick_point(flyff_ground_click,point(255, 10, 30), V3_RIGHT, 2*wall + 1, &hit) && close_to(hit, point(384+19.5f, 10, 30)));
+  CHECK(!pick_point(flyff_ground_click,point(255, 10, 30), V3_RIGHT, 2*wall - 1, &hit));
+  CHECK(pick_point(flyff_ground_click,point(255, 10, 30), V3_RIGHT, 512, &hit) == (wall < 256));
   v3 p = point(2.25f, -1000, 4.25f);
   CHECK(flyff_ground_step(&p, point(3.75f, -1000, 4.25f), 0.5f*m));
   CHECK(close_to(p, point(2.75f, 17.5f, 4.25f)));

@@ -17,11 +17,105 @@
 #include "flyff/navigation.h"
 #include "flyff/play_sim.h"
 #include "flyff/play_interact.h"
+#include "flyff/surface_pick.h"
 #include "flyff/town_play.h"
 #include "flyff/media.h"
 #include "flyff/play_hud.h"
 #include "flyff/town_hud.h"
 #endif
+
+// An authored render primitive in each drawn model, including its world transform and cull state.
+typedef struct { RendererModelInstance drawn; SubMeshDesc part; } FtPickMesh;
+static void ft_pick_draw(const void *ctx, const FfDraw *draw, v3 origin, v3 dir, FfSurfaceHit *best) {
+  const FtPickMesh *mesh = (const FtPickMesh*)ctx + draw->entity;
+  if (!ff_pick_visible(&mesh->drawn,origin,dir,best->distance)) return;
+  SubMeshDesc part = mesh->part;
+  ff_pick_primitive(&part,m4_from_transform(mesh->drawn.transform),NULL,origin,dir,best);
+}
+
+void test_ff_ground_pick(void) {
+  const v3 down = {0,-1,0};
+  v3 origin = flyff_world_spawn();
+  origin.x = m_floorf(origin.x/ff_world_mpu)*ff_world_mpu;
+  origin.z = m_floorf(origin.z/ff_world_mpu)*ff_world_mpu;
+  f32 land;
+  test_check_true(flyff_world_height(origin.x,origin.z,&land));
+  origin.y = land + 20;
+  FfSurfaceHit ground, hit;
+  test_check_true(flyff_ground_click(origin,down,FF_CAMERA_FAR,&ground));
+  v3 p[] = {{-1,0,1},{1,0,1},{0,1,-1}, {-1,-1,1},{1,-1,1},{0,0,-1}};
+  u16 indices[] = {3,4,5,0,1,2};
+  FtPickMesh meshes[3] = {0};
+  FlyffPlacement places[3] = {0};
+  FfModelInstance objects[3] = {0};
+  FfDraw draws[3] = {0};
+  FlyffTile tile = {.placements=places, .count=3};
+  FlyffWorldState field = {.slots={{.tile=&tile,.objects=objects,.spawned=3}}};
+  for (u32 i=0; i<3; ++i) {
+    draws[i].entity = i;
+    objects[i] = (FfModelInstance){.draws=draws+i,.count=1};
+    places[i].top_pick = true;
+    places[i].transform.position = ray_at(origin,down,(f32)(3-i));
+    meshes[i].drawn.transform = (Transform){.position=ray_at(origin,down,(f32)(3+i)), .rotation=quat_identity(), .scale={2,2,3}};
+    meshes[i].drawn.world_bounds = (aabb){v3_sub(origin,(v3){4,10,4}),v3_add(origin,(v3){4,0,4})};
+    meshes[i].drawn.visible = true;
+    meshes[i].drawn.lods.len = 1;
+    meshes[i].part = (SubMeshDesc){.indices=indices,.index_count=6,.positions=p,.vertex_count=6,.index_format=GPU_INDEX_FORMAT_U16};
+  }
+  // Ascending object-origin distance, but nearest face within that model. Its tilted normal survives nonuniform scale.
+  test_check_true(ff_scene_click(&field,meshes,ft_pick_draw,origin,down,FF_CAMERA_FAR,&hit));
+  test_check_true(m_absf(hit.distance-4) < .002f && v3_dot(hit.normal,v3_normalize((v3){0,3,1})) > .999f);
+  places[2].top_pick = false;
+  meshes[1].drawn.current_lod = 1;
+  test_check_true(ff_scene_click(&field,meshes,ft_pick_draw,origin,down,FF_CAMERA_FAR,&hit) && m_absf(hit.distance-2) < .002f);
+  meshes[0].drawn.transform.position.x += 10;
+  test_check_true(ff_scene_click(&field,meshes,ft_pick_draw,origin,down,FF_CAMERA_FAR,&hit) && hit.distance == ground.distance);
+  // Horizontal plate, through the camera X/Z; identical distance gives terrain its own normal.
+  meshes[0].drawn.transform.position = ray_at(origin,down,ground.distance);
+  meshes[0].drawn.transform.scale = V3_ONE;
+  meshes[0].drawn.world_bounds.min.y = land-5;
+  p[2].y = 0;
+  test_check_true(ff_scene_click(&field,meshes,ft_pick_draw,origin,down,FF_CAMERA_FAR,&hit));
+  test_check_true(hit.distance == ground.distance && v3_distancesq(hit.normal,ground.normal) < .000001f);
+  meshes[0].drawn.transform.position = ray_at(origin,down,9);
+  test_check_true(ff_scene_click(&field,meshes,ft_pick_draw,origin,down,10,&hit) && m_absf(hit.distance-9) < .002f);
+  meshes[0].drawn.transform.position = ray_at(origin,down,10);
+  test_check_true(!ff_scene_click(&field,meshes,ft_pick_draw,origin,down,10,&hit));
+  meshes[0].drawn.transform.position = ray_at(origin,down,8);
+  meshes[0].drawn.visible = false;
+  test_check_true(!ff_scene_click(&field,meshes,ft_pick_draw,origin,down,10,&hit));
+}
+
+void test_ff_ground_nowalk_oracle(void) {
+  // Oracle §22: repeat W from (7254,112.125,3046), facing native yaw zero, through 4 s.
+  FfMotionWorld server = ff_motion_server_world();
+  for (u32 role=0; role<2; ++role) {
+    FfMotion m = ff_motion_start((v3){7254,112.125f,-3046},0);
+    const FfMotionWorld *world = role ? &server : &ff_motion_world;
+    for (u32 i=0; i<252; ++i) ff_motion_step(&m,(FfMotionInput){.ahead=1},ff_player_spec.speed,world);
+    test_check_true(m.blocked && m.pos.x == 7254 && m_absf(m.pos.z + 3036.090f) < .01f);
+    test_check_true(flyff_world_attribute(m.pos.x,m.pos.z) == FF_ATTR_NONE);
+    test_check_true(flyff_world_attribute(m.pos.x,m.pos.z + .2f) == FF_ATTR_NOWALK);
+  }
+}
+
+void test_ff_ground_pick_pose(void) {
+  v3 vertices[] = {{-1,0,1},{1,0,1},{0,0,-1}};
+  u32 tri[] = {0,1,2};
+  u16 joints[12] = {0};
+  v4 weights[] = {{1,0,0,0},{1,0,0,0},{1,0,0,0}};
+  m3x4 bone = m3x4_from_m4(m4_translate((v3){0,1,0}));
+  EcsSkinnedModel skin = {.bone_matrices=&bone,.joint_count=1};
+  SubMeshDesc mesh = {.indices=tri,.index_count=3,.positions=vertices,.vertex_count=3,.index_format=GPU_INDEX_FORMAT_U32,
+                      .joint_indices=joints,.joint_weights=weights};
+  m4 world = m4_trs((v3){7,4,10},quat_identity(),(v3){1,3,2});
+  FfSurfaceHit hit = {.distance=20};
+  ff_pick_primitive(&mesh,world,&skin,(v3){7,15,10},(v3){0,-1,0},&hit);
+  test_check_true(m_absf(hit.distance-8) < .00001f && hit.normal.y > .99999f);
+  hit.distance = 20;
+  ff_pick_primitive(&mesh,world,NULL,(v3){7,0,10},V3_UP,&hit);
+  test_check_true(hit.distance == 20);
+}
 
 #define FT_MAX 10
 #define FT_PACKETS 8192
@@ -322,10 +416,9 @@ hz_internal void ft_run(FtSim *s, u32 ticks) {
 
 // where a mover stands: the terrain, or an object's top up to 1.5 m above it
 hz_internal b32 ft_stand(v3 p, f32 *y) {
-  f32 top;
-  v3 slide;
+  v3 slide = {0};
   if (!flyff_world_height(p.x, p.z, y)) return false;
-  if (ff_collision_under((v3){p.x, *y + 1.5f, p.z}, &top, &slide)) *y = m_maxf(*y, top);
+  ff_collision_support((v3){p.x, *y + 1.5f, p.z}, true, y, &slide);
   return true;
 }
 

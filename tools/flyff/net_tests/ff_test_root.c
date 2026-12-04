@@ -16,6 +16,9 @@ HzHostRequest hz_host_request(u32 tag, const void *payload, u32 payload_size, Hz
 void test_app_register(void) {
   extern void app_register_types(void);
   app_register_types();
+  REGISTER_TEST(test_ff_ground_pick);
+  REGISTER_TEST(test_ff_ground_pick_pose);
+  REGISTER_TEST(test_ff_ground_nowalk_oracle);
   REGISTER_TEST_MULTICORE(test_ff_town_refusals);
   REGISTER_TEST_MULTICORE(test_ff_town_shop_preflight);
   REGISTER_TEST_MULTICORE(test_ff_town_vagrant);

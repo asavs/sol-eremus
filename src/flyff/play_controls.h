@@ -519,8 +519,11 @@ static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_ov
     dir = ff_camera_pick_ray(origin, ff_camera_target(s->focus), (f32)memory->canvas_width,
                              (f32)memory->canvas_height, in->mouse_pos.x, in->mouse_pos.y);
     // the retail far plane, not the render camera's longer draw distance (World3D.cpp:106)
-    b32 ground = flyff_ground_click(origin,dir,FF_CAMERA_FAR,&hit);
-    f32 limit = ground ? v3_length(v3_sub(hit,origin)) : s->camera.far_plane;
+    FfSurfaceHit surface;
+    FfPickScene scene = {s->ecs,s->assets,s->renderer};
+    b32 ground = ff_scene_click(&s->field,&scene,ff_pick_draw,origin,dir,FF_CAMERA_FAR,&surface);
+    f32 limit = ground ? surface.distance : s->camera.far_plane;
+    hit = ray_at(origin,dir,limit);
     FfPick pick = ff_interact_pick(p,s->ecs,s->renderer,origin,dir,limit,ground ? &hit : NULL);
     f32 npc_limit = limit;
     i32 npc = pick.mob < 0 && !pick.coin ? ff_npc_pick(&s->field,s->ecs,s->renderer,origin,dir,&npc_limit) : -1;
@@ -554,12 +557,7 @@ static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_ov
     } else if (walk_to) {
       ff_tutorial_event(&s->tutorial, 5, 0, NULL);
       log_info("Flaris: land click -> walk to %,%", fmt_i32((i32)hit.x), fmt_i32((i32)hit.z));
-      f32 hx0 = hit.y, hx1 = hit.y, hz0 = hit.y, hz1 = hit.y;
-      flyff_world_height(hit.x - 0.5f, hit.z, &hx0);
-      flyff_world_height(hit.x + 0.5f, hit.z, &hx1);
-      flyff_world_height(hit.x, hit.z - 0.5f, &hz0);
-      flyff_world_height(hit.x, hit.z + 0.5f, &hz1);
-      ff_effects_move_mark(&s->effects, s->ecs, s->renderer, hit, v3_normalize((v3){hx0 - hx1, 1, hz0 - hz1}));
+      ff_effects_move_mark(&s->effects, s->ecs, s->renderer, hit, surface.normal);
     } else {
       log_info("Flaris: click missed terrain");
     }

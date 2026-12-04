@@ -1,6 +1,9 @@
 """Prepare a bounded window of one verified FlyFF world for Kaigen."""
 
+import hashlib
 import math
+from pathlib import Path
+import re
 import struct
 import zlib
 from dataclasses import dataclass, field
@@ -233,12 +236,96 @@ def _cstring(s):
                          else f"\\{b:03o}" for b in s.encode()) + '"'
 
 
-def prepare_world(pack, selection):
+def _registry_picks(pack, path, obj_type):
+    """Read ModelMng.cpp:391–399's seventh field only from the original client registry."""
+    rows = pack.json("catalogs/inventory.json")["records"]
+    inputs = [row.get("input") or {} for row in rows if row["source"] == "client"
+              and row["path"].casefold() in ("mdlobj.inc", "resource/mdlobj.inc")]
+    if len(inputs) != 1 or not inputs[0].get("sha256"):
+        raise ValueError("expected one hashed client mdlObj.inc in the pack inventory")
+    with Path(path).open("rb") as src:
+        data = src.read((8 << 20) + 1)
+    if len(data) > 8 << 20 or hashlib.sha256(data).hexdigest() != inputs[0]["sha256"]:
+        raise ValueError("FLYFF_MODEL_REGISTRY exceeds size limit or differs from client mdlObj.inc SHA-256")
+    text = data.decode("utf-16" if data.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig")
+    # Preserve quoted fields and line boundaries while removing native script comments.
+    text = re.sub(r'"[^"\n]*"|//[^\n]*|/\*.*?\*/', lambda m: m[0] if m[0][0] == '"'
+                  else " " + "\n" * m[0].count("\n"), text, flags=re.S)
+    stack, pending, picks = [], None, {}
+    for line in text.splitlines():
+        fields = [v.strip('"') for v in re.findall(r'"[^"]*"|[^\s"]+', line)]
+        if not fields:
+            continue
+        if fields == ["{"] and pending is not None and len(stack) < 32:
+            stack.append(pending)
+            pending = None
+        elif fields == ["}"] and stack:
+            stack.pop()
+            pending = None
+        elif not stack and len(fields) == 2 and fields[1].isdecimal():
+            pending = int(fields[1])
+        elif stack and len(fields) == 1 and fields[0] not in ("{", "}"):
+            pending = "folder"
+        elif stack and stack[-1] == "motions" and len(fields) == 2:
+            pending = None
+        elif stack and len(fields) == 12 and stack[-1] != "motions":
+            pending = "motions"
+            if stack[0] == obj_type:
+                name, symbol, flag = fields[0], fields[1], fields[6]
+                if symbol in picks or flag not in ("0", "1"):
+                    raise ValueError(f"ambiguous or invalid mdlObj.inc top-pick row for {symbol}")
+                picks[symbol] = name, int(flag)
+        else:
+            raise ValueError("malformed mdlObj.inc model registry")
+    if stack:
+        raise ValueError("unterminated mdlObj.inc section")
+    return picks
+
+
+def _top_picks(pack, world, obj_type, required, model_registry):
+    objects = {p.model_key: p.index for tile in world.tiles.values() for p in tile.placements
+               if p.type_id == obj_type}
+    if not objects:
+        return {}
+    bindings = pack.catalog("models")["bindings"]
+    picks, registry = {}, None
+    for key, idx in objects.items():
+        binding = bindings.get(key, {})
+        if binding.get("ambiguous") or (binding.get("type", obj_type), binding.get("index", idx)) != (obj_type, idx):
+            raise ValueError(f"{key}: ambiguous or mismatched top-pick binding")
+        if "topPick" in binding:
+            flag = binding["topPick"]
+            if type(flag) not in (bool, int) or flag not in (0, 1):
+                raise ValueError(f"{key}: binding topPick must be boolean or 0/1")
+            picks[key] = int(flag)
+        elif model_registry:
+            if registry is None:
+                registry = _registry_picks(pack, model_registry, obj_type)
+            symbol = binding.get("symbol")
+            entry = registry.get(symbol)
+            if not entry or entry[0] != binding.get("name") or (symbol.isdecimal() and int(symbol) != idx):
+                raise ValueError(f"{key}: no matching mdlObj.inc top-pick row for binding")
+            picks[key] = entry[1]
+        elif required:
+            raise ValueError(f"{key}: missing binding topPick; set FLYFF_MODEL_REGISTRY to the original mdlObj.inc")
+    return picks
+
+
+def prepare_world(pack, selection, *, model_registry=None):
     world = compile_world(pack, selection)
     focus = ", ".join(map(_float, world.focus))
     define = getattr(pack, "tables", {}).get(("server", "define.h"))
     # a pack without the server's define.h (the authored fixtures) declares no mover type, so no placement matches
     mover = _integer(define["data"]["symbols"]["OT_MOVER"], 0, 0xffffffff, "OT_MOVER") if define else 0xffffffff
+    obj_type = define["data"]["symbols"].get("OT_OBJ") if define else None
+    if obj_type is not None or "gameplay" in selection:
+        obj_type = _integer(obj_type, 0, 0xffffffff, "OT_OBJ")
+    ship = define["data"]["symbols"].get("OT_SHIP") if define else None
+    if "gameplay" in selection and ship is not None and any(
+        p.type_id == ship for tile in world.tiles.values() for p in tile.placements
+    ):
+        raise ValueError("playable ship-relative ground picking is not supported")
+    picks = _top_picks(pack, world, obj_type, "gameplay" in selection, model_registry)
     lines = [f"#define FF_OT_MOVER {mover}u",
              f"static const i32 ff_world_mpu = {world.mpu};",
              f"static const v3 ff_world_start = {{{focus}}};",
@@ -270,7 +357,7 @@ def prepare_world(pack, selection):
                 tr = ", ".join("{" + ",".join(map(_float, v)) + "}"
                                for v in (p.position, p.rotation, p.scale))
                 motion = "0, 0u" if p.motion is None else f"1, {p.motion}u"
-                lines.append(f"  {{{p.type_id}u, {p.index}u, {{{tr}}}, {motion}}},")
+                lines.append(f"  {{{p.type_id}u, {p.index}u, {{{tr}}}, {motion}, {picks.get(p.model_key, 0)}}},")
             lines.append("};")
         table.append(f"  {{{x}, {z}, {_cstring(tile.key)}, ff_ground_{i}, "
                      f"{placements}, {len(tile.placements)}u, {flags}}},")
