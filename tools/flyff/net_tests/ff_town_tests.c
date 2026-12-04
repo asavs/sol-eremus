@@ -10050,6 +10050,7 @@ void test_ff_town_mercenary_job(void) {
   local_shared FtSim *s;
   local_shared u32 bftrn, trn1, trn2, trn3, stone, label, helmet;
   local_shared i32 aibatt, babari, penya, points;
+  local_shared i32 learn[FF_TOWN_SKILLS], spare;
   local_shared FfPlay sheet;
   const CString path = "out/ff_town_mercenary_test.hzt";
   // the private profile must list MI_BABARI (spec 06 §5); without it nothing below can run
@@ -10224,6 +10225,42 @@ void test_ff_town_mercenary_job(void) {
     const FfProgress *g = FT_SERVER(s, 0, FfProgress);
     test_check_true(g->str == 16 && g->stat_points == 27 && c->hp == 317 && c->max_hp == 288);
     test_check_true(FT_CLIENT(s, 0, FfCharacter)->hp == 317 && FT_CLIENT(s, 0, FfProgress)->str == 16);
+    for (u32 i = 0; i < FF_TOWN_SKILLS; ++i) learn[i] = g->skill[i] + (i == 0);
+    spare = g->skill_points;
+  }
+  lane_sync();
+  // a skill point spent the same way writes levels and points only (DPSrvr.cpp:3270-3324)
+  ft_ask(s, 0, FF_REQ_SKILLS, (u32)learn[0], (u32)learn[1], (u32)learn[2], (u32)learn[3]);
+  ft_run(s, 30);
+  if (is_main_thread()) {
+    const FfProgress *g = FT_SERVER(s, 0, FfProgress);
+    test_check_true(g->skill[0] == learn[0] && g->skill_points == spare - ff_job_skills[0].points);
+    test_check_true(FT_SERVER(s, 0, FfCharacter)->hp == 317 && FT_CLIENT(s, 0, FfCharacter)->hp == 317);
+    points -= ff_job_skills[0].points;
+    ff_town_ask(&s->c[0].asks, FF_REQ_USE, (u32)ft_bag_slot(FT_SERVER(s, 0, FfPurse), helmet), 0, 0, 0);
+  }
+  lane_sync();
+  // the Mercenary helmet worn, taken off and worn again: DoUseEquipmentItem's UpdateParam writes no pool
+  // (MoverEquip.cpp:2587-2608; MoverParam.cpp:515-528), so 317 stays over 288 through all three
+  ft_run(s, 30);
+  if (is_main_thread()) {
+    test_check_true(!ft_bag_count(FT_SERVER(s, 0, FfPurse), helmet));
+    test_check_true(FT_SERVER(s, 0, FfGear)->item[ff_item_prop(helmet)->parts] == helmet);
+    test_check_true(FT_SERVER(s, 0, FfCharacter)->hp == 317 && FT_SERVER(s, 0, FfCharacter)->max_hp == 288);
+    ff_town_ask(&s->c[0].asks, FF_REQ_TAKE_OFF, (u32)ff_item_prop(helmet)->parts, 0, 0, 0);
+  }
+  lane_sync();
+  ft_run(s, 30);
+  if (is_main_thread()) {
+    test_check_true(ft_bag_count(FT_SERVER(s, 0, FfPurse), helmet) == 1 && FT_SERVER(s, 0, FfCharacter)->hp == 317);
+    ff_town_ask(&s->c[0].asks, FF_REQ_USE, (u32)ft_bag_slot(FT_SERVER(s, 0, FfPurse), helmet), 0, 0, 0);
+  }
+  lane_sync();
+  ft_run(s, 30);
+  if (is_main_thread()) {
+    test_check_true(FT_SERVER(s, 0, FfGear)->item[ff_item_prop(helmet)->parts] == helmet);
+    test_check_true(FT_SERVER(s, 0, FfCharacter)->hp == 317 && FT_SERVER(s, 0, FfCharacter)->max_hp == 288);
+    test_check_true(FT_CLIENT(s, 0, FfCharacter)->hp == 317 && FT_CLIENT(s, 0, FfCharacter)->max_hp == 288);
   }
   lane_sync();
   // a small Aibatt hit lands: MinusHP, then SetPointParam clamps what is left to 288 (AttackArbiter.cpp:212-225,
@@ -10248,13 +10285,6 @@ void test_ff_town_mercenary_job(void) {
     const FfProgress *g = FT_SERVER(s, 0, FfProgress);
     test_check_true(c->hp == 288 && g->mp > 71 && g->mp <= 104 && g->fp > 51 && g->fp <= 94);
     ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfAvatar)->recovery_at = 1000000;
-    ff_town_ask(&s->c[0].asks, FF_REQ_USE, (u32)ft_bag_slot(FT_SERVER(s, 0, FfPurse), helmet), 0, 0, 0);
-  }
-  lane_sync();
-  ft_run(s, 30);
-  if (is_main_thread()) {
-    test_check_true(!ft_bag_count(FT_SERVER(s, 0, FfPurse), helmet));
-    test_check_true(FT_SERVER(s, 0, FfGear)->item[ff_item_prop(helmet)->parts] == helmet);
   }
   lane_sync();
   // the same hand-in again on a fresh input: refused, and InitStat does not rerun over the point spent since
@@ -10295,7 +10325,7 @@ void test_ff_town_mercenary_job(void) {
     ff_town_pools(c, g, FT_SERVER(s, 0, FfGear), FT_SERVER(s, 0, FfBuffs), true);
     ecs_component_get_mut(s->sw, e, FfAvatar)->save_dirty = true;
     kept[0] = c->hp, kept[1] = g->mp, kept[2] = g->fp, kept[3] = FT_SERVER(s, 0, FfPurse)->penya;
-    test_check_true(kept[0] == 288 && kept[1] == 104 && kept[2] == 94);
+    test_check_true(kept[0] == 288 && kept[1] == 104 && kept[2] == 94 && kept[3] == 4500);
   }
   lane_sync();
   ft_run(s, 10);
@@ -10357,9 +10387,9 @@ void test_ff_town_babari_berserk(void) {
     // level cosine cos(5 pi / 32) = 0.88192 in one factor, cast once: int(20 x 1.32288) = 26, int(150 x 1.32288) = 198
     FfFighter d = {.level = 20, .strength = 15, .stamina = 15, .dexterity = 15, .intelligence = 15};
     u32 flags = 0;
-    test_check_true(ff_mob_dealt_by(m, &d, 200, 150, 80, 1.5f, &flags) == 26 && (flags & FF_AF_BLOCKING));
+    test_check_true(ff_mob_dealt_by(m, &d, 200, 150, 75, 1.5f, &flags) == 26 && (flags & FF_AF_BLOCKING));
     flags = 0;
-    test_check_true(ff_mob_dealt_by(m, &d, 200, 150, 80, 1.0f, &flags) == 17);
+    test_check_true(ff_mob_dealt_by(m, &d, 200, 150, 79, 1.0f, &flags) == 17 && (flags & FF_AF_BLOCKING));
     flags = 0;
     test_check_true(ff_mob_dealt_by(m, &d, 200, 150, 0, 1.5f, &flags) == 198 && !(flags & FF_AF_BLOCKING));
     s = ft_create(NULL);

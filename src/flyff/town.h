@@ -2392,7 +2392,9 @@ static u32 ff_town_request(FfTownCtx *x, const FfInput *in) {
     w.limited = &limited;
     if (!p || !ff_slots_use(ff_town_bag(x->p.purse), ff_town_worn(x->p.gear), x->p.purse->cool_until,
                             x->p.purse->maintain_until, in->a, w)) return FF_TID_CANNOT_EQUIP;
-    if (p->parts >= 0) ff_town_pools(x->p.character, x->p.progress, x->p.gear, x->p.buffs, false);
+    // DoUseEquipmentItem toggles the part and its parameters, then UpdateParam, which writes no pool
+    // (MoverEquip.cpp:2587-2608, 1765-1792; MoverParam.cpp:515-528); only the maximum follows the gear
+    if (p->parts >= 0) ff_town_max_hp(x->p.character, x->p.progress, x->p.gear, x->p.buffs);
     // DoUseItemFood's AddDefinedText of the reduced heal (MoverSkill.cpp:3096-3108)
     for (u32 k = 0; k < 3; ++k)
       if (limited & (1u << k)) ff_town_feed(x->p.feed, FF_FEED_NOTICE, FF_TID_LIMITHP + k, FF_REQ_USE);
@@ -2403,7 +2405,7 @@ static u32 ff_town_request(FfTownCtx *x, const FfInput *in) {
     if (in->a < FF_TOWN_PARTS && (ff_town_locked_parts(x->stride) & (1u << in->a))) return FF_TID_CANNOT_EQUIP;
     if (in->a >= FF_TOWN_PARTS || !x->p.gear->item[in->a] ||
         !ff_slots_unequip(ff_town_bag(x->p.purse), ff_town_worn(x->p.gear), (i32)in->a)) return FF_TID_LACKSPACE;
-    ff_town_pools(x->p.character, x->p.progress, x->p.gear, x->p.buffs, false);
+    ff_town_max_hp(x->p.character, x->p.progress, x->p.gear, x->p.buffs);
     return 0;
   // the bank: only the character's own slot of the account's three; the other two belong to characters this roster
   // does not hold
