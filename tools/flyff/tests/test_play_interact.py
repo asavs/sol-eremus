@@ -27,6 +27,13 @@ class PlayInteractTests(unittest.TestCase):
     def test_click_targeting_and_loot(self):
         self.run_probe()
 
+    def test_a_dead_avatar_lies_dead_from_the_server_hp_on_every_draw(self):
+        # finding 6: with 0 HP replicated the pose is MTI_DIE1 on every draw, held at its last frame when the client first
+        # sees the avatar dead (a delayed snapshot) and played from its start after a fall the feed showed, hundreds of
+        # draws after that feed pass; the struck reaction runs its own clip and a swing outranks it; only HP above 0
+        # from the server ends the pose (ActionMoverMsg.cpp:964-966, ActionMoverState.cpp:531-533)
+        self.run_probe("death")
+
     def test_replicated_gold_and_item_keep_the_server_height_when_local_terrain_loads(self):
         self.run_probe("drop")
 

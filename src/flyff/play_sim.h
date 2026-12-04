@@ -5,20 +5,23 @@
 #include "player_motion.h"
 
 enum { FF_CUE_ATTACK, FF_CUE_HIT, FF_CUE_DIE, FF_CUE_LEVEL };
-enum { FF_MOB_EMPTY, FF_MOB_IDLE, FF_MOB_CHASE, FF_MOB_RETURN, FF_MOB_CORPSE };
+// a remote corpse lies through the server's OBJSTA_DEAD (CORPSE) and OBJSTA_DISAPPEAR (DISAPPEAR) until the server frees
+// its slot (ActionMoverState.cpp:531-579); a local one goes EMPTY when its death clip ends
+enum { FF_MOB_EMPTY, FF_MOB_IDLE, FF_MOB_CHASE, FF_MOB_RETURN, FF_MOB_CORPSE, FF_MOB_DISAPPEAR };
 enum { FF_PLAY_FOLLOW = -2 };
 
 typedef struct {
   FfModelInstance model;
   const FfMobSpec *spec;
   CString name, motion;
-  v3 pos, home, damage_anchor, destination;
+  v3 pos;
   i32 region, state, level, hp, max_hp;
   u32 serial;
-  f32 heading, motion_end, attack_ready, impact_at, pause_until, return_start;
-  b32 aggressive, moving, pending, swinging, restart;
+  f32 heading, motion_at, motion_end; // motion_at: when the playing clip started on the sim clock
+  b32 moving, swinging, restart;
   u32 impacts_seen; // remote: the server's hit count last animated
   u32 strikes_seen; // remote: the server's strike sequence last played
+  u32 swings_seen;  // remote: the server's swing count last played
   v3 fly, fly_v;    // remote: a force death's flight off pos and its m_vDelta in metres a 16 ms step
   b32 flung;        // remote: in that flight, OBJSTA_DMG_FLY
 } FfPlayMob;
@@ -67,6 +70,13 @@ typedef struct {
   v3 position;
   CString player_motion;
   f32 motion_speed, motion_end, time, recovery_at, safe_until;
+  // remote: the struck reaction on its own clock beside the server's swing, and fell when this client saw the death
+  // happen, so MTI_DIE1 plays from its start instead of lying at its last frame
+  CString reaction;
+  f32 reaction_end;
+  b32 fell;
+  // seeks the clip a mob's model just (re)started to a time into it; NULL leaves it at its start
+  void (*pose_at)(EcsWorld *w, FfModelInstance *model, f32 seconds);
   // the swing's frame clock; chain is the held button or auto-attack the end of a basic swing reads, and combo the
   // ATK1..ATK4 in the chain (ActionMoverState.cpp:802-831)
   FfSwing swing;
@@ -95,8 +105,7 @@ typedef struct {
   i32 request_slot, request_target;
   u32 request_serial;
   b32 (*line_blocked)(void *context, v3 from, v3 to);
-  f32 cooldowns[4], region_due[FF_SPAWN_SPEC_COUNT];
-  b32 half_wave[FF_SPAWN_SPEC_COUNT];
+  f32 cooldowns[4];
   void (*on_cue)(void *context, u32 mover_id, i32 cue, CString motion, u32 attacker);
   void *cue_context;
 } FfPlay;
@@ -209,7 +218,7 @@ static void ff_play_gain(FfPlay *s, i64 amount) {
 
 
 
-static i32 ff_play_basic(FfPlay *s, const FfMobSpec *m, b32 npc) { return ff_combat_basic(&s->fighter, m, npc); }
+static i32 ff_play_basic(FfPlay *s, const FfMobSpec *m) { return ff_combat_basic(&s->fighter, m); }
 static i32 ff_play_skill_damage(FfPlay *s, const FfSkillSpec *k, const FfMobSpec *m) {
   return ff_combat_skill_damage(&s->fighter, k, k->rank, m);
 }
@@ -385,6 +394,7 @@ static i32 ff_play_arrive(FfPlay *s, v3 player) {
 static void ff_play_mob_motion(FfPlay *s, FfPlayMob *m, CString token) {
   const FfMotionDef *clip = ff_model_motion_def(ff_player_type,m->spec->id,token);
   m->motion = clip ? token : NULL;
+  m->motion_at = s->time;
   m->motion_end = s->time+(clip ? clip->duration : 0);
   m->restart = true;
 }
@@ -430,6 +440,86 @@ static void ff_play_present_swing(FfPlay *s) {
   }
   if (s->swing_hold > 0) --s->swing_hold;
   else s->shown_frame = m_minf(s->shown_frame + 2 * s->swing.step, s->swing.frame);
+}
+
+static b32 ff_play_mob_dead(const FfPlayMob *m) { return m->state == FF_MOB_CORPSE || m->state == FF_MOB_DISAPPEAR; }
+
+// remote: one mob slot as the server's newest snapshot holds it. phase is FF_MOB_IDLE, CHASE or RETURN while it lives,
+// then FF_MOB_CORPSE and FF_MOB_DISAPPEAR; strike_damage is its ring of strike_ring resolved strikes
+typedef struct {
+  v3 pos;
+  f32 heading;
+  i32 phase, hp, max_hp;
+  u32 serial, hits, swing_seq, swing_method, strike_seq, strike_ring;
+  b32 moving, death_force;
+  f32 death_angle;
+  const i32 *strike_damage;
+} FfPlayMobSaid;
+
+// remote: the slot follows the server's phase and animation only draws it. A death seen happen plays ff_play_mob_death
+// with its cue (OBJMSG_DIE, ActionMoverMsg.cpp:953-966); a spawn first seen dead lies at that clip's last frame, as ANILOOP_CONT
+// leaves it (ActionMoverState.cpp:531-533), through both phases
+static void ff_play_mob_said(FfPlay *s, FfPlayMob *m, const FfPlayMobSaid *d) {
+  b32 dead = d->phase == FF_MOB_CORPSE || d->phase == FF_MOB_DISAPPEAR;
+  i32 slot = (i32)(m - s->mobs);
+  if (m->serial != d->serial || m->state == FF_MOB_EMPTY) {
+    m->serial = d->serial, m->state = d->phase;
+    m->pos = d->pos, m->heading = d->heading;
+    m->hp = d->hp, m->max_hp = d->max_hp, m->impacts_seen = d->hits, m->strikes_seen = d->strike_seq;
+    m->swings_seen = d->swing_seq;
+    m->motion = NULL, m->restart = true, m->moving = m->swinging = m->flung = false;
+    m->fly = (v3){0};
+    if (dead) {
+      ff_play_mob_motion(s, m, "MTI_DIE1");
+      m->motion_at -= m->motion_end - s->time;
+      m->motion_end = s->time;
+    }
+    return;
+  }
+  m->pos = d->pos, m->heading = d->heading, m->moving = !dead && d->moving;
+  m->hp = d->hp, m->max_hp = d->max_hp;
+  if (!dead) m->state = d->phase;
+  // the server's newest swing: OBJMSG_ATK1 for methods 1 and 2, the deathblow's ATK3 (AIMonster.cpp:1259-1307)
+  if (d->swing_seq != m->swings_seen && !dead) {
+    CString token = (CString)(d->swing_method == 3 ? m->spec->attack3_motion : "MTI_ATK1");
+    ff_play_mob_motion(s, m, token);
+    m->swinging = m->motion != NULL;
+    ff_play_emit(s, m->spec->id, FF_CUE_ATTACK, m->motion, m->spec->id);
+  }
+  m->swings_seen = d->swing_seq;
+  // each strike the server resolved since the last snapshot, oldest first: a landed one plays the damage motion unless
+  // it was the killing blow; a miss or a block to nothing plays nothing
+  u32 from = d->strike_seq - m->strikes_seen > d->strike_ring ? d->strike_seq - d->strike_ring : m->strikes_seen;
+  for (u32 q = from; q != d->strike_seq; ++q) {
+    if (d->strike_damage[q % d->strike_ring] <= 0) continue;
+    if (!dead) ff_play_mob_motion(s, m, "MTI_DMG1");
+    ff_play_emit(s, m->spec->id, FF_CUE_HIT, dead ? NULL : m->motion, ff_player_spec.id);
+  }
+  m->strikes_seen = d->strike_seq;
+  m->impacts_seen = d->hits;
+  if (!dead) return;
+  if (!ff_play_mob_dead(m)) {
+    m->swinging = false;
+    ff_play_mob_death(s, m, d->death_force, d->death_angle);
+    ff_play_emit(s, m->spec->id, FF_CUE_DIE, m->motion, ff_player_spec.id);
+    if (s->target == slot) s->target = -1;
+  }
+  m->state = d->phase;
+}
+
+// remote: the server's ghost for the slot went EMPTY or out of relevance, which is the only end of a remote corpse
+static void ff_play_mob_lost(FfPlayMob *m) {
+  m->state = FF_MOB_EMPTY;
+  m->motion = NULL;
+  m->moving = m->swinging = false;
+}
+
+// remote: a struck reaction on its own clock, which the swing the server's stride holds outranks
+static void ff_play_player_hurt(FfPlay *s, CString token) {
+  const FfMotionDef *clip = ff_model_motion_def(ff_player_type,ff_player_spec.id,token);
+  s->reaction = clip ? token : NULL;
+  s->reaction_end = s->time+(clip ? clip->duration : 0);
+  ++s->motion_seq;
 }
 
 static void ff_play_player_reaction(FfPlay *s, CString token) {
@@ -504,9 +594,8 @@ static void ff_play_coins(FfPlay *s,EcsWorld *w,AssetSystem *assets) {
 }
 
 static void ff_play_strike(FfPlay *s, FfPlayMob *m, const FfSkillSpec *k) {
-  i32 damage = k ? ff_play_skill_damage(s,k,m->spec) : ff_play_basic(s,m->spec,false);
+  i32 damage = k ? ff_play_skill_damage(s,k,m->spec) : ff_play_basic(s,m->spec);
   m->state = FF_MOB_CHASE;
-  m->damage_anchor = m->pos;
   s->recovery_at = s->time+13;
   if (!damage) return;
   ++s->impacts;
@@ -518,7 +607,7 @@ static void ff_play_strike(FfPlay *s, FfPlayMob *m, const FfSkillSpec *k) {
   }
   ff_play_emit(s,m->spec->id,FF_CUE_HIT,NULL,ff_player_spec.id);
   m->state = FF_MOB_CORPSE;
-  m->pending = m->moving = false;
+  m->moving = false;
   ff_play_mob_motion(s,m,"MTI_DIE1");
   ff_play_emit(s,m->spec->id,FF_CUE_DIE,m->motion,ff_player_spec.id);
   if (s->target>=0 && &s->mobs[s->target]==m) s->target = -1;
@@ -592,30 +681,11 @@ static void ff_play_swing(FfPlay *s) {
   ff_swing_advance(&s->swing);
 }
 
-static void ff_play_receive(FfPlay *s, FfPlayMob *m) {
-  m->pending = false;
-  if (s->hp<=0 || m->hp<=0 || m->state!=FF_MOB_CHASE || s->time<s->safe_until ||
-      !ff_play_reach(s->position,m->pos,10,ff_player_spec.radius,m->spec->radius)) return;
-  i32 damage = ff_play_basic(s,m->spec,true);
-  s->recovery_at = s->time+13;
-  if (!damage) return;
-  s->hp -= MIN(damage,s->hp);
-  if (s->hp<=0) {
-    ff_play_emit(s,ff_player_spec.id,FF_CUE_HIT,NULL,m->spec->id);
-    s->pending_slot = s->target = -1;
-    ff_play_player_reaction(s,"MTI_DIE1");
-    ff_play_emit(s,ff_player_spec.id,FF_CUE_DIE,s->player_motion,m->spec->id);
-  } else {
-    if (!s->swing.active) ff_play_player_reaction(s,"MTI_DMG1");
-    ff_play_emit(s,ff_player_spec.id,FF_CUE_HIT,!s->swing.active ? s->player_motion : NULL,m->spec->id);
-  }
-}
-
 // what a revival clears of the player's presentation; network play gets the pools and the place from the server
 static void ff_play_revived(FfPlay *s) {
   s->pending_slot = s->target = -1;
-  s->player_motion = NULL;
-  s->swing.active = false;
+  s->player_motion = s->reaction = NULL;
+  s->swing.active = s->fell = false;
 }
 
 static void ff_play_revive(FfPlay *s) {
@@ -642,126 +712,33 @@ static void ff_play_init(FfPlay *s, AssetSystem *assets) {
     for (i32 j=0;j<g->count;j++,base++) {
       const FfMobSpec *spec = &ff_mob_specs[g->spec];
       s->mobs[base] = (FfPlayMob){.spec=spec,.region=k,.max_hp=spec->hp,.level=spec->level,
-          .name=(CString)spec->name,.aggressive=spec->level>=7 &&
-          (j<(i32)(g->count*.2f) || (g->count==1 && g->attack_count==1))};
+          .name=(CString)spec->name};
     }
   }
   ff_play_preset(s,false);
 }
 
-static void ff_play_population(FfPlay *s) {
-  u32 base=0;
-  for (i32 k=0;k<FF_SPAWN_SPEC_COUNT;k++) {
-    const FfSpawnSpec *g = &ff_spawn_specs[k];
-    if (s->time>=s->region_due[k]) {
-      s->region_due[k] = s->time + 1 + (i32)(g->seconds*(50+(i32)ff_play_roll(s,100))/100);
-      i32 avail = s->half_wave[k] ? g->count/2 : g->count;
-      s->half_wave[k] = !s->half_wave[k];
-      for (i32 j=0;j<g->count;j++) avail -= s->mobs[base+j].state!=FF_MOB_EMPTY;
-      for (i32 j=0;j<g->count && avail>0;j++) {
-        FfPlayMob *m = &s->mobs[base+j];
-        if (m->state!=FF_MOB_EMPTY) continue;
-        v3 p = {g->xmin+(i32)ff_play_roll(s,(u32)MAX(1,(i32)(g->xmax-g->xmin))),0,
-                g->zmax-(i32)ff_play_roll(s,(u32)MAX(1,(i32)(g->zmax-g->zmin)))};
-        if (!flyff_world_height(p.x,p.z,&p.y)) continue;
-        m->state = FF_MOB_IDLE;
-        m->pos = m->home = m->destination = m->damage_anchor = p;
-        m->motion = NULL;
-        m->restart = true;
-        m->moving = m->pending = m->swinging = false;
-        m->hp = m->max_hp;
-        m->attack_ready = m->pause_until = s->time;
-        m->heading = 0;
-        ++m->serial;
-        --avail;
-      }
-    }
-    base += (u32)g->count;
-  }
-}
-
-// propMover fSpeed is metres a 16 ms step, so dt seconds cover dt / FF_STEP_SECONDS steps
-static void ff_play_walk(FfPlayMob *m, v3 to, f32 factor, f32 dt) {
-  f32 dx=to.x-m->pos.x, dz=to.z-m->pos.z;
-  m->moving = flyff_ground_step(&m->pos,to,m->spec->speed*factor*dt/FF_STEP_SECONDS);
-  if (m->moving) m->heading = m_atan2f(dx,dz);
-}
-
-static void ff_play_brain(FfPlay *s,FfPlayMob *m,f32 dt) {
-  if (m->state==FF_MOB_EMPTY || m->state==FF_MOB_CORPSE) return;
-  m->moving = false;
-  if (m->pending && s->time>=m->impact_at) ff_play_receive(s,m);
-  if (m->motion && s->time>=m->motion_end) {
-    m->motion=NULL;
-    m->swinging=false;
-  }
-  if (m->state==FF_MOB_IDLE && m->aggressive && m->spec->scan>=1 && m->spec->scan<=10 && s->hp>0 &&
-      v3_distancesq(s->position,m->pos)<m->spec->scan*m->spec->scan) {
-    m->state=FF_MOB_CHASE;
-    m->damage_anchor=m->pos;
-  }
-  if (m->state==FF_MOB_CHASE && (s->hp<=0 || ff_play_xz(m->pos,m->home)>150*150 ||
-      ff_play_xz(m->pos,m->damage_anchor)>120*120)) {
-    m->state=FF_MOB_RETURN;
-    m->pending=m->swinging=false;
-    m->motion=NULL;
-    m->return_start=s->time;
-  }
-  if (m->state==FF_MOB_RETURN) {
-    if (s->time-m->return_start>=20) m->pos=m->home;
-    if (ff_play_xz(m->pos,m->home)<=7*7) {
-      m->state=FF_MOB_IDLE;
-      m->hp=m->max_hp;
-      m->destination=m->damage_anchor=m->pos;
-      m->pause_until=s->time+ff_play_roll(s,1000)*.001f;
-    } else ff_play_walk(m,m->home,2.66f,dt);
-    return;
-  }
-  if (m->state==FF_MOB_IDLE) {
-    if (s->time<m->pause_until) return;
-    if (ff_play_xz(m->pos,m->destination)<.0001f) {
-      v3 to=m->pos;
-      to.x+=(i32)ff_play_roll(s,21)-10;
-      to.z+=(i32)ff_play_roll(s,21)-10;
-      if (ff_play_xz(m->home,to)>30*30 || !flyff_world_height(to.x,to.z,&to.y)) return;
-      m->destination=to;
-    }
-    ff_play_walk(m,m->destination,1,dt);
-    if (!m->moving || ff_play_xz(m->pos,m->destination)<.0001f) {
-      m->destination=m->pos;
-      m->pause_until=s->time+5+ff_play_roll(s,1000)*.001f;
-    }
-    return;
-  }
-  if (m->swinging) return;
-  if (!ff_play_reach(m->pos,s->position,m->spec->attack_range,m->spec->radius,ff_player_spec.radius)) {
-    ff_play_walk(m,s->position,2,dt);
-    return;
-  }
-  if (s->time<m->attack_ready) return;
-  const FfMotionDef *clip = ff_model_motion_def(ff_player_type,m->spec->id,"MTI_ATK1");
-  if (!clip || clip->duration<=0 || clip->hit_time<0) return;
-  m->heading=m_atan2f(s->position.x-m->pos.x,s->position.z-m->pos.z);
-  m->attack_ready=s->time+.001f*(m->spec->reattack_ms-1000+(i32)ff_play_roll(s,2000));
-  m->pending=m->swinging=true;
-  m->impact_at=s->time+clip->hit_time;
-  ff_play_mob_motion(s,m,"MTI_ATK1");
-  ff_play_emit(s,m->spec->id,FF_CUE_ATTACK,m->motion,m->spec->id);
-}
-
 static void ff_play_display(FfPlay *s, FfPlayMob *m, EcsWorld *w, AssetSystem *assets) {
-  // a flung corpse stays until it lands and its MTI_DMGDIE has played
-  if (m->state==FF_MOB_CORPSE && !m->flung && s->time>=m->motion_end) m->state=FF_MOB_EMPTY;
+  if (!s->remote && m->state==FF_MOB_CORPSE && s->time>=m->motion_end) m->state=FF_MOB_EMPTY;
+  b32 dead=ff_play_mob_dead(m);
+  if (!dead && m->motion && s->time>=m->motion_end) m->motion=NULL, m->swinging=false;
   if (m->state==FF_MOB_EMPTY || ff_play_xz(s->position,m->pos)>192*192) {
     if (m->model.count) ff_model_release(w,assets,&m->model);
     return;
   }
   f32 size=m->spec->scale;
   Transform tr={.position=v3_add(m->pos,m->fly),.rotation=quat_rotate_y(m->heading),.scale={size,size,size}};
-  if (!m->model.count && !ff_model_spawn_binding(w,assets,ff_player_type,m->spec->id,-1,tr,&m->model)) return;
+  if (!m->model.count) {
+    if (!ff_model_spawn_binding(w,assets,ff_player_type,m->spec->id,-1,tr,&m->model)) return;
+    m->restart=true;
+  }
   ff_model_set_transform(w,&m->model,tr);
   CString token=m->motion ? m->motion : m->moving ? "MTI_RUN" : "MTI_STAND";
-  if (ff_model_play(w,assets,&m->model,token,!m->motion,m->restart)==1) m->restart=false;
+  if (ff_model_play(w,assets,&m->model,token,!m->motion,m->restart)!=1) return;
+  // a corpse's model that (re)starts its death clip picks it up where the sim clock has it, its last frame at most
+  if (m->restart && dead && m->motion && s->pose_at)
+    s->pose_at(w,&m->model,m_minf(s->time-m->motion_at,m->motion_end-m->motion_at));
+  m->restart=false;
 }
 
 static void ff_play_tick(FfPlay *s,EcsWorld *w,AssetSystem *assets,v3 player,f32 dt) {
@@ -769,13 +746,11 @@ static void ff_play_tick(FfPlay *s,EcsWorld *w,AssetSystem *assets,v3 player,f32
   dt=m_clampf(dt,0,.10f);
   s->time+=dt;
   if (!s->remote) {
-    ff_play_population(s);
     ff_play_swing(s);
     if (s->player_motion && s->hp>0 && !s->swing.active && s->time>=s->motion_end) s->player_motion=NULL;
   } else ff_play_present_swing(s);
   for (u32 i=0;i<s->count;i++) {
-    if (!s->remote) ff_play_brain(s,&s->mobs[i],dt);
-    else ff_play_fling(s,&s->mobs[i]);
+    if (s->remote) ff_play_fling(s,&s->mobs[i]);
     ff_play_display(s,&s->mobs[i],w,assets);
   }
   ff_play_coins(s,w,assets);

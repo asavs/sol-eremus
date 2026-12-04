@@ -22,10 +22,13 @@ enum {
   FF_AF_FLYING = 0x10000000,
 };
 
-static u32 ff_fighter_roll(FfFighter *s, u32 bound) {
-  s->seed = s->seed * 1103515245u + 12345u;
-  return s->seed % bound;
+// xRandom(bound) over xRand's g_next (xUtil.h:14-23, xUtil.cpp:45)
+static u32 ff_xrandom(u32 *seed, u32 bound) {
+  *seed = *seed * 1103515245u + 12345u;
+  return *seed % bound;
 }
+
+static u32 ff_fighter_roll(FfFighter *s, u32 bound) { return ff_xrandom(&s->seed, bound); }
 
 // CMover::GetStr/GetSta/GetDex/GetInt read base + buff parameter (MoverParam.cpp:2746); stat is FF_STAT_* order
 static i32 ff_fighter_stat(const FfFighter *s, i32 stat) {
@@ -74,49 +77,102 @@ static i32 ff_combat_scaled(i32 value, i32 bp) {
 // gets neither
 #define FF_EVENT_LUA_POWER 1
 
-static i32 ff_combat_basic(FfFighter *s, const FfMobSpec *m, b32 npc) {
+// a player's basic hit on a monster (GetAttackResult, GetHitPower, PostCalcGeneric; MoverAttack.cpp:241-281, 1348-1457)
+static i32 ff_combat_basic(FfFighter *s, const FfMobSpec *m) {
   const FfJobSpec *j = &ff_job_specs[s->assist != 0];
-  i32 la = npc ? m->level : s->level, ld = npc ? s->level : m->level;
+  i32 la = s->level, ld = m->level;
   i32 dex = ff_fighter_stat(s,2);
-  i32 h = npc ? m->hr : dex, e = npc ? dex/2 : m->er;
-  f32 chance = npc ? (1.5f*h/(h+e))*2*(.5f*la/(la+.3f*ld))*100
-                   : (1.6f*h/(h+e))*1.5f*(1.2f*la/(la+ld))*100;
+  f32 chance = (1.6f*dex/(dex+m->er))*1.5f*(1.2f*la/(la+ld))*100;
   s->flags = FF_AF_GENERIC;
   // GetAttackResult adds GetAdjHitRate to the truncated rate before the [MIN_HR, 96] clamp (MoverAttack.cpp:273-278)
-  i32 rate = (i32)chance + (npc ? 0 : s->adj_hitrate);
+  i32 rate = (i32)chance + s->adj_hitrate;
   if ((i32)ff_fighter_roll(s,100) >= MAX(20, MIN(96, rate))) return s->flags = FF_AF_MISS, 0;
   i32 stat = (i32)((ff_fighter_stat(s,0)-(s->assist ? 10 : 12))*j->weapon + s->level*(s->assist ? 1.2f : 1.1f));
-  i32 lo = npc ? m->atk_min : 2*s->weapon_min+stat, hi = npc ? m->atk_max : 2*s->weapon_max+stat;
-  i32 crit = npc ? m->dex/10 : (i32)((dex/10)*j->critical);
-  s->critical = (i32)ff_fighter_roll(s,100) < crit;
+  i32 lo = 2*s->weapon_min+stat, hi = 2*s->weapon_max+stat;
+  s->critical = (i32)ff_fighter_roll(s,100) < (i32)((dex/10)*j->critical);
   if (s->critical) {
-    lo = (i32)(lo*(la<=ld ? 1.1f : npc ? 1.4f : 1.2f));
-    hi = (i32)(hi*(la<=ld ? 1.4f : npc ? 1.8f : 2.f));
+    lo = (i32)(lo*(la<=ld ? 1.1f : 1.2f));
+    hi = (i32)(hi*(la<=ld ? 1.4f : 2.f));
     s->flags |= FF_AF_CRITICAL;
-    // bFlyByAttack: xRandom(100) < 15 against a mob that CanFlyByAttack, never a player (MoverAttack.cpp:1385-1392)
-    if ((i32)ff_fighter_roll(s,100) < 15 && !npc) s->flags |= FF_AF_FLYING;
+    // bFlyByAttack: xRandom(100) < 15 against a mob that CanFlyByAttack (MoverAttack.cpp:1385-1392)
+    if ((i32)ff_fighter_roll(s,100) < 15) s->flags |= FF_AF_FLYING;
   }
-  i32 bp = npc ? m->npc_atk_bp : m->pc_atk_bp;
-  i32 power = ff_combat_scaled(lo + (hi>lo ? (i32)ff_fighter_roll(s,(u32)(hi-lo)) : 0),bp) + (npc ? 0 : FF_EVENT_LUA_POWER);
-  if (npc && la>ld) power = (i32)(power*(1+.05f*(la-ld)));
-  i32 sta = npc ? ff_fighter_stat(s,1) : m->sta;
-  i32 core = (i32)((2*ld+sta/2)/2.8f-4+(sta-14)*(npc ? j->defense : 1))+(npc ? 0 : m->armor/4);
-  // GetDefenseByItem(TRUE) (MoverAttack.cpp:214) rolls after the attack power, then DST_ADJDEF
-  if (npc) core += (s->armor_min+(s->armor_max>s->armor_min ? (i32)ff_fighter_roll(s,(u32)(s->armor_max-s->armor_min)) : 0))/4+s->adj_def;
-  i32 d = MAX(0,power-ff_combat_scaled(MAX(0,core),bp)-(npc ? FF_EVENT_LUA_POWER : 0));
+  i32 power = ff_combat_scaled(lo + (hi>lo ? (i32)ff_fighter_roll(s,(u32)(hi-lo)) : 0),m->pc_atk_bp) + FF_EVENT_LUA_POWER;
+  i32 core = (i32)((2*ld+m->sta/2)/2.8f-4+(m->sta-14))+m->armor/4;
+  i32 d = MAX(0,power-ff_combat_scaled(MAX(0,core),m->pc_atk_bp));
   if (d > 0) {
-    i32 roll = (i32)ff_fighter_roll(s,npc ? 80 : 100);
+    i32 roll = (i32)ff_fighter_roll(s,100);
     // GetBlockFactor below 1 marks AF_BLOCKING (PostCalcGeneric, MoverAttack.cpp:1428-1436)
-    if (roll >= (npc ? 75 : 95)) d /= 10, s->flags |= FF_AF_BLOCKING;
-    else if (roll>5 && npc) {
-      // fAdd floors at 0 before DST_BLOCK_MELEE joins it (GetBlockFactor, MoverAttack.cpp:745-754)
-      f32 diff = ld/((ld+la)*15.f)+m_minf(10,(dex+m->dex+2)*(dex-m->dex)/800.f);
-      if (roll < (i32)(dex/8.f*j->block+(m_maxf(0,diff)+(f32)s->adj_block_melee))) d=0, s->flags |= FF_AF_BLOCKING;
-    } else if (roll>5 && (m->er-ld)/2>roll) d /= 5, s->flags |= FF_AF_BLOCKING;
+    if (roll >= 95) d /= 10, s->flags |= FF_AF_BLOCKING;
+    else if (roll>5 && (m->er-ld)/2>roll) d /= 5, s->flags |= FF_AF_BLOCKING;
   }
   // no damage takes the critical and flying flags back (:1451-1455)
   if (!d) s->flags &= ~(u32)(FF_AF_CRITICAL | FF_AF_FLYING);
-  return ff_combat_final(npc ? MAX(d,power/10) : d,ld-la);
+  return ff_combat_final(d,ld-la);
+}
+
+// CMover::GetAttackResult for a monster on a player (MoverAttack.cpp:241-281): it hits when xRandom(100) is under this
+static i32 ff_mob_hit_rate(const FfMobSpec *m, const FfFighter *d) {
+  i32 la = m->level, ld = d->level, parry = ff_fighter_stat(d,2)/2;
+  f32 chance = (1.5f*m->hr/(m->hr+parry))*2*(.5f*la/(la+.3f*ld))*100;
+  return (i32)m_clampf((f32)(i32)chance,20,96);
+}
+
+// GetHitPower's critical range for a monster on a player (MoverAttack.cpp:1356-1376): an NPC above the defender's level
+// takes 1.4/1.8, else 1.1/1.4
+static void ff_mob_critical(const FfMobSpec *m, const FfFighter *d, i32 *lo, i32 *hi) {
+  b32 above = m->level > d->level;
+  *lo = (i32)(*lo*(above ? 1.4f : 1.1f));
+  *hi = (i32)(*hi*(above ? 1.8f : 1.4f));
+}
+
+// the attack value xRandom(nMin, nMax) gave, as ATK: the NPC multiplier, GetATKMultiplier and the level bonus
+static i32 ff_mob_power(const FfMobSpec *m, const FfFighter *d, i32 atk, f32 rate) {
+  i32 power = (i32)(ff_combat_scaled(atk,m->npc_atk_bp)*rate);
+  return m->level > d->level ? (i32)(power*(1+.05f*(m->level-d->level))) : power;
+}
+
+// CalcDefense with the defense item's roll and the event script's +1 (MoverAttack.cpp:514-522): the damage before blocking
+static i32 ff_mob_defended(const FfMobSpec *m, const FfFighter *d, i32 power, i32 item) {
+  const FfJobSpec *j = &ff_job_specs[d->assist != 0];
+  i32 ld = d->level, sta = ff_fighter_stat(d,1);
+  i32 core = (i32)((2*ld+sta/2)/2.8f-4+(sta-14)*j->defense);
+  return MAX(0,power-ff_combat_scaled(MAX(0,core)+item/4+d->adj_def+FF_EVENT_LUA_POWER,m->pc_def_bp));
+}
+
+// PostCalcGeneric's block with GetBlockFactor's xRandom(80), drawn only when damage remains, then the NPC floor
+// (MoverAttack.cpp:731-760, 1419-1457)
+static i32 ff_mob_dealt(const FfMobSpec *m, const FfFighter *d, i32 power, i32 dmg, i32 roll, u32 *flags) {
+  const FfJobSpec *j = &ff_job_specs[d->assist != 0];
+  i32 la = m->level, ld = d->level, dex = ff_fighter_stat(d,2);
+  if (dmg > 0) {
+    if (roll >= 75) dmg = (i32)(dmg*.1f), *flags |= FF_AF_BLOCKING;
+    else if (roll > 5) {
+      f32 diff = ld/((ld+la)*15.f)+m_minf(10,(dex+m->dex+2)*(dex-m->dex)/800.f);
+      // fAdd floors at 0 before DST_BLOCK_MELEE joins it (GetBlockFactor, MoverAttack.cpp:745-754)
+      if (roll < (i32)(dex/8.f*j->block+(m_maxf(0,diff)+(f32)d->adj_block_melee))) dmg = 0, *flags |= FF_AF_BLOCKING;
+    }
+  }
+  dmg = MAX(dmg,(i32)(power*.1f));
+  if (!dmg) *flags &= ~(u32)(FF_AF_CRITICAL | FF_AF_FLYING);
+  return ff_combat_final(dmg,ld-la);
+}
+
+// One monster hit on a player at its hit frame: GetHitPower (MoverAttack.cpp:1348-1417), then ff_mob_defended and
+// ff_mob_dealt. lo and hi are GetHitMinMax of the swing's attack item, rate GetATKMultiplier. Every draw is the mover's
+// next xRand in v15's order: critical (IsCriticalAttack, :723-729), the fly-by a critical draws, attack, defense item,
+// block; consecutive words alternate parity, so a critical (an even word under 100) leaves the attack draw even
+static i32 ff_mob_hit(const FfMobSpec *m, i32 lo, i32 hi, f32 rate, const FfFighter *d, u32 *dice, u32 *flags) {
+  *flags = FF_AF_GENERIC;
+  if ((i32)ff_xrandom(dice,100) < m->dex/10) {
+    ff_mob_critical(m,d,&lo,&hi);
+    *flags |= FF_AF_CRITICAL;
+    ff_xrandom(dice,100); // bFlyByAttack is drawn and ignored against a player (MoverAttack.cpp:1385-1392)
+  }
+  i32 power = ff_mob_power(m,d,lo + (hi>lo ? (i32)ff_xrandom(dice,(u32)(hi-lo)) : 0),rate);
+  i32 item = d->armor_min+(d->armor_max>d->armor_min ? (i32)ff_xrandom(dice,(u32)(d->armor_max-d->armor_min)) : 0);
+  i32 dmg = ff_mob_defended(m,d,power,item);
+  return ff_mob_dealt(m,d,power,dmg,dmg > 0 ? (i32)ff_xrandom(dice,80) : 0,flags);
 }
 
 // AddSkillProp at the learned level (MoverAttack.cpp:1474): that level's ability range and costs, the level as rank

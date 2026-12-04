@@ -73,6 +73,11 @@ static b32 flyff_ground_step(v3 *p, v3 d, f32 n) {
 #define ALLOC_FREE(a,p) free(p)
 #include "play_sim.h"
 
+// every slot alive at full HP, as the server's first snapshot shows them
+static void spawn_all(FfPlay *p) {
+  for (u32 i=0;i<p->count;i++) p->mobs[i].state=FF_MOB_IDLE, p->mobs[i].hp=p->mobs[i].max_hp, p->mobs[i].serial=1;
+}
+
 typedef struct {
   b32 visible, culled;
   aabb world_bounds;
@@ -116,10 +121,10 @@ enum { SCHED_STEPS = 100, SCHED_SAMPLES = 128 };
 
 static void arena(FfPlay *p, AssetSystem *assets, FfMotion *m, FfMotionWorld *w, FfInteraction *in) {
   ff_play_init(p, assets);
-  ff_play_population(p);
-  for (u32 i=0;i<p->count;i++) p->mobs[i].pos=p->mobs[i].home=(v3){400,0,400};
+  spawn_all(p);
+  for (u32 i=0;i<p->count;i++) p->mobs[i].pos =(v3){400,0,400};
   FfPlayMob *mob = p->mobs+1;
-  mob->pos = mob->home = (v3){0, 0, -5};
+  mob->pos = (v3){0, 0, -5};
   mob->hp = 1000000;
   bind(&mob->model, mob->pos, .8f);
   *m = ff_motion_start((v3){0, 0, -3.5f}, M_PI);
@@ -303,8 +308,8 @@ static void attacks(void) {
   assert(n >= 1 && press == 0 && !strcmp(s[0].token, "fixture-skill") && s[0].start == 1);
 }
 
-// an attack keeps the target it was accepted on: selecting another mob and the struck mob turning for home and moving
-// sideways between the start and the marker change neither the facing, which SetAngle(GetDegree) set once on
+// an attack keeps the target it was accepted on: selecting another mob and the struck mob, as the server moves it, turning
+// for home and moving sideways between the start and the marker change neither the facing, which SetAngle(GetDegree) set once on
 // acceptance, nor the contact (ActionMoverState.cpp:1080-1088, ActionMoverMsg.cpp:618-628, 645-648, 682-687,
 // MoverMove.cpp:352-355, ActionMoverDmg.cpp:54-60)
 static void target(void) {
@@ -315,7 +320,7 @@ static void target(void) {
   FfInteraction in;
   arena(&p, &assets, &m, &w, &in);
   FfPlayMob *struck = p.mobs+1, *other = p.mobs+2;
-  other->pos = other->home = (v3){6, 0, -3.5f};
+  other->pos = (v3){6, 0, -3.5f};
   bind(&other->model, other->pos, .8f);
   u32 step = 0;
   while (!p.swing.active && step < 10) ff_play_step(&p, &in, &m, (FfMotionInput){0}, false, .1f, &w, NULL, &assets), ++step;
@@ -324,9 +329,9 @@ static void target(void) {
   assert(accepted == ff_motion_angle(p.facing) && !p.face);
   p.target = 2;
   struck->state = FF_MOB_RETURN;
-  struck->home = (v3){-60, 0, struck->pos.z};
   while (p.swing.fired < 0 && step < 100) {
     assert(struck->state == FF_MOB_RETURN);
+    struck->pos.x -= .2f;
     ff_play_step(&p, &in, &m, (FfMotionInput){0}, false, .1f, &w, NULL, &assets);
     ++step;
     assert(m.angle == accepted);
@@ -347,7 +352,7 @@ static void target(void) {
   while (!p.swing.active && step < 10) ff_play_step(&p, &in, &m, (FfMotionInput){0}, false, .1f, &w, NULL, &assets), ++step;
   assert(p.swing.active && p.motion_seq == 1);
   accepted = m.angle;
-  struck->pos = struck->home = (v3){2.5f, 0, -4.5f};
+  struck->pos = (v3){2.5f, 0, -4.5f};
   bind(&struck->model, struck->pos, .8f);
   while (p.motion_seq == 1 && step < 200) {
     ff_play_step(&p, &in, &m, (FfMotionInput){0}, false, .1f, &w, NULL, &assets);
@@ -407,7 +412,7 @@ static void dispatch(void) {
   // and the pursuit ends (WndManager.cpp:3323-3360; Mover.h:1004-1011; MoverMove.cpp:352-355)
   for (u32 far = 0; far < 2; ++far) {
     arena(&p, &assets, &m, &w, &in);
-    if (far) p.mobs[1].pos = p.mobs[1].home = (v3){0, 0, -15};
+    if (far) p.mobs[1].pos = (v3){0, 0, -15};
     ff_play_step(&p, &in, &m, (FfMotionInput){0}, false, .1f, &w, NULL, &assets);
     ff_play_step(&p, &in, &m, (FfMotionInput){0}, false, .1f, &w, NULL, &assets);
     assert(far ? p.cmd == 0 && m.has_dest : p.swing.active);
@@ -444,7 +449,7 @@ static void dispatch(void) {
   // again, the kill of mob 1 moves the focus to mob 2 with auto-attack off (WndWorld.cpp:6389-6419, 6911-6915;
   // WndManager.cpp:3328-3334; DPClient.cpp:1937-1948)
   arena(&p, &assets, &m, &w, &in);
-  p.mobs[2].pos = p.mobs[2].home = (v3){4, 0, -6};
+  p.mobs[2].pos = (v3){4, 0, -6};
   bind(&p.mobs[2].model, p.mobs[2].pos, .8f);
   ff_interact_click(&in, &p, (FfPick){.mob = 2});
   assert(in.mode == FF_INTERACT_AUTO && p.target == 1 && in.has_next && in.next == 2);
@@ -482,8 +487,8 @@ static void click(void) {
   AssetSystem assets = {0};
   FfPlay p;
   ff_play_init(&p, &assets);
-  ff_play_population(&p);
-  for (u32 i = 0; i < p.count; i++) p.mobs[i].pos = p.mobs[i].home = (v3){400, 0, 400};
+  spawn_all(&p);
+  for (u32 i = 0; i < p.count; i++) p.mobs[i].pos = (v3){400, 0, 400};
   FfMotionWorld w = {.slide = sched_slide, .height = sched_height, .attribute = sched_attribute,
                      .land_slide = sched_land_slide};
   FfInteraction in = {0};
@@ -567,7 +572,7 @@ static void skills(void) {
   // out of reach, the first world update after the shortcut already walks toward the target
   skilled(&p, &assets, &m, &w, &in);
   ff_interact_move_key(&in);
-  p.mobs[1].pos = p.mobs[1].home = (v3){0, 0, -15};
+  p.mobs[1].pos = (v3){0, 0, -15};
   f32 z = m.pos.z;
   assert(ff_play_use(&p, 1) && p.cmd == 1);
   ff_play_step(&p, &in, &m, (FfMotionInput){0}, false, .1f, &w, NULL, &assets);
@@ -579,7 +584,7 @@ static void skills(void) {
   ff_interact_move_key(&in);
   p.skill_timer_stop = true;
   p.fp = 0;
-  p.mobs[1].pos = p.mobs[1].home = (v3){0, 0, -15};
+  p.mobs[1].pos = (v3){0, 0, -15};
   z = m.pos.z;
   assert(ff_play_use(&p, 1) && p.cmd == 1);
   for (u32 i = 0; i < 200 && p.cmd == 1; ++i) ff_play_step(&p, &in, &m, (FfMotionInput){0}, false, .1f, &w, NULL, &assets);
@@ -657,7 +662,7 @@ static void skills(void) {
     assert(ff_play_use(&p, 1));
     ff_play_step(&p, &in, &m, (FfMotionInput){0}, false, .1f, &w, NULL, &assets);
     assert(p.cmd < 0 && p.request_slot < 0 && m.pos.z == -3.5f);
-    p.mobs[1].pos = p.mobs[1].home = (v3){0, 0, -60};
+    p.mobs[1].pos = (v3){0, 0, -60};
     for (u32 i = 0; i < 5; ++i) {
       ff_play_step(&p, &in, &m, (FfMotionInput){0}, false, .1f, &w, NULL, &assets);
       assert(p.cmd < 0 && p.request_slot < 0 && !p.swing.active);
@@ -673,7 +678,7 @@ static void skills(void) {
   p.line_blocked = wall_between;
   p.cue_context = &wall;
   p.skill_timer_stop = true;
-  p.mobs[1].pos = p.mobs[1].home = (v3){0, 0, -15};
+  p.mobs[1].pos = (v3){0, 0, -15};
   assert(ff_play_use(&p, 1));
   v3 from = m.pos;
   for (u32 i = 0; i < 300 && p.cmd == 1; ++i) {
@@ -744,8 +749,8 @@ static void consumers(void) {
   AssetSystem assets = {0};
   FfPlay p;
   ff_play_init(&p, &assets);
-  ff_play_population(&p);
-  for (u32 i=0;i<p.count;i++) p.mobs[i].pos=p.mobs[i].home=(v3){400,0,400};
+  spawn_all(&p);
+  for (u32 i=0;i<p.count;i++) p.mobs[i].pos =(v3){400,0,400};
   FfMotionWorld w = {.slide = sched_slide, .height = sched_height, .attribute = sched_attribute,
                      .land_slide = sched_land_slide};
   FfMotion a = ff_motion_start((v3){0}, 0), b = a;
@@ -871,7 +876,7 @@ static void presentation(void) {
   assert(!mob->flung && !strcmp(mob->motion, "MTI_DIE1"));
   // a force death facing 90 degrees through the display tick, whose 0.7 s fly clip ends half way up: up at 0.2048 and
   // along +x at 0.1434 a step, drawn all the way, down onto the flat ground in MTI_DMGDIE some 82 steps and 11.7 m on,
-  // and gone once that clip has played
+  // where it lies until the server frees its slot
   mob->state = FF_MOB_CORPSE;
   ff_play_mob_death(&p, mob, true, 90);
   assert(mob->flung && !strcmp(mob->motion, "MTI_DMGFLY") && mob->model.count);
@@ -885,13 +890,67 @@ static void presentation(void) {
   assert(!mob->flung && !strcmp(mob->motion, "MTI_DMGDIE") && mob->fly.y == 0 && mob->model.count);
   assert(steps > 75 && steps < 90 && top > 3.8f && top < 4.4f && m_absf(mob->fly.x - .1434f * steps) < 1e-2f);
   for (u32 step = 0; step < 50; ++step) ff_play_tick(&p, NULL, &assets, mob->pos, FF_STEP_SECONDS);
+  assert(mob->state == FF_MOB_CORPSE && mob->model.count && !strcmp(mob->motion, "MTI_DMGDIE"));
+  ff_play_mob_lost(mob);
+  ff_play_tick(&p, NULL, &assets, mob->pos, FF_STEP_SECONDS);
   assert(mob->state == FF_MOB_EMPTY && !mob->model.count);
+  ff_play_destroy(&p, NULL, &assets);
+}
+
+// the avatar's pose in network play over many draws: death from the server's HP, held whatever the feed did, and the
+// struck reaction on its own clock beside a swing (ActionMoverMsg.cpp:964-966, ActionMoverState.cpp:531-533)
+static void death_pose(void) {
+  AssetSystem assets = {0};
+  FfPlay p;
+  ff_play_init(&p, &assets);
+  p.remote = true;
+  FfMotion m = ff_motion_start((v3){0}, 0);
+  b32 loop;
+  f32 seek;
+  CString stand = ff_play_pose(&p, &m, false, &loop, &seek);
+  assert(strcmp(stand, "MTI_DIE1") && seek < 0);
+  // a struck reaction plays its whole clip, not one pass, and then the stance returns
+  ff_play_player_hurt(&p, "MTI_DMG1");
+  for (i32 i = 0; i < 40; ++i, p.time += .016f)
+    assert(!strcmp(ff_play_pose(&p, &m, false, &loop, &seek), "MTI_DMG1") && seek < 0 && !loop);
+  p.time += .1f;
+  assert(!strcmp(ff_play_pose(&p, &m, false, &loop, &seek), stand));
+  // a swing the server's stride holds outranks the reaction
+  ff_play_player_hurt(&p, "MTI_DMG1");
+  p.swing.active = true, p.swing.frame = p.shown_frame = 6, p.player_motion = "fixture-swing";
+  assert(!strcmp(ff_play_pose(&p, &m, false, &loop, &seek), "fixture-swing") && seek == .2f);
+  p.swing.active = false, p.player_motion = NULL;
+  // a delayed snapshot: the client first sees the avatar with 0 HP and no death in its feed; it lies at MTI_DIE1's last
+  // frame from the first draw and for every draw after
+  p.hp = 0, p.reaction = NULL;
+  for (i32 i = 0; i < 600; ++i, p.time += .016f) {
+    assert(!strcmp(ff_play_pose(&p, &m, false, &loop, &seek), "MTI_DIE1") && !loop && seek == .7f);
+    m.move = i & 1 ? FF_MOVE_FORWARD : FF_MOVE_STAND;
+  }
+  // the fall seen through the feed plays from its start, and is still the pose long after the feed pass
+  p.fell = true;
+  ff_play_player_hurt(&p, "MTI_DMG1");
+  for (i32 i = 0; i < 600; ++i, p.time += .016f)
+    assert(!strcmp(ff_play_pose(&p, &m, false, &loop, &seek), "MTI_DIE1") && seek < 0 && !loop);
+  // only the server's revival ends it
+  ff_play_revived(&p);
+  assert(!strcmp(ff_play_pose(&p, &m, false, &loop, &seek), "MTI_DIE1"));
+  p.hp = 46;
+  m.move = FF_MOVE_STAND;
+  assert(!strcmp(ff_play_pose(&p, &m, false, &loop, &seek), stand) && !p.fell && seek < 0);
+  // solo play keeps its own reaction clock in player_motion
+  p.remote = false, p.hp = 0, p.player_motion = "MTI_DIE1";
+  assert(!strcmp(ff_play_pose(&p, &m, false, &loop, &seek), "MTI_DIE1") && seek < 0);
   ff_play_destroy(&p, NULL, &assets);
 }
 
 int main(int argc, char **argv) {
   if (argc > 1 && !strcmp(argv[1], "presentation")) {
     presentation();
+    return 0;
+  }
+  if (argc > 1 && !strcmp(argv[1], "death")) {
+    death_pose();
     return 0;
   }
   if (argc > 1 && !strcmp(argv[1], "drop")) {
@@ -931,11 +990,11 @@ int main(int argc, char **argv) {
   AssetSystem assets = {0};
   FfPlay p;
   ff_play_init(&p, &assets);
-  ff_play_population(&p);
+  spawn_all(&p);
   FfPlayMob *near = p.mobs+1, *far = p.mobs+2;
-  near->pos = near->home = (v3){0, 1, -5};
-  far->pos = far->home = (v3){0, 1, -10};
-  for (u32 i=0;i<p.count;i++) if (p.mobs+i!=near && p.mobs+i!=far) p.mobs[i].pos=p.mobs[i].home=(v3){400,0,400};
+  near->pos = (v3){0, 1, -5};
+  far->pos = (v3){0, 1, -10};
+  for (u32 i=0;i<p.count;i++) if (p.mobs+i!=near && p.mobs+i!=far) p.mobs[i].pos =(v3){400,0,400};
   bind(&near->model, near->pos, .8f);
   bind(&far->model, far->pos, .8f);
   p.position = (v3){0};
@@ -992,12 +1051,12 @@ int main(int argc, char **argv) {
   finish(&p, .01f);
 
   // out of reach the command waits, and arrives once the target is in reach
-  near->pos = near->home = (v3){0, 1, -40};
+  near->pos = (v3){0, 1, -40};
   bind(&near->model, near->pos, .8f);
   finish(&p, 1);
   assert(!ff_interact_step(&in, &p, false, &destination) && p.cmd == 0 && in.mode == FF_INTERACT_AUTO);
   assert(!ff_play_arrive(&p, p.position) && p.cmd == 0 && !p.swing.active);
-  near->pos = near->home = (v3){0, 1, -5};
+  near->pos = (v3){0, 1, -5};
   bind(&near->model, near->pos, .8f);
   assert(ff_play_arrive(&p, p.position) && p.cmd < 0 && p.pending_slot == 0);
   // a command on a target that vanished is dropped on arrival
@@ -1007,7 +1066,7 @@ int main(int argc, char **argv) {
   assert(ff_play_arrive(&p, p.position) && p.cmd < 0 && !p.swing.active);
   --near->serial;
 
-  far->pos = far->home = (v3){0, 1, -10};
+  far->pos = (v3){0, 1, -10};
   // with auto-attack on another monster is queued as the next target and the focus stays (WndWorld.cpp:6911-6915)
   ff_interact_click(&in, &p, (FfPick){.mob = (i32)(far-p.mobs)});
   assert(in.mode == FF_INTERACT_AUTO && p.target == (i32)(near-p.mobs) && in.has_next && in.next == (i32)(far-p.mobs));

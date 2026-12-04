@@ -11,7 +11,7 @@ import re
 from copy import deepcopy
 from math import floor, isfinite
 
-from .models import typed_key
+from .models import _glb, _motion_times, typed_key
 from .world import CELLS, MAX_RADIUS, _coord, _cstring, _float, _integer, _vector
 
 MOTIONS = ("MTI_STAND", "MTI_WALK", "MTI_RUN", "MTI_ATK1", "MTI_DMG1", "MTI_DIE1")
@@ -24,8 +24,8 @@ MOB_MOTIONS = MOTIONS + ("MTI_DMGFLY", "MTI_DMGDIE")
 SCHEMA = {
     "Mob": {
         "unsigned": "id item_id",
-        "const char *": "model_key name",
-        "int": "level hp str sta dex hr er armor atk_min atk_max reattack_ms xp scan "
+        "const char *": "model_key name attack3_motion",
+        "int": "level hp str sta dex hr er armor atk_min atk_max atk3_min atk3_max reattack_ms xp scan "
         "npc_atk_bp pc_def_bp pc_atk_bp npc_def_bp gold_min gold_max max_item random_opts correction unowned "
         "kind_once fly_by_attack",
         "float": "speed radius scale attack_range",
@@ -50,6 +50,9 @@ SCHEMA = {
     "Hand": {"unsigned": "item", "int": "job"},
     "Level": {"long long": "xp cap", "int": "points"},
     "Player": {"unsigned": "id", "float": "speed radius"},
+    "Revival": {"float": "x y z"},
+    "RevivalRect": {"float": "xmin zmin xmax zmax x y z"},
+    "SafetyRect": {"float": "xmin zmin xmax zmax"},
 }
 
 
@@ -174,6 +177,15 @@ def _motion(binding, token):
     return _uint(m["id"])
 
 
+def _hit_motion(pack, binding, token):
+    """the clip's earliest MA_HIT key in seconds, where the swing deals its blow (ActionMoverState.cpp:1080, 1123-1125);
+    a key at 0 is a hit on the first frame, a clip with none is refused"""
+    _motion(binding, token)
+    duration, hit = _motion_times(*_glb(pack.path(binding["motions"][token]["asset"])))
+    _need(duration > 0 and hit >= 0, f"{binding['symbol']}: {token} has no hit event")
+    return hit
+
+
 def _radius(pack, models, parts, scale):
     bounds = []
     for part in parts:
@@ -251,7 +263,7 @@ def _rules(data, ident):
     return scan if scan is not None else 10, gold["min"], gold["max"]
 
 
-def _regions(pack, selection, ot_region, begin, revival):
+def _regions(pack, selection, ot_region, begin, revival, safety):
     cat = pack.catalog("worlds")
     entry = cat["registry"][str(_uint(selection["world_id"]))]
     _need(
@@ -274,23 +286,33 @@ def _regions(pack, selection, ot_region, begin, revival):
     _need(len(rows) == side["count"], "region count mismatch")
     marks = [r for r in rows if r["kind"] == "region" and r["type_id"] == ot_region]
     start = _one((r for r in marks if r["index"] == begin), "Madrigal RI_BEGIN")
-    lodestar = _one(
-        (
-            r
-            for r in marks
-            if r["index"] == revival
-            and r["region_key"] == "flaris"
-            and r["target_key"] == 0
-            and r["requirements"]["chao_key"] == 0
-        ),
-        "normal Flaris revival destination",
-    )
+    # worldmng.cpp:515-524,627-657 separates key points from rects and scans both in file order.
+    normal = [r for r in marks if r["index"] == revival and r["requirements"]["chao_key"] == 0]
+    points = [r for r in normal if r["target_key"] == 0]
+    lodestar = _one((r for r in points if r["region_key"] == "flaris"), "normal Flaris revival destination")
 
     def position(row):
         x, y, z = _vector(row, "position", 3)
         p = _vector(row, "position_gltf", 3)
         _need(p == (x, y, -z), "incorrectly reflected RGN position")
         return p
+
+    def rect(row):
+        left, top, right, bottom = _vector(row, "rect", 4)
+        _need(left < right and top < bottom, "degenerate region rectangle")
+        return dict(xmin=left, zmin=-bottom, xmax=right, zmax=-top)
+
+    point_rows = [dict(zip(("x", "y", "z"), position(r))) for r in points]
+    keyed = {}
+    for r, p in zip(points, point_rows):
+        keyed.setdefault(r["region_key"], p)  # worldmng.cpp:615-624 takes the first matching key.
+    revival_rects = []
+    for r in normal:
+        if r["target_key"]:
+            _need(r["region_key"] in keyed, "revival rectangle has no destination")
+            revival_rects.append({**rect(r), **keyed[r["region_key"]]})
+    # AIMonster.cpp:1610-1615 checks the target's RA_SAFETY bit (define.h:140).
+    safety_rects = [rect(r) for r in marks if _uint(r["attributes"]) & safety]
 
     anchors = [position(r) for r in (start, lodestar)]
     _need(
@@ -341,14 +363,17 @@ def _regions(pack, selection, ot_region, begin, revival):
             **dict(zip(("xmin", "zmin", "xmax", "zmax"), rect)),
         )
 
-    return anchors, group
+    return anchors, group, {"Revival": point_rows, "RevivalRect": revival_rects, "SafetyRect": safety_rects}
 
 
 def _emit(rows, anchors):
     lines = []
-    for label, values in rows.items():
+    for label in SCHEMA:
+        values = rows.get(label, [])
         types = {k: t for t, names in SCHEMA[label].items() for k in names.split()}
         typename, var = f"Ff{label}Spec", f"ff_{label.lower()}_spec"
+        if label.endswith("Rect"):
+            typename, var = f"Ff{label}", f"ff_{label[:-4].lower()}_rect"
         lines.append("typedef struct { " + " ".join(f"{t} {k};" for k, t in types.items()) + f" }} {typename};")
         items = []
         for fields in values:
@@ -376,7 +401,8 @@ def _emit(rows, anchors):
             lines.append(f"static const {typename} *const {var}s = ({typename} *)0;")
         else:
             lines.append(f"static const {typename} {var}s[] = {{\n" + ",\n".join(items) + "\n};")
-            lines.append(f"#define FF_{label.upper()}_SPEC_COUNT {len(items)}")
+        if label != "Player":
+            lines.append(f"#define {var.upper()}_COUNT {len(items)}")
     lines.append("#define FF_SPAWN_POPULATION " + str(sum(r["count"] for r in rows["Spawn"])))
     for name, p in zip(("start", "revival"), anchors):
         lines.append(f"static const v3 ff_play_{name} = {{" + ",".join(map(_float, p)) + "};")
@@ -401,7 +427,8 @@ def prepare_play(pack, selection):
     )
     defs = _table(pack, "define.h", "definitions")["symbols"]
     region_ids = _table(pack, "defineObj.h", "definitions")["symbols"]
-    anchors, group = _regions(pack, result, defs["OT_REGION"], region_ids["RI_BEGIN"], region_ids["RI_REVIVAL"])
+    anchors, group, region_rows = _regions(pack, result, defs["OT_REGION"], region_ids["RI_BEGIN"],
+                                            region_ids["RI_REVIVAL"], defs["RA_SAFETY"])
     result["focus_gltf"] = list(anchors[0])
     mover_sheet = _table(pack, "propMover.txt", "movers")
     item_sheet = _table(pack, "propItem.txt", "items")
@@ -446,6 +473,7 @@ def prepare_play(pack, selection):
         parts.append(part_row)
     _need(parts, "select native player parts")
     rows = {label: [] for label in SCHEMA}
+    rows.update(region_rows)
     rows["Luck"] = [{"chance": _uint(v)} for r in luck for v in r]
     rows["Player"].append(
         {
@@ -502,6 +530,21 @@ def prepare_play(pack, selection):
         rows["Spawn"].append(dict(spec=n, **spawn))
         item_id = _ref(m, refs, "dwAtk1", "item")
         item, _, iid = _row(item_sheet, "item", item_id)
+        attack3, refs3, iid3 = _row(item_sheet, "item", _ref(m, refs, "dwAtk3", "item"))
+        _need(iid3["symbol"] == m["dwAtk3"], "monster ATK3 item ID mismatch")
+        # methods 1 and 2 send OBJMSG_ATK1, which plays MTI_ATK1 whatever the item (AIMonster.cpp:1293-1298,
+        # ActionMoverMsg.cpp:665-667); the deathblow's DoAttackSP plays its item's dwUseMotion, MTI_ATK1 when it names
+        # none (MoverSkill.cpp:3399-3407, ActionMoverMsg.cpp:711-728)
+        use = _one((k for k in attack3 if k.startswith("dwUseMotion")), "item use motion")
+        attack3_motion = attack3[use] or "MTI_ATK1"
+        _need(
+            not attack3[use] or _ref(attack3, refs3, use, "motionSlot") == _motion(binding, attack3_motion),
+            f"{symbol}: ATK3 motion slot ID mismatch",
+        )
+        for token in ("MTI_ATK1", attack3_motion):
+            _hit_motion(pack, binding, token)
+        # the port's corpse lasts the default m_nDeadCnt, so no dwHoldingTime (ActionMoverMsg.cpp:974-984)
+        _need(not _optional_count(m["dwHoldingTime"]), "unsupported monster holding time")
         _need(
             iid["symbol"] == m["dwAtk1"] and item["dwAttackRange"] == "AR_SHORT", "unsupported monster attack item"
         )
@@ -562,8 +605,12 @@ def prepare_play(pack, selection):
                 pc -= elements[min(level - 3, len(elements))][1]
         atk_min = _count(m["dwAtkMin"]) + _count(item["dwAbilityMin"])
         atk_max = _count(m["dwAtkMax"]) + _count(item["dwAbilityMax"])
+        # MoverAttack.cpp:473-486 adds the chosen item's ability; MoverActEvent.cpp:1897-1898 selects ATK3.
+        atk3_min = _count(m["dwAtkMin"]) + _count(attack3["dwAbilityMin"])
+        atk3_max = _count(m["dwAtkMax"]) + _count(attack3["dwAbilityMax"])
         _need(
             atk_min <= atk_max
+            and atk3_min <= atk3_max
             and m["dwLevel"]
             and m["dwAddHp"]
             and m["fSpeed"] > 0
@@ -577,6 +624,7 @@ def prepare_play(pack, selection):
                 "item_id": item_id,
                 "model_key": key,
                 "name": names[m["szName"]],
+                "attack3_motion": attack3_motion,
                 "level": m["dwLevel"],
                 "hp": m["dwAddHp"],
                 "str": m["dwStr"],
@@ -587,6 +635,8 @@ def prepare_play(pack, selection):
                 "armor": m["dwNaturealArmor"],
                 "atk_min": atk_min,
                 "atk_max": atk_max,
+                "atk3_min": atk3_min,
+                "atk3_max": atk3_max,
                 "reattack_ms": m["dwReAttackDelay"],
                 "xp": m["dwExpValue"],
                 "scan": scan,
@@ -612,7 +662,7 @@ def prepare_play(pack, selection):
                 "fly_by_attack": int(m["dwClass"] not in ("RANK_SUPER", "RANK_MATERIAL", "RANK_MIDBOSS")),
             }
         )
-        add_clips(key, MOB_MOTIONS)
+        add_clips(key, (*MOB_MOTIONS, attack3_motion))
 
     add_clips(player_key, PLAYER_MOTIONS)
     # one melee skill of a job: its propSkill row, its rank rows and its use motion (MoverAttack.cpp:1459-1539)

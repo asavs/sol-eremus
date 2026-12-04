@@ -126,8 +126,7 @@ class PlayHudTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"needs selected"):
             self.prepare()
 
-    @unittest.skipUnless(shutil.which("clang") and (ROOT/"hz/src/engine/ui/ui.h").exists(),"needs Kaigen SDK headers and clang")
-    def test_slot_dispatch_and_rejected_queue_do_not_consume_slots(self):
+    def run_probe(self, *args):
         area = self.pack.root
         (area/"private").mkdir()
         (area/"private/play_hud.inc").write_text(self.prepare()[0])
@@ -137,4 +136,15 @@ class PlayHudTests(unittest.TestCase):
         for d in ["","engine","vendor","generated","generated/engine","vendor/Vulkan-Headers/include"]:
             args += ["-isystem",str(ROOT/"hz/src"/d)]
         subprocess.run([*args,str(Path(__file__).with_name("play_hud_probe.c")),"-lm","-o",str(area/"probe")],check=True)
-        subprocess.run([area/"probe"],check=True)
+        subprocess.run([area/"probe",*args],check=True)
+
+    @unittest.skipUnless(shutil.which("clang") and (ROOT/"hz/src/engine/ui/ui.h").exists(),"needs Kaigen SDK headers and clang")
+    def test_slot_dispatch_and_rejected_queue_do_not_consume_slots(self):
+        self.run_probe()
+
+    @unittest.skipUnless(shutil.which("clang") and (ROOT/"hz/src/engine/ui/ui.h").exists(),"needs Kaigen SDK headers and clang")
+    def test_revival_window_follows_server_hp_and_its_lodestar_button_asks(self):
+        # finding 6: APP_REVIVAL opens while the replicated HP is 0, a press and release on WIDC_REVIVAL_TO_LODESTAR asks
+        # for the revival each time, a press dragged off asks nothing, clicking never closes it, and it is gone only once
+        # the server's HP is above 0 (resdata.inc:10964-10974; WndField.cpp:12205-12208, 12268-12270; DPClient.cpp:3271-3273)
+        self.run_probe("revival")

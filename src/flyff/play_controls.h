@@ -59,7 +59,8 @@ static void ff_game_cue(void *context, u32 actor, i32 cue, CString motion, u32 a
 
 #include "town_play.h"
 
-// the server's mobs over the sim's: spawn, position, HP, the hits that landed and the death, animated as they change
+// the server's mobs over the sim's: spawn, position, HP, the hits that landed, the death and both corpse phases, animated
+// as they change; a slot empties only when the server's ghost does or leaves relevance
 static void ff_town_mobs_client(FlyffRuntime *s) {
   FfPlay *p = &s->play;
   TempAllocator ta = tctx_temp_allocator_begin(NULL);
@@ -70,41 +71,22 @@ static void ff_town_mobs_client(FlyffRuntime *s) {
       const FfMob *m = &mobs[k];
       if (m->slot >= p->count || m->state == FF_TOWN_MOB_EMPTY) continue;
       seen[m->slot] = true;
-      FfPlayMob *pm = &p->mobs[m->slot];
-      v3 pos = m->pos;
-      flyff_world_height(pos.x, pos.z, &pos.y);
-      if (pm->serial != m->serial || pm->state == FF_MOB_EMPTY) {
-        pm->serial = m->serial;
-        pm->state = m->state == FF_TOWN_MOB_CORPSE ? FF_MOB_CORPSE : FF_MOB_IDLE;
-        pm->pos = pm->home = pm->destination = pm->damage_anchor = pos;
-        pm->hp = m->hp, pm->max_hp = m->max_hp, pm->impacts_seen = m->hits, pm->strikes_seen = m->strike_seq;
-        pm->motion = NULL, pm->restart = true, pm->moving = pm->pending = pm->swinging = pm->flung = false;
-        pm->fly = (v3){0};
-        continue;
-      }
-      pm->pos = pos;
-      pm->hp = m->hp;
-      // each strike the server resolved since the last snapshot, oldest first: a landed one plays the damage motion
-      // unless it was the killing blow; a miss or a block to nothing plays nothing
-      u32 from = m->strike_seq - pm->strikes_seen > FF_MOB_STRIKES ? m->strike_seq - FF_MOB_STRIKES : pm->strikes_seen;
-      for (u32 q = from; q != m->strike_seq; ++q) {
-        u32 at = q % FF_MOB_STRIKES;
-        if (m->strike_damage[at] <= 0) continue;
-        if (m->state == FF_TOWN_MOB_ALIVE) ff_play_mob_motion(p, pm, "MTI_DMG1");
-        ff_play_emit(p, pm->spec->id, FF_CUE_HIT, m->state == FF_TOWN_MOB_ALIVE ? pm->motion : NULL, ff_player_spec.id);
-      }
-      pm->strikes_seen = m->strike_seq;
-      pm->impacts_seen = m->hits;
-      if (m->state == FF_TOWN_MOB_CORPSE && pm->state != FF_MOB_CORPSE) {
-        pm->state = FF_MOB_CORPSE;
-        ff_play_mob_death(p, pm, m->death_force, m->death_angle);
-        ff_play_emit(p, pm->spec->id, FF_CUE_DIE, pm->motion, ff_player_spec.id);
-        if (p->target == (i32)m->slot) p->target = -1;
-      }
+      FfPlayMobSaid said = {.pos = m->pos, .heading = m->yaw, .hp = m->hp, .max_hp = m->max_hp, .serial = m->serial,
+                            .hits = m->hits, .swing_seq = m->swing_seq, .swing_method = m->swing_method,
+                            .strike_seq = m->strike_seq, .strike_ring = FF_MOB_STRIKES, .moving = m->moving,
+                            .strike_damage = m->strike_damage,
+                            .death_force = m->death_force, .death_angle = m->death_angle};
+      flyff_world_height(said.pos.x, said.pos.z, &said.pos.y);
+      said.phase = m->state == FF_TOWN_MOB_CORPSE      ? FF_MOB_CORPSE
+                   : m->state == FF_TOWN_MOB_DISAPPEAR ? FF_MOB_DISAPPEAR
+                   : m->act == FF_TOWN_ACT_RAGE        ? FF_MOB_CHASE
+                   : m->act == FF_TOWN_ACT_RETURN      ? FF_MOB_RETURN
+                                                       : FF_MOB_IDLE;
+      ff_play_mob_said(p, &p->mobs[m->slot], &said);
     }
   }
   for (u32 i = 0; i < p->count; ++i)
-    if (!seen[i] && p->mobs[i].state != FF_MOB_CORPSE) p->mobs[i].state = FF_MOB_EMPTY;
+    if (!seen[i] && p->mobs[i].state != FF_MOB_EMPTY) ff_play_mob_lost(&p->mobs[i]);
   tctx_temp_allocator_end(ta);
 }
 
@@ -328,6 +310,22 @@ static void ff_town_client(FlyffRuntime *s) {
       s->motion = ff_motion_start(body->pos, s->heading);
       ff_play_revived(&s->play);
     }
+    // a mob's strike: the damage motion unless a swing plays, or the death; a miss shows nothing (AddDamage AF_MISS)
+    if (feed->kind[at] == FF_FEED_STRUCK && feed->b[at] > 0) {
+      u32 slot = feed->a[at] & 0xffffu;
+      u32 mover = slot < s->play.count && s->play.mobs[slot].spec ? s->play.mobs[slot].spec->id : 0;
+      if (!s->play.swing.active) ff_play_player_hurt(&s->play, "MTI_DMG1");
+      ff_play_emit(&s->play, ff_player_spec.id, FF_CUE_HIT, !s->play.swing.active ? s->play.reaction : NULL, mover);
+    }
+    if (feed->kind[at] == FF_FEED_DEATH) {
+      u32 slot = feed->a[at];
+      u32 mover = slot < s->play.count && s->play.mobs[slot].spec ? s->play.mobs[slot].spec->id : 0;
+      // the pose itself follows the server's HP (ff_play_pose); this only plays the fall from its start, with the cue
+      s->play.pending_slot = s->play.target = -1;
+      s->play.fell = true, s->play.reaction = NULL;
+      ++s->play.motion_seq;
+      ff_play_emit(&s->play, ff_player_spec.id, FF_CUE_DIE, "MTI_DIE1", mover);
+    }
     if (feed->kind[at] == FF_FEED_REFUSED) {
       refused = true;
       ff_town_refused(s, feed->a[at], feed->b[at]);
@@ -381,6 +379,7 @@ static void ff_play_start_session(FlyffRuntime *s, b32 assist) {
   s->play.cue_context = s;
   s->play.remote = s->net != NULL;
   s->play.line_blocked = ff_play_line_blocked;
+  s->play.pose_at = ff_model_seek;
   s->focus = ff_play_start;
   flyff_world_height(s->focus.x, s->focus.z, &s->focus.y);
   s->play.position = s->focus;
@@ -492,9 +491,7 @@ static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_ov
       ff_equipment_release(s->ecs,s->assets,&s->equipped);
       ff_play_destroy(p,s->ecs,s->assets);
       ff_play_start_session(s,assist);
-    } else if (p->hp <= 0 && s->net) {
-      ff_town_ask(&s->asks, FF_REQ_REVIVE, 0, 0, 0, 0);
-    } else if (p->hp <= 0) {
+    } else if (p->hp <= 0 && !s->net) {
       ff_play_revive(p);
       s->focus = ff_play_revival;
       flyff_world_height(s->focus.x,s->focus.z,&s->focus.y);
@@ -610,6 +607,11 @@ clicked:
     if (s->hud.approach) {
       s->hud.approach = false;
       ff_interact_click(&s->interact,p,(FfPick){.mob=p->target});
+    }
+    // the revival window's Lodestar button: PACKETTYPE_REVIVAL_TO_LODESTAR (WndField.cpp:12268-12270)
+    if (s->hud.revive) {
+      s->hud.revive = false;
+      if (s->net && p->hp <= 0) ff_town_ask(&s->asks, FF_REQ_REVIVE, 0, 0, 0, 0);
     }
   }
   b32 wasd = w || back || left || right, dragging = s->keys.down[MOUSE_RIGHT];
