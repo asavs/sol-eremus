@@ -314,7 +314,6 @@ typedef struct FfAvatar {
   u32 pin_tick;     // the tick + 1 of the last PIN the server compared, 0 before any (the one-a-second throttle);
                     // spawned from and published to the character's roster entry, so a rejoin keeps it
   u32 buff_phase;   // where its 64-tick buff check falls: m_nCount starts at xRandom(128) (Mover.cpp:232)
-  b32 dead;         // the hit points were at 0 when the buffs last looked
 } FfAvatar;
 
 // a spawn region's mob: the server owns its life; every viewer animates what changes. A corpse is OBJSTA_DEAD, then

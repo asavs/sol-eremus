@@ -1850,19 +1850,17 @@ ecs_system(ff_town_markers, EcsInOut(FfAvatar), EcsInOut(FfStride), EcsInOut(FfC
 }
 
 // CMover::Process runs ProcessBuff every 64 ticks at the avatar's own phase (Mover.cpp:3786-3790), where IBuff::Expire
-// takes each buff whose time is over (buff.cpp:162-177); DoDie's RemoveCommonBuffs takes them all at death (Mover.cpp:
-// 5381-5385). Only the maxima follow: the hit points clamp on their next write
+// takes each buff whose time is over (buff.cpp:162-177); death takes them all in ff_town_died. Only the maxima follow:
+// the hit points clamp on their next write
 ecs_system(ff_town_buffs, EcsInOut(FfAvatar), EcsInOut(FfBuffs), EcsInOut(FfCharacter), EcsIn(FfProgress), EcsIn(FfGear),
            EcsResIn(NetSimTime)) {
   u32 tick = net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step);
   for (i32 i = 0; i < it->count; ++i) {
     const FfAvatar *a = ecs_sys_get_component(FfAvatar, i);
     const FfBuffs *bs = ecs_sys_get_component(FfBuffs, i);
-    b32 dead = ecs_sys_get_component(FfCharacter, i)->hp <= 0, died = dead && !a->dead;
-    if (dead != a->dead) ecs_sys_get_component_mut(FfAvatar, i)->dead = dead;
-    if (!bs->count || (!died && (tick + a->buff_phase) % FF_TOWN_BUFF_CHECK)) continue;
+    if (!bs->count || (tick + a->buff_phase) % FF_TOWN_BUFF_CHECK) continue;
     FfBuffs kept = {0};
-    for (u32 k = 0; !died && k < bs->count; ++k) {
+    for (u32 k = 0; k < bs->count; ++k) {
       if (!ff_town_buff_left(bs, k, tick)) continue;
       u32 n = kept.count++;
       kept.skill[n] = bs->skill[k], kept.level[n] = bs->level[k], kept.start[n] = bs->start[k], kept.total[n] = bs->total[k];
@@ -2231,9 +2229,11 @@ ecs_system(ff_town_mob_ai, EcsInOut(FfMob), EcsInOut(FfMobBrain), EcsInOut(FfMob
 }
 
 // every effect of a character's death (DoDie, Mover.cpp:5131-5470): it stands where it fell, out of attack mode, no
-// item or EXP lost, and its feed names the mob. Whatever clears on death, such as the common buffs (:5383), reads deaths
-static void ff_town_died(FfAvatar *a, FfFeed *f, FfStride *t, u32 mob) {
+// item or EXP lost, RemoveCommonBuffs takes every buff and the maxima follow (:5381-5385), and its feed names the mob
+static void ff_town_died(FfAvatar *a, FfFeed *f, FfStride *t, FfCharacter *c, const FfProgress *g, const FfGear *gear,
+                         FfBuffs *bs, u32 mob) {
   ff_town_stand(t);
+  if (bs->count) *bs = (FfBuffs){0}, ff_town_max_hp(c, g, gear, bs);
   a->atk_cnt = 0;
   ++a->deaths;
   a->save_dirty = true;
@@ -2245,7 +2245,7 @@ static void ff_town_died(FfAvatar *a, FfFeed *f, FfStride *t, u32 mob) {
 // least 1 and at most the HP left, stops a run or walk where it is (OBJMSG_STAND, AttackArbiter.cpp:220-227;
 // ActionMoverMsg.cpp:108-125) and turns attack mode on (OnDamaged, :753) unless it kills (OnDied, :764)
 ecs_system(ff_town_struck, EcsInOut(FfCharacter), EcsInOut(FfFeed), EcsInOut(FfAvatar), EcsInOut(FfStride),
-           EcsResIn(FfTownMobs), EcsResIn(NetSimTime), ecs_deps(EcsExternIn(FfMobBrain))) {
+           EcsInOut(FfBuffs), EcsIn(FfProgress), EcsIn(FfGear), EcsResIn(FfTownMobs), EcsResIn(NetSimTime), ecs_deps(EcsExternIn(FfMobBrain))) {
   const FfTownMobs *ms = ecs_sys_get_resource(FfTownMobs);
   NetTick tick = net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step);
   for (i32 i = 0; i < it->count; ++i) {
@@ -2264,7 +2264,8 @@ ecs_system(ff_town_struck, EcsInOut(FfCharacter), EcsInOut(FfFeed), EcsInOut(FfA
       c->hp -= damage;
       a->save_dirty = true;
       if (c->hp > 0) a->atk_cnt = 1;
-      else ff_town_died(a, feed, t, k);
+      else ff_town_died(a, feed, t, c, ecs_sys_get_component(FfProgress, i), ecs_sys_get_component(FfGear, i),
+                        ecs_sys_get_component_mut(FfBuffs, i), k);
     }
   }
 }
@@ -2415,8 +2416,7 @@ static void ff_town_spawn(EcsWorld *w, NetcodeServer *srv, const FfRoster *roste
   ecs_component_set(w, e, FfInput, {.seq = applied});
   // a new mover's m_dwTickRecoveryStand is one interval out (Mover.cpp:421)
   ecs_component_set(w, e, FfAvatar, {.connection = s->connection, .slot = slot, .applied = applied, .rng = s->rng,
-                                     .recovery_at = now + 3, .bank_pin = s->bank_pin, .pin_tick = s->pin_tick, .buff_phase = ff_town_buff_phase(fight),
-                                     .dead = s->character.hp <= 0});
+                                     .recovery_at = now + 3, .bank_pin = s->bank_pin, .pin_tick = s->pin_tick, .buff_phase = ff_town_buff_phase(fight)});
   ecs_component_set(w, e, NetGhost, {.type = NET_GHOST_ID(FfAvatarGhost), .owner = NET_OWNER(s->connection)});
   if (srv) netcode_server_set_view(srv, s->connection, s->body.pos, 400.0f);
   log_info("Flaris: connection % plays character % (level %, % Penya)", fmt_u32(s->connection), fmt_u32(slot),

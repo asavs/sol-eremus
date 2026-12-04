@@ -3932,8 +3932,10 @@ void test_ff_town_buff_refusals(void) {
   if (is_main_thread()) test_check_true(FT_SERVER(s, 0, FfBuffs)->count == 9 + 3);
   lane_sync();
   if (is_main_thread()) {
-    // setup: the character dies where it stands (a monster's hit is call path 02)
-    ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfCharacter)->hp = 0;
+    // a monster's hit frame on the next tick takes every hit point left (ff_town_struck)
+    FfMobBrain *b = ecs_component_get_mut(s->sw, ecs_resource_get(s->sw, FfTownMobs)->entity[0], FfMobBrain);
+    b->landed_on = ft_avatar(s, 0), b->landed_tick = net_sim_tick(ecs_resource_get(s->sw, NetSimTime), 0) + 1;
+    b->landed_damage = 100000, b->landed_flags = FF_AF_GENERIC;
   }
   lane_sync();
   ft_run(s, 30);
@@ -6235,6 +6237,48 @@ void test_ff_mob_singleton(void) {
   fm_steps(s, FF_TOWN_PROCESS);
   if (is_main_thread()) {
     test_check_true(fm_mob(s, slot)->act == FF_TOWN_ACT_RAGE && fm_brain(s, slot)->target == ft_avatar(s, 0));
+    ft_destroy(s);
+  }
+  lane_sync();
+}
+
+// a Small Aibatt's strikes kill a character the Buff Pang buffed: RemoveCommonBuffs takes all nine on the tick it dies
+// and the maxima drop back (DoDie, Mover.cpp:5381-5385), and its client hears both
+void test_ff_mob_death_buffs(void) {
+  local_shared FtSim *s;
+  local_shared u32 slot;
+  local_shared i32 npc;
+  local_shared NetTick died;
+  if (is_main_thread()) {
+    s = fm_create(NULL, 1);
+    ft_client_open(s, 0, 8901u, 0x8901ull);
+    npc = ft_npc(FT_HELPER);
+    test_check_true(npc >= 0);
+  }
+  lane_sync();
+  ft_run(s, 60);
+  ft_walk(s, 0, ft_at_npc(npc));
+  ft_ask(s, 0, FF_REQ_NPC_BUFF, (u32)npc, 0, 0, 0);
+  if (is_main_thread()) {
+    test_check_true(FT_SERVER(s, 0, FfBuffs)->count == 9 && FT_SERVER(s, 0, FfCharacter)->max_hp > 230);
+    slot = fm_face(s, 0);
+  }
+  lane_sync();
+  fm_anger(s, 0, slot);
+  if (is_main_thread()) {
+    test_check_true(FT_SERVER(s, 0, FfBuffs)->count == 9);
+    ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfCharacter)->hp = 1;
+  }
+  lane_sync();
+  died = fm_until_dead(s, 0, 2400);
+  if (is_main_thread()) {
+    test_check_true(died && fm_tick(s) == died && FT_SERVER(s, 0, FfAvatar)->deaths == 1);
+    test_check_true(FT_SERVER(s, 0, FfBuffs)->count == 0 && FT_SERVER(s, 0, FfCharacter)->max_hp == 230);
+  }
+  lane_sync();
+  ft_run(s, 30);
+  if (is_main_thread()) {
+    test_check_true(FT_CLIENT(s, 0, FfBuffs)->count == 0 && FT_CLIENT(s, 0, FfCharacter)->max_hp == 230);
     ft_destroy(s);
   }
   lane_sync();
