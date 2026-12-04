@@ -27,6 +27,7 @@ void test_app_register(void) {
   REGISTER_TEST_MULTICORE(test_ff_town_shared_kill);
   REGISTER_TEST_MULTICORE(test_ff_town_character);
   REGISTER_TEST_MULTICORE(test_ff_town_bank);
+  REGISTER_TEST_MULTICORE(test_ff_town_row_schedule);
   REGISTER_TEST_MULTICORE(test_ff_town_drops);
   REGISTER_TEST_MULTICORE(test_ff_town_exp_share);
   REGISTER_TEST_MULTICORE(test_ff_town_share_range);
@@ -34,10 +35,10 @@ void test_app_register(void) {
   REGISTER_TEST_MULTICORE(test_ff_town_loot);
   REGISTER_TEST_MULTICORE(test_ff_town_motion);
   REGISTER_TEST_MULTICORE(test_ff_town_skill);
-  REGISTER_TEST_MULTICORE(test_ff_town_skill_obstruction);
-  REGISTER_TEST_MULTICORE(test_ff_town_chain_substep);
   REGISTER_TEST_MULTICORE(test_ff_town_client_combat);
   REGISTER_TEST_MULTICORE(test_ff_town_counted_actions);
+  REGISTER_TEST_MULTICORE(test_ff_town_skill_obstruction);
+  REGISTER_TEST_MULTICORE(test_ff_town_chain_substep);
   REGISTER_TEST_MULTICORE(test_ff_town_overkill);
   REGISTER_TEST_MULTICORE(test_ff_town_marker_refusal);
   REGISTER_TEST_MULTICORE(test_ff_town_drop_rows);

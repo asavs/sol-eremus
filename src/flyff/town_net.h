@@ -277,6 +277,7 @@ ECS_COMPONENT_TYPEDEF(FfAvatar);
 HZ_REFLECT()
 typedef struct FfAvatar {
   u32 connection, slot;
+  b32 save_dirty; // changed character columns still to publish into the roster
   u32 applied; // the last request sequence taken
   u64 rng;
   u32 contacts, releases; // the FfStride counts this tick has acted on

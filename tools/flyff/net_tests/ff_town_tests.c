@@ -558,13 +558,71 @@ hz_internal FfGround *ft_ground_mut(FtSim *s, u32 serial) {
 
 // main lane: a drop made as ff_town_die and the quest host make one, outside any request
 hz_internal u32 ft_drop(FtSim *s, FfGround g) {
-  TempAllocator ta = tctx_temp_allocator_begin(NULL);
-  FfTownCtx *x = ALLOC(&ta.allocator, FfTownCtx);
-  *x = (FfTownCtx){.world = s->sw, .ground = ecs_resource_get_mut(s->sw, FfTownGround), .now = (f32)ft_server_now(s),
-                   .placed = dyn_arr_new_alloc(&ta.allocator, u32, 8)};
-  u32 serial = ff_town_drop(x, g, false);
-  tctx_temp_allocator_end(ta);
-  return serial;
+  FfTownCtx x = {.world = s->sw, .ground = ecs_resource_get_mut(s->sw, FfTownGround), .now = (f32)ft_server_now(s)};
+  return ff_town_drop(&x, g, false);
+}
+
+void test_ff_town_row_schedule(void) {
+  local_shared FtSim *s;
+  local_shared u32 drop;
+  if (is_main_thread()) {
+    s = ft_create(NULL);
+    s->jitter_us = 1;
+    ft_client_open(s, 0, 6801u, 0x6801ull);
+    ft_client_open(s, 1, 6802u, 0x6802ull);
+  }
+  lane_sync();
+  ft_run(s, 90);
+  if (is_main_thread()) {
+#ifdef HZ_DEVELOPMENT
+    ecs_report_enable(s->sw, true);
+#endif
+    drop = ft_drop(s, (FfGround){.amount = 9, .pos = FT_SERVER(s, 0, FfBody)->pos});
+    for (u32 k = 0; k < 2; ++k) {
+      ff_town_ask(&s->c[k].asks, FF_REQ_TUTORIAL, 3 + k, 0, 0, 0);
+      ff_town_ask(&s->c[k].asks, FF_REQ_PICKUP, drop, 0, 0, 0);
+    }
+  }
+  lane_sync();
+  ft_run(s, 90);
+  if (is_main_thread()) {
+    u32 winners = 0, refusals = 0;
+    for (u32 k = 0; k < 2; ++k) {
+      const FfFeed *f = FT_SERVER(s, k, FfFeed);
+      test_check_true(!s->c[k].asks.count && f->ack == s->c[k].asks.seq && s->c[k].view.said.feed.ack == f->ack);
+      test_check_true(FT_SERVER(s, k, FfProgress)->tutorial == 3 + (i32)k && s->c[k].view.said.progress.tutorial == 3 + (i32)k);
+      i32 penya = FT_SERVER(s, k, FfPurse)->penya;
+      test_check_true(penya == s->c[k].view.said.purse.penya && (penya == 9 || penya == 0));
+      winners += penya == 9;
+      for (u32 j = 0; j < f->seq; ++j) {
+        u32 at = j % FF_TOWN_FEED;
+        refusals += f->kind[at] == FF_FEED_REFUSED && f->a[at] == FF_TID_INVALID && f->b[at] == FF_REQ_PICKUP;
+      }
+    }
+    test_check_true(winners == 1 && refusals == 1 && !ft_ground(s->sw, drop));
+#ifdef HZ_DEVELOPMENT
+    ecs_report_close_window(s->sw);
+    TempAllocator ta = tctx_temp_allocator_begin(NULL);
+    u32 n = 0, independent = 0, ordered = 0;
+    EcsSystemReport *systems = ALLOC_ARRAY(&ta.allocator, EcsSystemReport, 64);
+    EcsFlushReport r = ecs_report_get(s->sw, systems, 64, &n);
+    for (u32 i = 0; i < n; ++i) {
+      const EcsSystemReport *sys = &systems[i];
+      if (sys->rows <= 0) continue;
+      if (sys->mode == ECS_THREAD_MULTI)
+        independent += cstr_equal((CString)sys->name, "ff_town_stride") || cstr_equal((CString)sys->name, "ff_town_requests") ||
+                       cstr_equal((CString)sys->name, "ff_town_recover");
+      if (sys->mode == ECS_THREAD_SINGLE)
+        ordered += cstr_equal((CString)sys->name, "ff_town_pickups") || cstr_equal((CString)sys->name, "ff_town_resolve");
+    }
+    test_check_true(independent == 3 && ordered == 2);
+    log_info("Flaris row schedule: % lanes, utilization %, % independent and % ordered stages checked",
+             fmt_u32(r.lanes), fmt_f32(r.utilization), fmt_u32(independent), fmt_u32(ordered));
+    tctx_temp_allocator_end(ta);
+#endif
+    ft_destroy(s);
+  }
+  lane_sync();
 }
 
 // main lane, setup: a quest in the character's log in that state
@@ -2666,7 +2724,6 @@ void test_ff_town_lossless(void) {
     FfTownCtx *x = ALLOC(&ta.allocator, FfTownCtx);
     EcsEntity e = ft_avatar(s, 0);
     *x = (FfTownCtx){.world = s->sw, .ground = ecs_resource_get_mut(s->sw, FfTownGround), .now = (f32)ft_server_now(s),
-                     .placed = dyn_arr_new_alloc(&ta.allocator, u32, 8),
                      .p = {.body = ecs_component_get_mut(s->sw, e, FfBody), .avatar = ecs_component_get_mut(s->sw, e, FfAvatar),
                            .feed = ecs_component_get_mut(s->sw, e, FfFeed)}};
     ff_town_qh_event(x, "quest_item_no_space", 1, (i32)ff_item_id("II_GEN_FOO_INS_LOLLIPOP"), 2);

@@ -412,28 +412,35 @@ static void ff_quest_lists(FfQuests *q, CString character, b32 current_needs_run
 
 // the solo quest drops of CMover::DropItem (Mover.cpp L7408-7525) for the drop owner: each row of the mover rolls
 // xRandom(3000000000) <= probability while its quest is in that state; no room raises quest_item_no_space
+static void ff_quest_roll_drop(const FfQuestHost *h, const FfQuestDrop *d) {
+  if (h->random(h->ctx, 3000000000u) > d->probability) return;
+  i32 n = (i32)h->random(h->ctx, (u32)MAX(1, d->number)) + 1;
+  if (h->create_item(h->ctx, d->item, n)) {
+    if (h->event) h->event(h->ctx, "quest_item", d->quest, (i32)d->item, n);
+  } else if (h->event) h->event(h->ctx, "quest_item_no_space", d->quest, (i32)d->item, n);
+}
+
 static void ff_quests_on_kill_items(FfQuests *q, u32 mover) {
-  const FfQuestHost *h = &q->host;
   for (u32 i = 0; i < FF_QUEST_DROP_COUNT; ++i) {
     const FfQuestDrop *d = &ff_quest_drops[i];
     FfQuest *quest = d->mover == mover ? ff_quest_get(q, d->quest) : NULL;
-    if (!quest || quest->state != d->state || h->random(h->ctx, 3000000000u) > d->probability) continue;
-    i32 n = (i32)h->random(h->ctx, (u32)MAX(1, d->number)) + 1;
-    if (h->create_item(h->ctx, d->item, n)) {
-      if (h->event) h->event(h->ctx, "quest_item", d->quest, (i32)d->item, n);
-    } else if (h->event) h->event(h->ctx, "quest_item_no_space", d->quest, (i32)d->item, n);
+    if (quest && quest->state == d->state) ff_quest_roll_drop(&q->host, d);
   }
 }
 
 // the kill counter of CMover::DoDie (Mover.cpp L5283-5330) for the final hitter; party quests (m_nBeginCondParty 2)
 // are not ported
+static b32 ff_quest_counts_kill(const FfQuestProp *p, u32 mover, u32 slot, i32 count) {
+  return p && p->party != 2 && p->kill_npc[slot] == mover && count < p->kill_num[slot];
+}
+
 static void ff_quests_on_kill(FfQuests *q, u32 mover) {
   for (u32 i = 0; i < q->quest_count; ++i) {
     FfQuest *quest = &q->quests[i];
     const FfQuestProp *p = ff_quest_prop(quest->id);
     if (!p) continue;
     for (u32 j = 0; j < 2; ++j) {
-      if (p->kill_npc[j] != mover || p->party == 2 || quest->kills[j] >= p->kill_num[j]) continue;
+      if (!ff_quest_counts_kill(p, mover, j, quest->kills[j])) continue;
       ++quest->kills[j];
       if (q->host.event) q->host.event(q->host.ctx, "quest_kill", quest->id, (i32)j, quest->kills[j]);
     }
@@ -441,13 +448,16 @@ static void ff_quests_on_kill(FfQuests *q, u32 mover) {
 }
 
 // the patrol check of CMover::ProcessQuest (Mover.cpp L1043-1061): CRect::PtInRect on the truncated position
+static b32 ff_quest_at_patrol(const FfQuestProp *p, u32 world, i32 x, i32 z) {
+  return p && p->patrol_world && p->patrol_world == world && x >= p->patrol[0] && x < p->patrol[2] && z >= p->patrol[1] && z < p->patrol[3];
+}
+
 static void ff_quests_on_move(FfQuests *q, u32 world, f32 fx, f32 fz) {
   i32 x = (i32)fx, z = (i32)fz;
   for (u32 i = 0; i < q->quest_count; ++i) {
     FfQuest *quest = &q->quests[i];
     const FfQuestProp *p = ff_quest_prop(quest->id);
-    if (!p || !p->patrol_world || quest->patrol || p->patrol_world != world) continue;
-    if (x >= p->patrol[0] && x < p->patrol[2] && z >= p->patrol[1] && z < p->patrol[3]) {
+    if (!quest->patrol && ff_quest_at_patrol(p, world, x, z)) {
       quest->patrol = true;
       if (q->host.event) q->host.event(q->host.ctx, "quest_patrol", quest->id, 0, 0);
     }

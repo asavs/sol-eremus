@@ -217,6 +217,7 @@ HZ_APP_API void app_init(AppMemory *memory) {
   // hosts it in a second world beside this player's
   NetcodeArgs args;
   if (netcode_args_parse((u32)hz_arg_count(), hz_argv(), &args, &s->allocator)) {
+    if (args.role == NETCODE_CLIENT && !ff_coll_ready) ff_collision_init();
     s->dedicated = args.role == NETCODE_SERVER;
     s->server = s->dedicated ? s->ecs : args.role == NETCODE_HOST ? ecs_world_create() : NULL;
     b32 ready = !s->server || ff_town_server_init(s->server, &s->allocator, ff_town_roster_path((u32)hz_arg_count(), hz_argv(), &s->allocator));
