@@ -39,6 +39,7 @@ void test_app_register(void) {
   REGISTER_TEST_MULTICORE(test_ff_town_motion);
   REGISTER_TEST_MULTICORE(test_ff_town_skill);
   REGISTER_TEST_MULTICORE(test_ff_town_client_combat);
+  REGISTER_TEST_MULTICORE(test_ff_town_client_hit_stop);
   REGISTER_TEST_MULTICORE(test_ff_town_counted_actions);
   REGISTER_TEST_MULTICORE(test_ff_town_swing_hand);
   REGISTER_TEST_MULTICORE(test_ff_town_skill_obstruction);
@@ -55,6 +56,16 @@ void test_app_register(void) {
   REGISTER_TEST_MULTICORE(test_ff_town_buff_refusals);
   REGISTER_TEST_MULTICORE(test_ff_town_buff_roster);
   REGISTER_TEST_MULTICORE(test_ff_town_buff_roster_file);
+  REGISTER_TEST_MULTICORE(test_ff_town_skill_gates);
+  REGISTER_TEST_MULTICORE(test_ff_town_skill_damage);
+  REGISTER_TEST_MULTICORE(test_ff_town_skill_chain);
+  REGISTER_TEST_MULTICORE(test_ff_town_skill_approach);
+  REGISTER_TEST_MULTICORE(test_ff_town_hit_points);
+  REGISTER_TEST_MULTICORE(test_ff_town_action_slot);
+  REGISTER_TEST_MULTICORE(test_ff_town_action_points);
+  REGISTER_TEST_MULTICORE(test_ff_town_skill_roster);
+  REGISTER_TEST_MULTICORE(test_ff_town_skill_rejoin);
+  REGISTER_TEST_MULTICORE(test_ff_town_skill_ranks);
   REGISTER_TEST_MULTICORE(test_ff_town_buff_clocks);
   REGISTER_TEST_MULTICORE(test_ff_mob_idle);
   REGISTER_TEST_MULTICORE(test_ff_mob_wander);

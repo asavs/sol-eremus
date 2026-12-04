@@ -74,7 +74,8 @@ static void ff_town_mobs_client(FlyffRuntime *s) {
       FfPlayMobSaid said = {.pos = m->pos, .heading = m->yaw, .hp = m->hp, .max_hp = m->max_hp, .serial = m->serial,
                             .hits = m->hits, .swing_seq = m->swing_seq, .swing_method = m->swing_method,
                             .strike_seq = m->strike_seq, .strike_ring = FF_MOB_STRIKES, .moving = m->moving,
-                            .strike_damage = m->strike_damage};
+                            .strike_damage = m->strike_damage,
+                            .death_force = m->death_force, .death_angle = m->death_angle};
       flyff_world_height(said.pos.x, said.pos.z, &said.pos.y);
       said.phase = m->state == FF_TOWN_MOB_CORPSE      ? FF_MOB_CORPSE
                    : m->state == FF_TOWN_MOB_DISAPPEAR ? FF_MOB_DISAPPEAR
@@ -98,6 +99,11 @@ static void ff_town_refused(FlyffRuntime *s, u32 tid, i32 op) {
                  : tid == FF_TID_SLOTFULL      ? "Your inventory is full."
                  : tid == FF_TID_PRIORITY      ? "Another player has priority on this item."
                  : tid == FF_TID_HAND          ? "This weapon cannot attack yet."
+                 : tid == FF_TID_REQFP         ? (CString)ff_skill_reqfp_text
+                 : tid == FF_TID_BLOCKTARGETING ? (CString)ff_skill_block_text
+                 : tid == FF_TID_RESKILLPOINT  ? (CString)ff_skill_points_text
+                 // DoUseSkill's AddText of a raw string, never looked up in textClient (MoverSkill.cpp:638-646)
+                 : tid == FF_TID_SKILLLEVEL1   ? "SkillLevel1 "
                                                : NULL;
   if (text) ff_hud_message(&s->hud, &s->play, text);
 }
@@ -110,6 +116,8 @@ static void ff_town_character(FlyffRuntime *s, const FfCharacter *c, const FfPro
   for (i32 i = 0; i < FF_JOB_SKILL_COUNT; ++i) {
     sk->level[i] = g->skill[i];
     if (ff_job_skills[i].id == ff_skill_specs[0].id) p->clean_hit = sk->level[i] > 0;
+    i32 slot = ff_town_slot_of_job(i + 1);
+    if (slot) p->slot_rank[slot] = sk->level[i];
   }
   if (!sk->warning) ff_skills_open(sk, p);
 }
@@ -183,7 +191,48 @@ static b32 ff_town_predicted(FlyffRuntime *s, FfMotion *m) {
   return true;
 }
 
+static b32 ff_town_ask_stop(void *asks) { return ff_town_ask(asks, FF_REQ_SKILL_STOP, 0, 0, 0, 0) != 0; }
+
 // main lane, before the netcode samples input: the owned avatar's input, then what the server says it holds
+// the Action Slot as the server holds it: the HUD draws its slots and points, and an edit, a start or a stop of it is
+// a request (OnSkillTaskBar, OnUseSkill's SUT_QUEUESTART, OnEndSkillQueue)
+static void ff_town_client_bar(FlyffRuntime *s) {
+  FfPlayHud *hud = &s->hud;
+  FfPlay *p = &s->play;
+  const FfSkillBar *bar = &s->seen.said.skill_bar;
+  if (hud->bar_dirty) {
+    u32 packed = 0;
+    b32 jobs = true;
+    for (i32 i = 0; i < hud->draft_count; ++i) {
+      u32 job = ff_town_job_of_slot(hud->draft[i]);
+      jobs = jobs && job, packed |= job << (3 * i);
+    }
+    if (!jobs) ff_hud_message(hud, p, "The action slot accepts Vagrant skills.");
+    if (!jobs || ff_town_ask(&s->asks, FF_REQ_SKILL_BAR, packed, 0, 0, 0)) hud->bar_dirty = false;
+  }
+  hud->drafting = hud->bar_dirty || ff_town_asking(&s->asks, FF_REQ_SKILL_BAR);
+  hud->count = 0;
+  for (i32 i = 0; i < FF_TOWN_ACTION_SLOTS && bar->slot[i]; ++i) hud->queue[hud->count++] = ff_town_slot_of_job(bar->slot[i]);
+  hud->action_point = bar->action_point;
+  p->bar_running = bar->queue >= 0;
+  ff_hud_remote_intent(hud, p, bar->queue >= 0, s->seen.attack_request != 0, ff_town_ask_stop, &s->asks);
+  // the server runs each later slot from where the avatar stands: out of the skill's reach it follows the target
+  // until the server's arrival test starts it (MoverMsg.cpp:389-419, MoverMove.cpp:279-325)
+  if (bar->queue >= 0 && bar->approach && !hud->halting && !hud->stop && p->cmd_target < 0 && p->hp > 0 &&
+      bar->target < p->count && p->mobs[bar->target].serial == bar->serial && ff_play_targetable(&p->mobs[bar->target])) {
+    p->cmd = FF_PLAY_FOLLOW, p->cmd_target = (i32)bar->target, p->cmd_serial = bar->serial;
+    p->dest_slot = ff_town_slot_of_job(bar->slot[bar->queue]);
+  }
+  if (!hud->launch) return;
+  hud->launch = false;
+  // the approach runs as the slot's own shortcut, and its request is the one that starts the bar
+  if (bar->queue < 0 && hud->count && ff_play_use(p, hud->queue[0])) p->queue_slot = hud->queue[0];
+  else {
+    hud->intent = false;
+    ff_hud_message(hud, p, "Action unavailable: check target, skill and resources.");
+  }
+}
+
 static void ff_town_client(FlyffRuntime *s) {
   if (!s->net) return;
   for (u32 i = 0; i < s->play.picked_count; ++i) {
@@ -234,6 +283,7 @@ static void ff_town_client(FlyffRuntime *s) {
       ff_camera_frame(&s->cam, s->motion.angle, 15);
     }
   }
+  ff_town_client_bar(s);
   ff_town_client_combat(&s->seen, &s->asks, &s->play, &s->interact);
   if (ff_town_client_bank(&s->seen, &s->asks, body->pos, s->items.bank_closing)) ff_item_ui_moved(&s->items, &s->applets);
   s->items.bank_closing = false;

@@ -813,6 +813,90 @@ static void remote_drop(u32 item) {
   ff_play_destroy(&p,NULL,&assets);
 }
 
+// network play: the server's queued Action Slot command (FF_PLAY_FOLLOW) is OBJACT_USESKILL, which auto-attack never
+// replaces with a basic attack, out of reach or arrived (WndWorld.cpp:8513); the pose holds 4 steps at each melee skill
+// hit the server's swing passes, then catches up with it; a force death flies off the killer's facing, either way along
+// z, and its corpse stays drawn until it lies down where it lands
+static void presentation(void) {
+  AssetSystem assets = {0};
+  FfPlay p;
+  FfMotion m;
+  FfMotionWorld w;
+  FfInteraction in;
+  arena(&p, &assets, &m, &w, &in);
+  p.remote = true, p.bar_running = true;
+  p.mobs[1].pos = (v3){0, 0, -15};
+  p.cmd = FF_PLAY_FOLLOW, p.cmd_target = 1, p.cmd_serial = p.mobs[1].serial, p.dest_slot = 1;
+  for (u32 step = 0; step < 20; ++step) {
+    ff_play_step(&p, &in, &m, (FfMotionInput){0}, false, .1f, &w, NULL, &assets);
+    assert(p.cmd == FF_PLAY_FOLLOW && p.dest_slot == 1 && p.request_slot < 0 && m.has_dest && in.mode == FF_INTERACT_AUTO);
+  }
+  // arrived in both reaches while the server's approach=1 snapshot stands: the local arrival spends the follow, and
+  // still no basic command or request takes its place
+  p.mobs[1].pos = v3_add(m.pos, (v3){0, 0, -1.5f});
+  for (u32 step = 0; step < 4; ++step) {
+    ff_play_step(&p, &in, &m, (FfMotionInput){0}, false, .1f, &w, NULL, &assets);
+    assert(p.cmd != 0 && p.request_slot < 0 && in.mode == FF_INTERACT_AUTO);
+  }
+  // once the bar is over the same auto-attack asks for a basic attack
+  p.bar_running = false;
+  for (u32 step = 0; step < 2 && p.request_slot < 0; ++step)
+    ff_play_step(&p, &in, &m, (FfMotionInput){0}, false, .1f, &w, NULL, &assets);
+  assert(p.request_slot == 0 && p.request_target == 1);
+  // a skill swing the server runs at 0.5 frames a step passes a hit: the pose stands 4 steps, then runs at 1 a step
+  // until it meets the server's frame and stays on it
+  p.swing = (FfSwing){.active = true, .skill = true, .frame = 4, .step = .5f};
+  p.shown_frame = 4, p.swing_hold = 4;
+  for (u32 step = 0; step < 4; ++step) {
+    p.swing.frame += .5f;
+    ff_play_present_swing(&p);
+    assert(p.shown_frame == 4);
+  }
+  for (u32 step = 0; step < 4; ++step) {
+    p.swing.frame += .5f;
+    ff_play_present_swing(&p);
+  }
+  assert(p.shown_frame == 8 && p.swing.frame == 8 && !p.swing_hold);
+  for (u32 step = 0; step < 2; ++step) {
+    p.swing.frame += .5f;
+    ff_play_present_swing(&p);
+    assert(p.shown_frame == p.swing.frame);
+  }
+  // a basic swing's hold is the server's own: the pose is its frame
+  p.swing.skill = false;
+  ff_play_present_swing(&p);
+  assert(p.shown_frame == p.swing.frame);
+  // the killer faces its target with ff_motion_degree: one at +z throws the corpse on along +z, one at -z along -z
+  FfPlayMob *mob = p.mobs + 1;
+  ff_play_mob_death(&p, mob, true, ff_motion_degree((v3){0}, (v3){0, 0, 5}));
+  assert(m_absf(mob->fly_v.z - .1434f) < 1e-3f && m_absf(mob->fly_v.x) < 1e-3f);
+  ff_play_mob_death(&p, mob, true, ff_motion_degree((v3){0}, (v3){0, 0, -5}));
+  assert(m_absf(mob->fly_v.z + .1434f) < 1e-3f && m_absf(mob->fly_v.x) < 1e-3f);
+  ff_play_mob_death(&p, mob, false, 90);
+  assert(!mob->flung && !strcmp(mob->motion, "MTI_DIE1"));
+  // a force death facing 90 degrees through the display tick, whose 0.7 s fly clip ends half way up: up at 0.2048 and
+  // along +x at 0.1434 a step, drawn all the way, down onto the flat ground in MTI_DMGDIE some 82 steps and 11.7 m on,
+  // where it lies until the server frees its slot
+  mob->state = FF_MOB_CORPSE;
+  ff_play_mob_death(&p, mob, true, 90);
+  assert(mob->flung && !strcmp(mob->motion, "MTI_DMGFLY") && mob->model.count);
+  assert(m_absf(mob->fly_v.y - .2048f) < 1e-3f && m_absf(mob->fly_v.x - .1434f) < 1e-3f && m_absf(mob->fly_v.z) < 1e-6f);
+  u32 steps = 0;
+  f32 top = 0;
+  while (mob->flung && steps < 400) {
+    ff_play_tick(&p, NULL, &assets, mob->pos, FF_STEP_SECONDS), top = m_maxf(top, mob->fly.y), ++steps;
+    assert(mob->state == FF_MOB_CORPSE && mob->model.count);
+  }
+  assert(!mob->flung && !strcmp(mob->motion, "MTI_DMGDIE") && mob->fly.y == 0 && mob->model.count);
+  assert(steps > 75 && steps < 90 && top > 3.8f && top < 4.4f && m_absf(mob->fly.x - .1434f * steps) < 1e-2f);
+  for (u32 step = 0; step < 50; ++step) ff_play_tick(&p, NULL, &assets, mob->pos, FF_STEP_SECONDS);
+  assert(mob->state == FF_MOB_CORPSE && mob->model.count && !strcmp(mob->motion, "MTI_DMGDIE"));
+  ff_play_mob_lost(mob);
+  ff_play_tick(&p, NULL, &assets, mob->pos, FF_STEP_SECONDS);
+  assert(mob->state == FF_MOB_EMPTY && !mob->model.count);
+  ff_play_destroy(&p, NULL, &assets);
+}
+
 // the avatar's pose in network play over many draws: death from the server's HP, held whatever the feed did, and the
 // struck reaction on its own clock beside a swing (ActionMoverMsg.cpp:964-966, ActionMoverState.cpp:531-533)
 static void death_pose(void) {
@@ -833,7 +917,7 @@ static void death_pose(void) {
   assert(!strcmp(ff_play_pose(&p, &m, false, &loop, &seek), stand));
   // a swing the server's stride holds outranks the reaction
   ff_play_player_hurt(&p, "MTI_DMG1");
-  p.swing.active = true, p.swing.frame = 6, p.player_motion = "fixture-swing";
+  p.swing.active = true, p.swing.frame = p.shown_frame = 6, p.player_motion = "fixture-swing";
   assert(!strcmp(ff_play_pose(&p, &m, false, &loop, &seek), "fixture-swing") && seek == .2f);
   p.swing.active = false, p.player_motion = NULL;
   // a delayed snapshot: the client first sees the avatar with 0 HP and no death in its feed; it lies at MTI_DIE1's last
@@ -861,6 +945,10 @@ static void death_pose(void) {
 }
 
 int main(int argc, char **argv) {
+  if (argc > 1 && !strcmp(argv[1], "presentation")) {
+    presentation();
+    return 0;
+  }
   if (argc > 1 && !strcmp(argv[1], "death")) {
     death_pose();
     return 0;

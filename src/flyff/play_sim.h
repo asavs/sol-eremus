@@ -8,6 +8,7 @@ enum { FF_CUE_ATTACK, FF_CUE_HIT, FF_CUE_DIE, FF_CUE_LEVEL };
 // a remote corpse lies through the server's OBJSTA_DEAD (CORPSE) and OBJSTA_DISAPPEAR (DISAPPEAR) until the server frees
 // its slot (ActionMoverState.cpp:531-579); a local one goes EMPTY when its death clip ends
 enum { FF_MOB_EMPTY, FF_MOB_IDLE, FF_MOB_CHASE, FF_MOB_RETURN, FF_MOB_CORPSE, FF_MOB_DISAPPEAR };
+enum { FF_PLAY_FOLLOW = -2 };
 
 typedef struct {
   FfModelInstance model;
@@ -21,6 +22,8 @@ typedef struct {
   u32 impacts_seen; // remote: the server's hit count last animated
   u32 strikes_seen; // remote: the server's strike sequence last played
   u32 swings_seen;  // remote: the server's swing count last played
+  v3 fly, fly_v;    // remote: a force death's flight off pos and its m_vDelta in metres a 16 ms step
+  b32 flung;        // remote: in that flight, OBJSTA_DMG_FLY
 } FfPlayMob;
 
 typedef struct FfPlayCoin {
@@ -57,6 +60,9 @@ typedef struct {
   i32 attack_min, attack_max, defense;
   i64 xp, next_xp, earned_xp;
   b32 clean_hit;
+  i32 slot_rank[5]; // network play: the learned level of each shortcut's job skill, as the server holds it
+  i32 queue_slot;   // network play: the shortcut whose next request starts the Action Slot, 0 none
+  b32 bar_running;  // network play: the server runs the Action Slot, whose commands auto-attack never replaces
   i32 job, sex; // the character's, as the quest and item rules read them
   b32 remote; // the server owns the mobs, the pools and every hit: the sim only animates what it replicates
   f32 server_time; // remote: the server's seconds, which a replicated drop's expiry counts in
@@ -76,10 +82,13 @@ typedef struct {
   FfSwing swing;
   b32 chain;
   i32 combo;
+  // remote: the pose's frame, which holds swing_hold steps at each melee skill hit the server swing passes
+  f32 shown_frame;
+  i32 swing_hold;
   // next_action is m_dwNextSkill, a shortcut slot reserved while an attack plays (-1 none), and cmd the command
   // ProcessMove runs on reaching cmd_target (SetCmd: -1 none, 0 melee, 1-2 skill slots). cmd_target is the destination
   // object m_idDest (-1 none), which outlives a spent command; dest_slot picks its arrival range
-  i32 next_action, cmd, cmd_target, dest_slot;
+  i32 next_action, cmd, cmd_target, dest_slot; // cmd FF_PLAY_FOLLOW: follow cmd_target and stop in dest_slot's reach
   u32 cmd_serial;
   i32 pending_slot, pending_target;
   u32 pending_serial;
@@ -96,7 +105,7 @@ typedef struct {
   i32 request_slot, request_target;
   u32 request_serial;
   b32 (*line_blocked)(void *context, v3 from, v3 to);
-  f32 cooldowns[2];
+  f32 cooldowns[4];
   void (*on_cue)(void *context, u32 mover_id, i32 cue, CString motion, u32 attacker);
   void *cue_context;
 } FfPlay;
@@ -220,6 +229,7 @@ static f32 ff_play_attack_speed(const FfPlay *s) { return ff_combat_attack_speed
 // frames and its last key is frame m_nFrameMax-1 (Model.cpp:13-55, Bone.cpp:462, ActionMoverMsg.cpp:660-661)
 static void ff_play_swing_start(FfPlay *s, const FfMotionDef *clip, f32 speed, i32 slot) {
   s->swing = ff_swing_start(clip->marks,clip->mark_count,clip->frames,clip->rate,speed,slot!=0);
+  s->swing.hold = true;
 }
 
 static CString ff_play_attack_motion(const FfPlay *s) {
@@ -229,7 +239,7 @@ static CString ff_play_attack_motion(const FfPlay *s) {
 }
 
 static b32 ff_play_reaches(const FfPlay *s, i32 slot, i32 target, v3 player) {
-  if (slot < 0 || slot > 2 || target < 0 || (u32)target >= s->count) return false;
+  if (slot < 0 || slot > 4 || target < 0 || (u32)target >= s->count) return false;
   const FfPlayMob *m = &s->mobs[target];
   return ff_play_reach(player,m->pos,
       slot ? ff_skill_specs[slot-1].reach : ff_job_specs[s->assist != 0].reach,ff_player_spec.radius,m->spec->radius);
@@ -246,7 +256,9 @@ static b32 ff_play_movement_locked(const FfPlay *s) {
 
 // the shortcut is known: level, job, a learnable Clean Hit and its clip (GetSkill, WndManager.cpp:6813)
 static b32 ff_play_known(const FfPlay *s, i32 slot) {
-  if (slot < 0 || slot > 2) return false;
+  if (slot < 0 || slot > 4) return false;
+  // Brandish and Over Cutter are the server's alone: known once it says they are learned
+  if (slot >= 3 && (!s->remote || s->slot_rank[slot] < 1)) return false;
   const FfSkillSpec *k = slot ? &ff_skill_specs[slot-1] : NULL;
   if (k && (s->level<k->level || (slot==2 && !s->assist) || (slot==1 && s->assist))) return false;
   if (slot==1 && !s->clean_hit && s->skill_points<1) return false;
@@ -387,6 +399,49 @@ static void ff_play_mob_motion(FfPlay *s, FfPlayMob *m, CString token) {
   m->restart = true;
 }
 
+// a mob's death as the client shows it (DoDie, ActionMoverMsg.cpp:953-965, main-server build): a force death plays
+// MTI_DMGFLY and DoDamageFly(the killer's angle, 145, 0.25) throws it (ActionMover.cpp:445-452), any other falls in
+// MTI_DIE1
+static void ff_play_mob_death(FfPlay *s, FfPlayMob *m, b32 force, f32 angle) {
+  m->fly = (v3){0};
+  m->flung = force;
+  if (!force) {
+    ff_play_mob_motion(s, m, "MTI_DIE1");
+    return;
+  }
+  ff_play_mob_motion(s, m, "MTI_DMGFLY");
+  f32 xz = angle * (M_PI / 180.0f), y = 145.0f * (M_PI / 180.0f), level = m_sinf(y) * 0.25f;
+  // native heading 0 looks down -z, the port's down +z (ff_motion_degree), so z keeps cos's sign
+  m->fly_v = (v3){m_sinf(xz) * level, -m_cosf(y) * 0.25f, m_cosf(xz) * level};
+}
+
+// one 16 ms step of that flight (ActionMover.cpp:212-215, 279-330): gravity takes 0.005 a step down to -0.5, the
+// external force carries it level undiminished, and once it comes down onto the ground it lies in MTI_DMGDIE
+// (ActionMoverState.cpp:478-497)
+static void ff_play_fling(FfPlay *s, FfPlayMob *m) {
+  if (!m->flung) return;
+  m->fly_v.y = m_maxf(m->fly_v.y - 0.005f, -0.5f);
+  m->fly = v3_add(m->fly, m->fly_v);
+  f32 ground = m->pos.y;
+  flyff_world_height(m->pos.x + m->fly.x, m->pos.z + m->fly.z, &ground);
+  if (m->fly_v.y > 0 || m->pos.y + m->fly.y > ground) return;
+  m->fly.y = ground - m->pos.y;
+  m->flung = false;
+  ff_play_mob_motion(s, m, "MTI_DMGDIE");
+}
+
+// one 16 ms step of the remote pose: the server never holds a melee skill at its hit, the client does for 4 steps
+// (ActionMoverState.cpp:656-658 is __CLIENT), so the pose stops there, then runs at twice the clip's rate until it
+// meets the server's frame again
+static void ff_play_present_swing(FfPlay *s) {
+  if (!s->swing.active || !s->swing.skill) {
+    s->shown_frame = s->swing.frame, s->swing_hold = 0;
+    return;
+  }
+  if (s->swing_hold > 0) --s->swing_hold;
+  else s->shown_frame = m_minf(s->shown_frame + 2 * s->swing.step, s->swing.frame);
+}
+
 static b32 ff_play_mob_dead(const FfPlayMob *m) { return m->state == FF_MOB_CORPSE || m->state == FF_MOB_DISAPPEAR; }
 
 // remote: one mob slot as the server's newest snapshot holds it. phase is FF_MOB_IDLE, CHASE or RETURN while it lives,
@@ -396,12 +451,13 @@ typedef struct {
   f32 heading;
   i32 phase, hp, max_hp;
   u32 serial, hits, swing_seq, swing_method, strike_seq, strike_ring;
-  b32 moving;
+  b32 moving, death_force;
+  f32 death_angle;
   const i32 *strike_damage;
 } FfPlayMobSaid;
 
-// remote: the slot follows the server's phase and animation only draws it. A death seen happen plays MTI_DIE1 with its
-// cue (OBJMSG_DIE, ActionMoverMsg.cpp:964-966); a spawn first seen dead lies at that clip's last frame, as ANILOOP_CONT
+// remote: the slot follows the server's phase and animation only draws it. A death seen happen plays ff_play_mob_death
+// with its cue (OBJMSG_DIE, ActionMoverMsg.cpp:953-966); a spawn first seen dead lies at that clip's last frame, as ANILOOP_CONT
 // leaves it (ActionMoverState.cpp:531-533), through both phases
 static void ff_play_mob_said(FfPlay *s, FfPlayMob *m, const FfPlayMobSaid *d) {
   b32 dead = d->phase == FF_MOB_CORPSE || d->phase == FF_MOB_DISAPPEAR;
@@ -411,7 +467,8 @@ static void ff_play_mob_said(FfPlay *s, FfPlayMob *m, const FfPlayMobSaid *d) {
     m->pos = d->pos, m->heading = d->heading;
     m->hp = d->hp, m->max_hp = d->max_hp, m->impacts_seen = d->hits, m->strikes_seen = d->strike_seq;
     m->swings_seen = d->swing_seq;
-    m->motion = NULL, m->restart = true, m->moving = m->swinging = false;
+    m->motion = NULL, m->restart = true, m->moving = m->swinging = m->flung = false;
+    m->fly = (v3){0};
     if (dead) {
       ff_play_mob_motion(s, m, "MTI_DIE1");
       m->motion_at -= m->motion_end - s->time;
@@ -443,7 +500,7 @@ static void ff_play_mob_said(FfPlay *s, FfPlayMob *m, const FfPlayMobSaid *d) {
   if (!dead) return;
   if (!ff_play_mob_dead(m)) {
     m->swinging = false;
-    ff_play_mob_motion(s, m, "MTI_DIE1");
+    ff_play_mob_death(s, m, d->death_force, d->death_angle);
     ff_play_emit(s, m->spec->id, FF_CUE_DIE, m->motion, ff_player_spec.id);
     if (s->target == slot) s->target = -1;
   }
@@ -670,7 +727,7 @@ static void ff_play_display(FfPlay *s, FfPlayMob *m, EcsWorld *w, AssetSystem *a
     return;
   }
   f32 size=m->spec->scale;
-  Transform tr={.position=m->pos,.rotation=quat_rotate_y(m->heading),.scale={size,size,size}};
+  Transform tr={.position=v3_add(m->pos,m->fly),.rotation=quat_rotate_y(m->heading),.scale={size,size,size}};
   if (!m->model.count) {
     if (!ff_model_spawn_binding(w,assets,ff_player_type,m->spec->id,-1,tr,&m->model)) return;
     m->restart=true;
@@ -691,8 +748,11 @@ static void ff_play_tick(FfPlay *s,EcsWorld *w,AssetSystem *assets,v3 player,f32
   if (!s->remote) {
     ff_play_swing(s);
     if (s->player_motion && s->hp>0 && !s->swing.active && s->time>=s->motion_end) s->player_motion=NULL;
+  } else ff_play_present_swing(s);
+  for (u32 i=0;i<s->count;i++) {
+    if (s->remote) ff_play_fling(s,&s->mobs[i]);
+    ff_play_display(s,&s->mobs[i],w,assets);
   }
-  for (u32 i=0;i<s->count;i++) ff_play_display(s,&s->mobs[i],w,assets);
   ff_play_coins(s,w,assets);
   if (!s->remote && s->hp>0 && s->time>=s->recovery_at) {
     ff_combat_recovery(&s->fighter,s->max_hp,s->max_mp,s->max_fp,&s->hp,&s->mp,&s->fp);

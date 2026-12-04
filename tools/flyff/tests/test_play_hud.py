@@ -53,7 +53,8 @@ class HudPack:
         self.selection = {"media":{"windows":hud["windows"][:]},"world_id":1,"tile":[6,4],"tile_radius":0}
         self.tables = {}
         for path,col,syms in [("propMotion.txt","szIconName",["MOT_BASE_AUTOATTACK"]),
-                              ("propSkill.txt","szIcon",["SI_VAG_ONE_CLEANHIT","SI_ASS_KNU_BURSTCRACK"])]:
+                              ("propSkill.txt","szIcon",["SI_VAG_ONE_CLEANHIT","SI_ASS_KNU_BURSTCRACK",
+                                                                "SI_VAG_ONE_BRANDISH","SI_VAG_ONE_OVERCUTTER"])]:
             records = []
             for sym in syms:
                 picture("client:Icon/"+sym+".DDS",(32,32))

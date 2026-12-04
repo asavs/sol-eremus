@@ -64,7 +64,8 @@ def _shortcut_icons(pack):
     icons = []
     for path, column, symbols in [
         ("propMotion.txt", "szIconName", ["MOT_BASE_AUTOATTACK"]),
-        ("propSkill.txt", "szIcon", ["SI_VAG_ONE_CLEANHIT", "SI_ASS_KNU_BURSTCRACK"]),
+        ("propSkill.txt", "szIcon", ["SI_VAG_ONE_CLEANHIT", "SI_ASS_KNU_BURSTCRACK", "SI_VAG_ONE_BRANDISH",
+                                     "SI_VAG_ONE_OVERCUTTER"]),
     ]:
         data = pack.tables[("client", path)]["data"]
         index = data["columns"].index(column)

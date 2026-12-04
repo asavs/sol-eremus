@@ -21,6 +21,7 @@
 #define FF_TOWN_SKILLS 4    // job skills a FF_REQ_SKILLS carries
 #define FF_TOWN_MOBS 128    // mob ghosts the spawn regions hold at most
 #define FF_TOWN_BUFFS 28    // MAX_SKILLBUFF_COUNT (SkillInfluence.h:11)
+#define FF_TOWN_ACTION_SLOTS 5 // MAX_SLOT_QUEUE (ProjectCmn.h:902)
 
 // requests: FfInput.op, with a..d its arguments
 enum {
@@ -34,7 +35,8 @@ enum {
   FF_REQ_BANK_PENYA, // a npc, b bank, c Penya as i32 bits: positive deposits
   FF_REQ_QUEST_BEGIN, // a npc, b quest (__QuestBeginYes)
   FF_REQ_QUEST_END,   // a npc, b quest (__QuestEndComplete)
-  FF_REQ_ATTACK,      // a mob slot, b its spawn serial, c 0 a swing or 1 Clean Hit (ff_play_action)
+  FF_REQ_ATTACK,      // a mob slot, b its spawn serial, c 0 a swing or a job skill + 1, d 1 starts the Action Slot
+                      // (OnUseSkill's SUT_QUEUESTART)
   FF_REQ_PICKUP,      // a drop serial
   FF_REQ_STATS,       // a..d STR, STA, DEX, INT to add (OnModifyStatus)
   FF_REQ_SKILLS,      // a..d the job skills' new levels (OnDoUseSkillPoint)
@@ -45,6 +47,8 @@ enum {
   FF_REQ_BANK_CLOSE,  // (OnCloseBankWnd)
   FF_REQ_NPC_BUFF,    // a npc: its SetBuffSkill buffs (OnNPCBuff)
   FF_REQ_BANK_PIN,    // a the old PIN, b the new one, each four digits as a number (OnChangeBankPass)
+  FF_REQ_SKILL_BAR,   // a the Action Slot's five slots, three bits each: a job skill + 1, 0 empty (OnSkillTaskBar)
+  FF_REQ_SKILL_STOP,  // the Action Slot stops (OnEndSkillQueue)
   FF_REQ_PARTY_INVITE, // a the invitee's roster slot + 1 (SendPartyMemberRequest)
   FF_REQ_PARTY_ACCEPT, // the pending invite's YES (SendAddPartyMember)
   FF_REQ_PARTY_DECLINE, // a 0, or 3 from the refuse-party option (SendPartyMemberCancle)
@@ -103,7 +107,7 @@ enum {
   FF_TID_CANNOT_EQUIP,
   FF_TID_TOOFAST,           // a swing before the last one finished
   FF_TID_TARGET,            // the mob is gone, dead or respawned
-  FF_TID_SKILL,             // the skill is not learned, not reached or its FP/MP is short
+  FF_TID_SKILL,             // the skill's MP is short
   FF_TID_BUSY,              // the character is already playing on another connection
   FF_TID_FULL,              // the roster has no room for a new character
   FF_TID_KEY,               // the session named no usable key
@@ -112,6 +116,10 @@ enum {
   FF_TID_PRIORITY,          // TID_GAME_PRIORITYITEMPER: IsLoot refused the item to this character
   FF_TID_HAND,              // the hand holds no weapon this port resolves (ff_hand_specs)
   FF_TID_SLOTFULL,          // AddBankIsFull: TID_GAME_SLOTFULL, the bank or the bag cannot take the stack
+  FF_TID_REQFP,             // TID_GAME_REQFP: the skill needs more FP than the character has
+  FF_TID_BLOCKTARGETING,    // TID_GAME_BLOCKTARGETING: something stands between the arrived avatar and its target
+  FF_TID_RESKILLPOINT,      // TID_RESKILLPOINT_ERROR: a rank past ExpertMax, below the current one, or short of points
+  FF_TID_SKILLLEVEL1,       // DoUseSkill's AddText("SkillLevel1 "): the prerequisite skill's rank is short
   FF_TID_PARTY_LEADER,      // TID_DIAG_0007: not the party's leader, or the party is full
   FF_TID_FULLPARTY1,        // TID_GAME_FULLPARTY1: party level 1-5
   FF_TID_FULLPARTY2,        // TID_GAME_FULLPARTY2: party level 6-9
@@ -280,7 +288,7 @@ typedef struct FfInput {
   u32 click;
   NET_F(.max = 1) NetInputEvent action;
   u32 seq; // the request's sequence number; the server takes each one once
-  NET_F(.max = 29) u32 op; // overflow clamps to FF_REQ_COUNT, never a valid operation
+  NET_F(.max = 31) u32 op; // overflow clamps to FF_REQ_COUNT, never a valid operation
   u32 a, b, c, d;
 } FfInput;
 
@@ -318,8 +326,9 @@ typedef struct FfStride {
   NET_F(.smooth = NET_SMOOTH_NONE) f32 step;
   i32 pause, fired;
   u32 target, serial;
-  i32 combo, skill;
+  i32 combo, skill, rank; // the ATKn swung, and a melee skill's job skill + 1 at its learned level
   u32 swings, contacts, releases;
+  u32 hits; // the current swing's contacts, from 0 at its start
   u32 started_clip[FF_TOWN_SWINGS];
   f32 started_speed[FF_TOWN_SWINGS];
 } FfStride;
@@ -336,6 +345,19 @@ typedef struct FfBuffs {
   u32 start[FF_TOWN_BUFFS]; // the tick its clock started
   u32 total[FF_TOWN_BUFFS]; // its length in ticks
 } FfBuffs;
+
+// CUserTaskBar's Action Slot (m_aSlotQueue), its Action Points (m_nActionPoint) and the slot it runs
+// (m_nUsedSkillQueue): the server keeps them, its owner draws them
+ECS_COMPONENT_TYPEDEF(FfSkillBar);
+HZ_REFLECT()
+NET_COMPONENT(.owner = NET_OWNER_ONLY)
+typedef struct FfSkillBar {
+  u8 slot[FF_TOWN_ACTION_SLOTS]; // a job skill + 1, 0 empty
+  i32 action_point;              // 0..100
+  i32 queue;                     // the running slot, -1 while the bar is not running
+  u32 target, serial;            // CUser::m_idSetTarget: the mob slot and spawn serial the running bar strikes
+  b32 approach;                  // the running slot's command waits to arrive in reach (ProcessMoveArrival)
+} FfSkillBar;
 
 // the character's party as its owner sees it, and an invite waiting on it: g_Party and the PARTYREQEST snapshot
 // (party.cpp:169-223; User.cpp:1353-1365). Members are roster slot + 1, the leader first
@@ -372,6 +394,7 @@ typedef struct FfAvatar {
   u32 pin_tick;     // the tick + 1 of the last PIN the server compared, 0 before any (the one-a-second throttle);
                     // spawned from and published to the character's roster entry, so a rejoin keeps it
   u32 buff_phase;   // where its 64-tick buff check falls: m_nCount starts at xRandom(128) (Mover.cpp:232)
+  u32 point_tick;   // m_tmActionPoint as the tick + 1 of the last Action Point gain or start, 0 before any
 } FfAvatar;
 
 // a spawn region's mob: the server owns its life; every viewer animates what changes. A corpse is OBJSTA_DEAD, then
@@ -400,6 +423,8 @@ typedef struct FfMob {
   u32 strike_avatar[FF_MOB_STRIKES]; // the swinging avatar's roster slot + 1
   i32 strike_damage[FF_MOB_STRIKES]; // the HP it took, after the cap to what was left
   u32 strike_flags[FF_MOB_STRIKES];  // FF_AF_*
+  b32 death_force;   // it died to OBJMSG_DAMAGE_FORCE: MTI_DMGFLY, flung by DoDamageFly (ActionMoverMsg.cpp:953-960)
+  f32 death_angle;   // the killer's facing in degrees as it struck, the flight's heading
 } FfMob;
 
 NET_GHOST(.mode = NET_GHOST_OWNER_PREDICTED, .input = FfInput, .position = body.pos)
@@ -414,6 +439,7 @@ typedef struct FfAvatarGhost {
   FfQuestLog quests;
   FfFeed feed;
   FfBuffs buffs;
+  FfSkillBar skill_bar;
   FfParty party;
   NET_LOCAL FfAvatar avatar;
 } FfAvatarGhost;

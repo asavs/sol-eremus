@@ -59,6 +59,7 @@ typedef struct FfTownSave {
   FfBank bank;
   FfQuestLog quests;
   FfBuffs buffs;
+  FfSkillBar skill_bar;
   b32 buffs_paused; // its buffs' totals are what was left when it went: no time passes while offline (buff.cpp:124-158)
   u32 bank_pin;   // CUser::m_szBankPass as a number: 0, the 0000 every new bank has (1. Database.sql:12539)
   u64 rng;        // the character's dice, so a reconnect does not replay its rolls
@@ -81,8 +82,9 @@ typedef struct FfRoster {
   f64 retry_at;    // after a failed write
 } FfRoster;
 
-#define FF_TOWN_ROSTER_VERSION 6u
+#define FF_TOWN_ROSTER_VERSION 7u
 #define FF_TOWN_ROSTER_BUFFLESS 5u // a v5 file has no buffs and reads with none: an absent field reads as zero
+#define FF_TOWN_ROSTER_BARLESS 6u  // a v6 file has no Action Slot and reads with an empty one and no Action Points
 #define FF_TOWN_ROSTER_SECONDS 30.0 // between two writes while anyone plays
 #define FF_TOWN_ROSTER_RETRY 5.0    // after a failed write
 
@@ -210,6 +212,29 @@ static b32 ff_town_buff_add(FfBuffs *bs, u32 skill, i32 level, u32 total, u32 ti
 }
 
 // a record a server could play: an owner, a level the tables hold, and stacks of items that exist
+// an Action Slot as CWndTaskBar::CheckAddSkill keeps it (WndTaskBar.cpp:1665-1782), of learned job skills: slot 0 a
+// step or a general skill, no step after it, nothing after a finish, a circle or a finish never after a general skill,
+// a general skill only after one, and no gap
+static b32 ff_town_bar_fits(const u8 slot[FF_TOWN_ACTION_SLOTS], const i32 *learned) {
+  i32 before = FF_COMBO_NONE;
+  b32 gap = false;
+  for (u32 i = 0; i < FF_TOWN_ACTION_SLOTS; ++i) {
+    u32 s = slot[i];
+    if (!s) {
+      gap = true;
+      continue;
+    }
+    if (gap || s > FF_JOB_SKILL_COUNT || learned[s - 1] < 1) return false;
+    i32 combo = ff_job_skills[s - 1].combo;
+    b32 fits = i == 0 ? combo == FF_COMBO_STEP || combo == FF_COMBO_GENERAL
+                      : combo != FF_COMBO_STEP && combo != FF_COMBO_NONE && before != FF_COMBO_FINISH &&
+                            (combo == FF_COMBO_GENERAL) == (before == FF_COMBO_GENERAL);
+    if (!fits) return false;
+    before = combo;
+  }
+  return true;
+}
+
 static b32 ff_town_save_valid(const FfTownSave *s) {
   if (s->kind == FF_TOWN_KEY_NONE) return true;
   if (s->player_len > NETCODE_PLAYER_ID_MAX ||
@@ -237,7 +262,8 @@ static b32 ff_town_save_valid(const FfTownSave *s) {
     if (s->bank.penya[i] < 0) return false;
   for (u32 i = 0; i < FF_TOWN_PARTS; ++i)
     if (s->gear.item[i] && !ff_town_stack_valid(s->gear.item[i], MAX(1, s->gear.count[i]), s->gear.hitpoint[i])) return false;
-  if (s->buffs.count > FF_TOWN_BUFFS) return false;
+  if (s->buffs.count > FF_TOWN_BUFFS || s->skill_bar.action_point < 0 || s->skill_bar.action_point > 100) return false;
+  if (!ff_town_bar_fits(s->skill_bar.slot, s->progress.skill)) return false;
   for (u32 i = 0; i < s->buffs.count; ++i) {
     if (!ff_town_buff_row(s->buffs.skill[i], s->buffs.level[i])) return false;
     for (u32 j = 0; j < i; ++j)
@@ -299,6 +325,8 @@ static void ff_town_store_entry(FfRosterEntry *d, const FfTownSave *s, f64 now) 
   for (u32 i = 0; i < s->buffs.count; ++i)
     d->buffs.items[i] = (FfRosterBuff){s->buffs.skill[i], s->buffs.level[i],
                                        s->buffs_paused ? s->buffs.total[i] : ff_town_buff_left(&s->buffs, i, tick)};
+  mem_cpy(d->action_slot, s->skill_bar.slot, sizeof d->action_slot);
+  d->action_point = s->skill_bar.action_point;
 }
 
 static b32 ff_town_restore_entry(FfTownSave *s, const FfRosterEntry *d) {
@@ -333,6 +361,8 @@ static b32 ff_town_restore_entry(FfTownSave *s, const FfRosterEntry *d) {
   s->buffs = (FfBuffs){.count = d->buffs.len}, s->buffs_paused = true;
   for (u32 i = 0; i < d->buffs.len; ++i)
     s->buffs.skill[i] = d->buffs.items[i].skill, s->buffs.level[i] = d->buffs.items[i].level, s->buffs.total[i] = d->buffs.items[i].remaining;
+  s->skill_bar = (FfSkillBar){.action_point = d->action_point, .queue = -1};
+  mem_cpy(s->skill_bar.slot, d->action_slot, sizeof s->skill_bar.slot);
   return ff_town_save_valid(s);
 }
 
@@ -380,7 +410,8 @@ static FfRosterRead ff_town_roster_parse(FfRoster *r, CString path) {
     b32 versioned = typed && line_iter_next(&it, &line) && str_starts_with(STR(line.start, line.len), STR_FROM_CSTR("version "));
     if (str_starts_with(text, STR_FROM_CSTR("FFRS"))) {
       result = FF_ROSTER_INCOMPATIBLE;
-    } else if (versioned && !str_equal(STR(line.start, line.len), STR_FROM_CSTR("version 6")) &&
+    } else if (versioned && !str_equal(STR(line.start, line.len), STR_FROM_CSTR("version 7")) &&
+               !str_equal(STR(line.start, line.len), STR_FROM_CSTR("version 6")) &&
                !str_equal(STR(line.start, line.len), STR_FROM_CSTR("version 5"))) {
       result = FF_ROSTER_INCOMPATIBLE;
     } else if (versioned) {
@@ -389,7 +420,7 @@ static FfRosterRead ff_town_roster_parse(FfRoster *r, CString path) {
       u32 version = 0;
       b32 ok = hzt_generated_hash(f.buffer, text.len, &hash) && !hzt_edited_since_generated(f.buffer, text.len) &&
                hzt_read_file(text, &FfRosterFile_typeinfo, file, &version, NULL) &&
-               (version == FF_TOWN_ROSTER_VERSION || version == FF_TOWN_ROSTER_BUFFLESS) &&
+               (version == FF_TOWN_ROSTER_VERSION || version == FF_TOWN_ROSTER_BARLESS || version == FF_TOWN_ROSTER_BUFFLESS) &&
                file->characters.len <= FF_TOWN_ROSTER;
       FfTownSave *saves = ok && file->characters.len ? ALLOC_ARRAY(&ta.allocator, FfTownSave, file->characters.len) : NULL;
       for (u32 i = 0; ok && i < file->characters.len; ++i) ok = ff_town_restore_entry(&saves[i], &file->characters.items[i]);
@@ -483,7 +514,7 @@ typedef struct FfTownAsks {
 // the next request sequence: one past the last, never 0, which means no request
 static u32 ff_town_next_seq(u32 seq) { return seq + 1 ? seq + 1 : 1; }
 
-_Static_assert(FF_REQ_COUNT == 29 && (FF_KEY_DEST << 1) == 1024, "FfInput wire bounds");
+_Static_assert(FF_REQ_COUNT == 31 && (FF_KEY_DEST << 1) == 1024, "FfInput wire bounds");
 
 static b32 ff_town_requested(const FfInput *in, u32 applied) {
   return in->action.count == 1 && in->seq == ff_town_next_seq(applied);
@@ -500,13 +531,15 @@ static b32 ff_town_valid_payload(const FfInput *in) {
     return a < FF_NPC_COUNT + FF_TOWN_EVENT_NPCS && !b && c < (in->op == FF_REQ_BANK_PUT ? FF_TOWN_BAG : FF_BANK_MAX) && d <= INT16_MAX;
   case FF_REQ_BANK_PENYA: return a < FF_NPC_COUNT + FF_TOWN_EVENT_NPCS && !b && c && c != (u32)INT32_MIN && !d;
   case FF_REQ_QUEST_BEGIN: case FF_REQ_QUEST_END: return a < FF_NPC_COUNT && ff_quest_prop(b) && !c && !d;
-  case FF_REQ_ATTACK: return a < FF_SPAWN_POPULATION && b && c <= 1 && !d;
+  case FF_REQ_ATTACK: return a < FF_SPAWN_POPULATION && b && c <= FF_JOB_SKILL_COUNT && d <= (c ? 1u : 0u);
+  case FF_REQ_SKILL_BAR: return a < (1u << (3 * FF_TOWN_ACTION_SLOTS)) && !b && !c && !d;
+  case FF_REQ_SKILL_STOP: return !a && !b && !c && !d;
   case FF_REQ_PICKUP: return a && !b && !c && !d;
   case FF_REQ_STATS: return (a | b | c | d) <= INT32_MAX;
   case FF_REQ_SKILLS:
     for (u32 k = 0; k < FF_TOWN_SKILLS; ++k) {
       u32 rank = k == 0 ? a : k == 1 ? b : k == 2 ? c : d;
-      if (rank > (k < FF_JOB_SKILL_COUNT ? (u32)ff_job_skills[k].expert_max : 0)) return false;
+      if (rank > (k < FF_JOB_SKILL_COUNT ? 255u : 0u)) return false;
     }
     return true;
   case FF_REQ_TUTORIAL: return a <= FF_TOWN_TUTORIAL_MAX && !b && !c && !d;
@@ -606,7 +639,7 @@ typedef struct FfTownSeen {
   u32 keys, click;   // the movement FfInput carries: FF_KEY_* levels and the destinations set so far
   v3 dest;
   b32 jump, clear;   // a Space press or a ClearDest since the last input tick
-  u32 attack_request, swings_seen;
+  u32 attack_request, swings_seen, contacts_seen;
   v3 bank_at;        // where the avatar stood last frame: moving closes the bank (ff_town_client_bank)
   b32 bank_leave;    // it moved with a session open or asked for: the bank is closing until its close is acked
   u32 bank_close;    // that close request's sequence, 0 until it is queued
@@ -620,6 +653,7 @@ typedef struct FfTownSeen {
     FfFeed feed;
     FfStride stride;
     FfBuffs buffs;
+    FfSkillBar skill_bar;
   } said;
 } FfTownSeen;
 
@@ -877,7 +911,11 @@ typedef struct FfTownGround {
 typedef struct {
   EcsEntity avatar;
   u32 mob, serial;
-  i32 skill; // Clean Hit's learned level, 0 for a basic swing
+  i32 skill, rank; // the melee skill's job skill + 1 and learned level, 0 for a basic swing
+  b32 first;       // a hit of the first basic swing, OBJSTA_ATK1
+  b32 force;       // a CT_FINISH skill's hit: SendDamageForce (Ctrl.cpp:1017-1023)
+  b32 landed;      // resolve: it took HP
+  f32 angle;       // the attacker's facing in degrees
   FfFighter fighter;
 } FfTownHit;
 
@@ -944,6 +982,7 @@ typedef struct {
   FfQuestLog *log;
   FfFeed *feed;
   FfBuffs *buffs;
+  FfSkillBar *bar;
   FfAvatar *avatar;
 } FfTownParts;
 
@@ -1202,8 +1241,9 @@ static FfItemsWearer ff_town_wearer(FfTownCtx *x) {
 
 // ---------- the mover ----------
 
-// the 16 ms steps (player_motion.h) one 60 Hz tick spends: 25 in every 24 ticks, the same on the server and in the
-// owner's prediction
+// the 16 ms movement steps (player_motion.h) one 60 Hz tick spends: 25 in every 24 ticks, the same on the server and
+// in the owner's prediction. A swing's frame clock instead runs the server's four action steps a 15 Hz process
+// (Mover.cpp:3813-3819, 3862), one each tick
 static u32 ff_town_steps(NetTick tick) {
   return tick ? (u32)((u64)tick * 25 / 24 - ((u64)tick - 1) * 25 / 24) : 1;
 }
@@ -1246,6 +1286,7 @@ static void ff_town_swing_keep(FfStride *t, const FfSwing *w) {
 // target it sends the strike for
 static b32 ff_town_contact(void *context) {
   ++((FfStride *)context)->contacts;
+  ++((FfStride *)context)->hits;
   return true;
 }
 
@@ -1262,6 +1303,7 @@ static void ff_town_swing_begin(FfStride *t, v3 at, v3 to, const FfMotionDef *cl
   t->started_clip[t->swings % FF_TOWN_SWINGS] = t->clip;
   t->started_speed[t->swings % FF_TOWN_SWINGS] = speed;
   ++t->swings;
+  t->hits = 0;
 }
 
 // a REPLACE: standing still on the ground at the new place, nothing swung or followed
@@ -1336,7 +1378,7 @@ ecs_system(ff_town_stride, EcsIn(FfInput), EcsInOut(FfBody), EcsInOut(FfStride),
     for (u32 s = 0; s < steps; ++s) {
       ff_motion_process(&m, speed, &ff_motion_world);
       m.died = m.blocked = false;
-      if (ff_swing_step(&w, ff_town_contact, t) == FF_SWING_RELEASED) {
+      if (s == 0 && ff_swing_step(&w, ff_town_contact, t) == FF_SWING_RELEASED) {
         ++t->releases;
         if (!w.skill && (!(held & FF_KEY_CHAIN) ||
             !ff_town_chain(it->world, t, &m, &w, ecs_sys_get_component(FfCharacter, i),
@@ -1352,20 +1394,45 @@ ecs_system(ff_town_stride, EcsIn(FfInput), EcsInOut(FfBody), EcsInOut(FfStride),
   }
 }
 
-// ff_play_begin on the server: a live mob of that spawn in the weapon's or the skill's reach, no attack in progress,
-// and for Clean Hit its learned level, the character's level and the FP and MP it spends; the swing then runs on the
-// tick and each marker it reaches lands in ff_town_resolve
-static u32 ff_town_attack(FfTownCtx *x, u32 slot, u32 serial, u32 skill) {
-  if (slot >= x->mobs->population || skill > 1) return FF_TID_INVALID;
-  const FfMob *m = ecs_component_get(x->world, x->mobs->entity[slot], FfMob);
-  if (!m || m->state != FF_TOWN_MOB_ALIVE || m->serial != serial) return FF_TID_TARGET;
+// a job skill's melee row in the play tables, NULL for one the port has none for
+static const FfSkillSpec *ff_town_skill_spec(u32 id) {
+  for (i32 i = 0; i < FF_SKILL_SPEC_COUNT; ++i)
+    if (ff_skill_specs[i].id == id) return &ff_skill_specs[i];
+  return NULL;
+}
+
+enum { FF_SKILL_USE_NORMAL, FF_SKILL_USE_QUEUESTART, FF_SKILL_USE_QUEUEING }; // SUT_* (Mover.h:133-136)
+
+// ff_play_begin on the server: a live mob of that spawn in the weapon's or the skill's reach and no attack in
+// progress; for a job skill (skill: its index + 1) OnUseSkill's and DoUseSkill's checks in their order (DPSrvrLux.cpp:
+// 46-99, MoverSkill.cpp:288-887), the FP spent as its clip starts. The swing then runs on the tick and each marker it
+// reaches lands in ff_town_resolve
+static u32 ff_town_attack(FfTownCtx *x, u32 slot, u32 serial, u32 skill, u32 use) {
+  if (slot >= x->mobs->population || skill > FF_JOB_SKILL_COUNT) return FF_TID_INVALID;
+  // SUT_QUEUESTART names the bar's first slot (CWndTaskBar::UseSkillQueue)
+  if (use == FF_SKILL_USE_QUEUESTART && (!skill || x->p.bar->slot[0] != skill || x->p.bar->queue >= 0))
+    return FF_TOWN_IGNORED;
   FfCharacter *c = x->p.character;
+  FfProgress *g = x->p.progress;
   FfStride *t = x->stride;
-  const FfSkillSpec *k = skill ? &ff_skill_specs[0] : NULL;
+  const FfJobSkill *job = skill ? &ff_job_skills[skill - 1] : NULL;
+  const FfSkillSpec *k = job ? ff_town_skill_spec(job->id) : NULL;
+  i32 learned = job ? g->skill[skill - 1] : 0;
+  // a skill at level 0 or past its ExpertMax is dropped before anything answers (DPSrvrLux.cpp:74-75)
+  if (job && (!k || learned < 1 || learned > job->expert_max)) return FF_TOWN_IGNORED;
+  const FfMob *m = ecs_component_get(x->world, x->mobs->entity[slot], FfMob);
+  // DoUseSkill returns FALSE without a word for a dead caster or a target that is gone (MoverSkill.cpp:293-296, 337)
+  if (!m || m->state != FF_TOWN_MOB_ALIVE || m->serial != serial) return job ? FF_TOWN_IGNORED : FF_TID_TARGET;
   // a dead mover is in an action state, which refuses OBJMSG_ATKn (ActionMoverMsg.cpp:600-601); reach is the full 3D
   // distance (Obj.cpp:794-815)
-  if (c->hp <= 0) return FF_TID_INVALID;
-  if (!ff_town_gear_hand(x->p.gear)) return FF_TID_HAND;
+  if (c->hp <= 0) return job ? FF_TOWN_IGNORED : FF_TID_INVALID;
+  // these skills' dwLinkKind is NULL_ID: any held weapon passes (MoverSkill.cpp:562-567); a basic swing needs a hand
+  // this port resolves
+  if (!job && !ff_town_gear_hand(x->p.gear)) return FF_TID_HAND;
+  // below dwReqDisLV DoUseSkill refuses without a word (MoverSkill.cpp:631-632); short of the dwReSkill1 prerequisite's
+  // rank it sends the raw text "SkillLevel1 " (:638-646)
+  if (job && c->level < job->req_level) return FF_TOWN_IGNORED;
+  if (job && job->re_skill1 >= 0 && g->skill[job->re_skill1] < job->re_level1) return FF_TID_SKILLLEVEL1;
   v3 at = x->p.body->pos;
   if (!ff_combat_reach(at, m->pos, k ? k->reach : ff_job_specs[0].reach, ff_player_spec.radius, ff_mob_specs[m->spec].radius))
     return FF_TID_RANGE;
@@ -1379,26 +1446,36 @@ static u32 ff_town_attack(FfTownCtx *x, u32 slot, u32 serial, u32 skill) {
     f32 f;
     if (ff_collision_line(from, to, &f)) return FF_TID_RANGE;
   }
-  // an attack in progress or a jump refuses another (MoverMsg.cpp:427-445; WndWorld.cpp:6197-6205)
-  if ((t->flags & FF_STRIDE_SWING) || t->jump != FF_JUMP_NONE) return FF_TID_TOOFAST;
   const FfMotionDef *clip =
       ff_model_motion_def(ff_player_type, ff_player_spec.id, k ? (CString)k->motion : (CString)ff_job_specs[0].attack_motion);
   if (!clip || clip->duration <= 0 || clip->hit_time < 0) return FF_TID_INVALID;
-  FfProgress *g = x->p.progress;
+  FfSkillSpec at_level = k ? ff_combat_skill_at(k, learned) : (FfSkillSpec){0};
+  // the FP check comes before the motion is asked for (MoverSkill.cpp:730-746, 835); these skills cost no MP
+  if (k && g->fp < MAX(0, at_level.fp)) return FF_TID_REQFP;
+  if (k && g->mp < MAX(0, at_level.mp)) return FF_TID_SKILL;
+  // an attack in progress or a jump refuses another (MoverMsg.cpp:427-445; WndWorld.cpp:6197-6205), a melee skill
+  // with OBJMSG_MELEESKILL's -2 while any attack state holds (ActionMoverMsg.cpp:738-745)
+  if ((t->flags & FF_STRIDE_SWING) || t->jump != FF_JUMP_NONE) return k ? FF_TOWN_IGNORED : FF_TID_TOOFAST;
   FfFighter f = ff_town_gear_fighter(c, g, x->p.gear, x->p.buffs);
-  i32 learned = 0;
-  if (k) {
-    for (i32 i = 0; i < FF_JOB_SKILL_COUNT; ++i) learned = ff_job_skills[i].id == k->id ? g->skill[i] : learned;
-    FfSkillSpec at_level = ff_combat_skill_at(k, learned);
-    if (!learned || c->level < k->level || g->fp < MAX(0, at_level.fp) || g->mp < MAX(0, at_level.mp)) return FF_TID_SKILL;
-    g->fp -= MAX(0, at_level.fp);
-    g->mp -= MAX(0, at_level.mp);
-  }
+  // the clip started: its FP is spent now, before its hit (MoverSkill.cpp:840-854)
+  g->fp -= MAX(0, at_level.fp);
+  g->mp -= MAX(0, at_level.mp);
   ff_town_swing_begin(t, at, m->pos, clip, k ? 1 : ff_combat_attack_speed(&f), k != NULL);
-  t->target = slot, t->serial = serial, t->skill = learned, t->combo = 0;
+  t->target = slot, t->serial = serial, t->skill = (i32)skill, t->rank = learned, t->combo = 0;
   // the attacker's m_nAtkCnt = 1 on OBJMSG_ATK (ActionMoverMsg.cpp:685): IsAttackMode for ten seconds (Mover.cpp:9227-9233)
   x->p.avatar->atk_cnt = 1;
+  // SUT_QUEUESTART starts the Action Slot at its first slot against this mob (DPSrvrLux.cpp:84-87; m_idSetTarget)
+  if (use == FF_SKILL_USE_QUEUESTART) {
+    FfSkillBar *bar = x->p.bar;
+    bar->queue = 0, bar->target = slot, bar->serial = serial, bar->approach = false;
+  }
   return 0;
+}
+
+// OnEndSkillQueue (UserTaskBar.cpp:195-201): the bar stops and its command goes
+static void ff_town_end_queue(FfSkillBar *bar) {
+  bar->queue = -1;
+  bar->approach = false;
 }
 
 // a live mob in this life, by its spawn slot
@@ -1408,19 +1485,85 @@ static const FfMob *ff_town_live(const FfTownCtx *x, u32 slot, u32 serial) {
   return m && m->state == FF_TOWN_MOB_ALIVE && m->serial == serial ? m : NULL;
 }
 
+// CUserTaskBar::SetNextSkill (UserTaskBar.cpp:203-242), as a melee skill's clip lets go (OnActEndMeleeSkill,
+// MoverActEvent.cpp:2056-2068): the next slot's Action Points go first (6, 8, 11 and 30 for slots 1 to 4), then
+// CMD_SetUseSkill. A command refused at once (a dead caster, a target gone: MoverMsg.cpp:176-180, 369-386) passes to the
+// slot after it with its points still spent; an accepted one approaches its target (ff_town_arrive). An empty slot,
+// the fifth or points that run short end the bar (OnEndSkillQueue, :195-201)
+static void ff_town_next_skill(FfTownCtx *x) {
+  FfSkillBar *bar = x->p.bar;
+  x->p.avatar->save_dirty = true;
+  while (bar->queue >= 0) {
+    i32 at = ++bar->queue;
+    i32 cost = at == 1 ? 6 : at == 2 ? 8 : at == 3 ? 11 : 30;
+    i32 left = at < FF_TOWN_ACTION_SLOTS ? bar->action_point - cost : -1;
+    if (left < 0 || !bar->slot[at]) {
+      ff_town_end_queue(bar);
+      return;
+    }
+    bar->action_point = left;
+    if (x->p.character->hp <= 0 || !ff_town_live(x, bar->target, bar->serial)) continue;
+    bar->approach = true;
+    return;
+  }
+}
+
+// the server's ProcessMoveArrival for the running slot's command, in the 15 Hz arrival test (MoverMove.cpp:279-325):
+// out of the skill's reach it waits while its owner closes in; arrived with something in the line between them it
+// says TID_GAME_BLOCKTARGETING, otherwise DoUseSkill. Any of these that starts no clip ends the bar, since nothing will
+// chain on. A target that is gone drops the command (ProcessMove, MoverMove.cpp:400-412)
+static void ff_town_arrive(FfTownCtx *x) {
+  FfSkillBar *bar = x->p.bar;
+  if (bar->queue < 0 || !bar->approach) return;
+  const FfMob *m = ff_town_live(x, bar->target, bar->serial);
+  const FfSkillSpec *k = ff_town_skill_spec(ff_job_skills[bar->slot[bar->queue] - 1].id);
+  if (!m || !k || x->p.character->hp <= 0) {
+    ff_town_end_queue(bar);
+    return;
+  }
+  v3 at = x->p.body->pos;
+  if (!ff_combat_reach(at, m->pos, k->reach, ff_player_spec.radius, ff_mob_specs[m->spec].radius)) return;
+  bar->approach = false;
+  v3 from = {at.x, at.y + .5f, at.z}, to = {m->pos.x, m->pos.y + .5f, m->pos.z};
+  f32 f;
+  u32 refused = ff_collision_line(from, to, &f) ? FF_TID_BLOCKTARGETING
+                                                : ff_town_attack(x, bar->target, bar->serial, bar->slot[bar->queue],
+                                                                 FF_SKILL_USE_QUEUEING);
+  if (!refused) return;
+  ff_town_end_queue(bar);
+  if (refused != FF_TOWN_IGNORED) ff_town_feed(x->p.feed, FF_FEED_REFUSED, refused, FF_REQ_ATTACK);
+}
+
+// OnSkillTaskBar (DPSrvr.cpp:2125-2175) takes the five slots as sent; this server also holds them to the order
+// CWndTaskBar::CheckAddSkill keeps (WndTaskBar.cpp:1665-1782), refuses an edit while the bar runs as SetSkillQueue does
+// (:1786) and takes the whole bar or none of it (spec 05 §9.2)
+static u32 ff_town_skill_bar(FfTownCtx *x, u32 packed) {
+  if (x->p.bar->queue >= 0) return FF_TID_INVALID;
+  u8 slot[FF_TOWN_ACTION_SLOTS];
+  for (u32 i = 0; i < FF_TOWN_ACTION_SLOTS; ++i) slot[i] = (u8)((packed >> (3 * i)) & 7u);
+  if (!ff_town_bar_fits(slot, x->p.progress->skill)) return FF_TID_INVALID;
+  mem_cpy(x->p.bar->slot, slot, sizeof slot);
+  return 0;
+}
+
 // the markers the swing reached since the last tick, each a hit on its mob if it still lives that life
 static void ff_town_contacts(FfTownCtx *x) {
   FfStride *t = x->stride;
   for (FfAvatar *a = x->p.avatar; a->contacts != t->contacts; ++a->contacts) {
     if (!ff_town_live(x, t->target, t->serial) || x->fight->count == FF_TOWN_FIGHT) continue;
+    // each hit marker of a melee skill's clip is an OnMeleeSkill with its own damage (ActionMoverState.cpp:632-657,
+    // MoverActEvent.cpp:139-156): Brandish's three, Clean Hit's and Over Cutter's one
     x->fight->hits[x->fight->count++] =
-        (FfTownHit){.avatar = x->self, .mob = t->target, .serial = t->serial, .skill = t->skill,
+        (FfTownHit){.avatar = x->self, .mob = t->target, .serial = t->serial, .skill = t->skill, .rank = t->rank,
+                    .first = !t->skill && t->combo == 0,
+                    .force = t->skill && ff_job_skills[t->skill - 1].combo == FF_COMBO_FINISH, .angle = t->angle,
                     .fighter = ff_town_gear_fighter(x->p.character, x->p.progress, x->p.gear, x->p.buffs)};
   }
   FfAvatar *a = x->p.avatar;
   if (a->releases == t->releases) return;
   a->releases = t->releases;
   if (t->combo && (t->flags & FF_STRIDE_SWING)) a->atk_cnt = 1;
+  if (t->skill && !(t->flags & FF_STRIDE_SWING) && x->p.bar->queue >= 0) ff_town_next_skill(x);
 }
 
 
@@ -2127,10 +2270,15 @@ static u32 ff_town_request(FfTownCtx *x, const FfInput *in) {
   case FF_REQ_QUEST_BEGIN: case FF_REQ_QUEST_END:
     return ff_town_quest_request(x, in);
   case FF_REQ_ATTACK: {
-    u32 refused = ff_town_attack(x, in->a, in->b, in->c);
+    u32 refused = ff_town_attack(x, in->a, in->b, in->c, in->d ? FF_SKILL_USE_QUEUESTART : FF_SKILL_USE_NORMAL);
     if (!refused) x->p.feed->accepted_attack = in->seq;
     return refused;
   }
+  case FF_REQ_SKILL_BAR: return ff_town_skill_bar(x, in->a);
+  // OnEndSkillQueue (DPSrvr.cpp:7114-7119, UserTaskBar.cpp:195-201): a clip already playing still lands
+  case FF_REQ_SKILL_STOP:
+    ff_town_end_queue(x->p.bar);
+    return 0;
   case FF_REQ_STATS: {
     // the words are OnModifyStatus's four ints (DPSrvr.cpp:10390)
     FfProgress *g = x->p.progress;
@@ -2143,7 +2291,7 @@ static u32 ff_town_request(FfTownCtx *x, const FfInput *in) {
   case FF_REQ_SKILLS: {
     const i32 level[FF_TOWN_SKILLS] = {(i32)in->a, (i32)in->b, (i32)in->c, (i32)in->d};
     FfProgress *g = x->p.progress;
-    if (!ff_skills_spend(g->skill, &g->skill_points, level, x->p.character->level)) return FF_TID_INVALID;
+    if (!ff_skills_spend(g->skill, &g->skill_points, level, x->p.character->level)) return FF_TID_RESKILLPOINT;
     ff_town_pools(x->p.character, g, x->p.gear, x->p.buffs, false);
     return 0;
   }
@@ -2169,7 +2317,7 @@ static u32 ff_town_request(FfTownCtx *x, const FfInput *in) {
                  .progress = ecs_sys_get_component_mut(FfProgress, i), .purse = ecs_sys_get_component_mut(FfPurse, i), \
                  .bank = ecs_sys_get_component_mut(FfBank, i), .log = ecs_sys_get_component_mut(FfQuestLog, i),      \
                  .feed = ecs_sys_get_component_mut(FfFeed, i), .buffs = ecs_sys_get_component_mut(FfBuffs, i),         \
-                 .avatar = ecs_sys_get_component_mut(FfAvatar, i)})
+                 .bar = ecs_sys_get_component_mut(FfSkillBar, i), .avatar = ecs_sys_get_component_mut(FfAvatar, i)})
 
 static i64 ff_town_ms(NetTick tick) { return (i64)tick * 1000 / 60; }
 
@@ -2198,6 +2346,7 @@ static void ff_town_spawn_mob(FfTownMobs *ms, const FfRates *rates, FfMob *m, Ff
                     .tm_attack_delay = now, .tm_return = now};
   m->state = FF_TOWN_MOB_ALIVE, m->act = FF_TOWN_ACT_IDLE, m->speed = 1, m->target = 0, m->moving = false;
   m->max_hp = m->hp = (i32)(spec->hp * rates->hitpoint);
+  m->death_force = false, m->death_angle = 0;
   ++m->serial;
 }
 
@@ -2287,18 +2436,25 @@ ecs_system(ff_town_arrival, EcsIn(FfBody), EcsInOut(FfAvatar), EcsInOut(FfBank),
 }
 
 ecs_system(ff_town_markers, EcsInOut(FfAvatar), EcsInOut(FfStride), EcsInOut(FfCharacter), EcsInOut(FfProgress),
-           EcsInOut(FfGear), EcsInOut(FfBuffs), EcsResIn(FfTownMobs), EcsResInOut(FfTownFight), EcsResIn(NetSimTime), ecs_deps(EcsExternIn(FfMob))) {
-  f32 now = (f32)net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step) / 60.0f;
+           EcsInOut(FfGear), EcsInOut(FfBuffs), EcsInOut(FfBody), EcsInOut(FfFeed), EcsInOut(FfSkillBar), EcsResIn(FfTownMobs),
+           EcsResInOut(FfTownFight), EcsResIn(NetSimTime), ecs_deps(EcsExternIn(FfMob))) {
+  NetTick tick = net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step);
+  f32 now = (f32)tick / 60.0f;
+  // the arrival test runs once a 15 Hz process: every fourth tick
+  b32 arrival = tick % 4 == 0;
   for (i32 i = 0; i < it->count; ++i) {
     const FfAvatar *a = ecs_sys_get_component(FfAvatar, i);
     const FfStride *t = ecs_sys_get_component(FfStride, i);
-    if (a->contacts == t->contacts && a->releases == t->releases) continue;
+    b32 approach = arrival && ecs_sys_get_component(FfSkillBar, i)->approach;
+    if (a->contacts == t->contacts && a->releases == t->releases && !approach) continue;
     FfTownCtx x = {.world = it->world, .self = it->entities[i], .now = now, .mobs = ecs_sys_get_resource(FfTownMobs),
                    .fight = ecs_sys_get_resource_mut(FfTownFight), .stride = ecs_sys_get_component_mut(FfStride, i),
                    .p = {.avatar = ecs_sys_get_component_mut(FfAvatar, i), .character = ecs_sys_get_component_mut(FfCharacter, i),
                          .progress = ecs_sys_get_component_mut(FfProgress, i), .gear = ecs_sys_get_component_mut(FfGear, i),
-                         .buffs = ecs_sys_get_component_mut(FfBuffs, i)}};
+                         .buffs = ecs_sys_get_component_mut(FfBuffs, i), .body = ecs_sys_get_component_mut(FfBody, i),
+                         .feed = ecs_sys_get_component_mut(FfFeed, i), .bar = ecs_sys_get_component_mut(FfSkillBar, i)}};
     ff_town_contacts(&x);
+    if (approach) ff_town_arrive(&x);
   }
 }
 
@@ -2328,8 +2484,8 @@ ecs_system(ff_town_buffs, EcsInOut(FfAvatar), EcsInOut(FfBuffs), EcsInOut(FfChar
 
 ecs_system(ff_town_requests, EcsIn(FfInput), EcsInOut(FfAvatar), EcsInOut(FfBody), EcsInOut(FfStride), EcsInOut(FfGear),
            EcsInOut(FfCharacter), EcsInOut(FfProgress), EcsInOut(FfPurse), EcsInOut(FfBank), EcsInOut(FfQuestLog),
-           EcsInOut(FfFeed), EcsInOut(FfBuffs), EcsResIn(NetSimTime), EcsResIn(FfTownMobs), EcsResIn(FfTownEventNpcs),
-           ecs_deps(EcsExternIn(FfMob))) {
+           EcsInOut(FfFeed), EcsInOut(FfBuffs), EcsInOut(FfSkillBar), EcsResIn(NetSimTime), EcsResIn(FfTownMobs),
+           EcsResIn(FfTownEventNpcs), ecs_deps(EcsExternIn(FfMob))) {
   NetTick tick = net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step);
   f32 now = (f32)tick / 60.0f;
   for (i32 i = 0; i < it->count; ++i) {
@@ -2431,10 +2587,54 @@ static void ff_mob_prune(EcsWorld *w, FfMobEnemies *e) {
   }
 }
 
-// one swing's damage, its dice drawn from the fight's one stream: Clean Hit at its learned level, or a basic hit
+// CMover::ProcessActionPoint in each 15 Hz process (Mover.cpp:3407-3441, 3945-3946), every fourth tick here: past
+// 3000 ms since the last gain the bar gains (int)(elapsed / 3000 * 2) to 100, and its clock restarts
+ecs_system(ff_town_action_points, EcsInOut(FfAvatar), EcsInOut(FfSkillBar), EcsIn(FfCharacter), EcsResIn(NetSimTime)) {
+  u32 tick = net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step);
+  if (tick % 4) return;
+  for (i32 i = 0; i < it->count; ++i) {
+    // only a live mover's process gets here (IsLive, Mover.cpp:3945-3946); its clock runs on while it lies dead
+    if (ecs_sys_get_component(FfCharacter, i)->hp <= 0) continue;
+    const FfAvatar *a = ecs_sys_get_component(FfAvatar, i);
+    if (!a->point_tick) {
+      ecs_sys_get_component_mut(FfAvatar, i)->point_tick = tick + 1;
+      continue;
+    }
+    f32 elapsed = (f32)(tick - (a->point_tick - 1)) * 1000.0f / 60.0f;
+    if (elapsed <= 3000.0f) continue;
+    FfSkillBar *bar = ecs_sys_get_component_mut(FfSkillBar, i);
+    FfAvatar *w = ecs_sys_get_component_mut(FfAvatar, i);
+    w->point_tick = tick + 1;
+    if (bar->action_point >= 100) continue;
+    bar->action_point = MIN(100, bar->action_point + (i32)(elapsed / 3000.0f * 2.0f));
+    w->save_dirty = true;
+  }
+}
+
+// a hit of the first basic swing, OBJSTA_ATK1, that took HP gains an Action Point to 100: OnAttackMelee credits it
+// after a positive OnDamage (MoverActEvent.cpp:1542-1547, 1655-1667), never for a miss or a target already dead
+ecs_system(ff_town_hit_points, EcsInOut(FfAvatar), EcsInOut(FfSkillBar), EcsResIn(FfTownFight)) {
+  const FfTownFight *f = ecs_sys_get_resource(FfTownFight);
+  if (!f->count) return;
+  for (i32 i = 0; i < it->count; ++i)
+    for (u32 k = 0; k < f->count; ++k) {
+      const FfTownHit *h = &f->hits[k];
+      FfSkillBar *bar = ecs_sys_get_component_mut(FfSkillBar, i);
+      if (h->avatar != it->entities[i] || !h->first || !h->landed || bar->action_point >= 100) continue;
+      ++bar->action_point;
+      ecs_sys_get_component_mut(FfAvatar, i)->save_dirty = true;
+    }
+}
+
+// a finisher's killing blow flings a mover that can fly by attack; any other dies where it stands (DoDie,
+// ActionMoverMsg.cpp:953-965; SendDamageForce, ActionMover.cpp:456-464; CanFlyByAttack, MoverAttack.cpp:141-154)
+static b32 ff_town_flung(const FfTownHit *h, const FfMobSpec *spec) { return h->force && spec->fly_by_attack; }
+
+// one swing's damage, its dice drawn from the fight's one stream: a melee skill at its learned level, one power roll and
+// no critical (GetMeleeSkillPower, ApplyDPC: MoverAttack.cpp:1459-1539, 1569-1608), or a basic hit
 static i32 ff_town_swing(FfTownFight *f, FfTownHit *h, const FfMobSpec *spec) {
   h->fighter.seed = f->dice;
-  i32 damage = h->skill ? ff_combat_skill_damage(&h->fighter, &ff_skill_specs[0], h->skill, spec)
+  i32 damage = h->skill ? ff_combat_skill_damage(&h->fighter, ff_town_skill_spec(ff_job_skills[h->skill - 1].id), h->rank, spec)
                         : ff_combat_basic(&h->fighter, spec);
   f->dice = h->fighter.seed;
   return damage;
@@ -2468,6 +2668,7 @@ ecs_system(ff_town_resolve, EcsInOut(FfMob), EcsInOut(FfMobEnemies), EcsInOut(Ff
       // AIMSG_DAMAGE for every hit past CheckValidDamageMsg, a miss excepted (AttackArbiter.cpp:287-291; ActionMoverMsg.cpp:835)
       if (!(h->fighter.flags & FF_AF_MISS) && !b->damaged) b->damaged = h->avatar;
       if (!damage) continue;
+      h->landed = true;
       if (e->serial != m->serial) *e = (FfMobEnemies){.serial = m->serial};
       // its own entry, else the first free one: a death or a departure leaves holes (ff_town_forget)
       u32 n = FF_TOWN_ENEMIES;
@@ -2481,6 +2682,8 @@ ecs_system(ff_town_resolve, EcsInOut(FfMob), EcsInOut(FfMobEnemies), EcsInOut(Ff
       m->state = FF_TOWN_MOB_CORPSE;
       m->moving = false, m->target = 0;
       b->died_tick = tick, b->striking = false, b->target = 0;
+      m->death_force = ff_town_flung(h, &ff_mob_specs[m->spec]);
+      m->death_angle = h->angle;
       if (f->kill_count == FF_TOWN_FIGHT) continue;
       // one who left since the last tick's RemoveAllEnemies shares nothing (User.cpp:4072)
       ff_mob_prune(it->world, e);
@@ -2798,9 +3001,10 @@ ecs_system(ff_town_forget, EcsInOut(FfMob), EcsInOut(FfMobEnemies), EcsInOut(FfM
 // dealer (the killer when that one has gone), its quest kill to the killer
 ecs_system(ff_town_credit, EcsInOut(FfAvatar), EcsInOut(FfBody), EcsInOut(FfGear), EcsInOut(FfCharacter),
            EcsInOut(FfProgress), EcsInOut(FfPurse),
-           EcsInOut(FfBank), EcsInOut(FfQuestLog), EcsInOut(FfFeed), EcsInOut(FfBuffs), EcsResInOut(FfTownFight), EcsResInOut(FfTownGround),
-           EcsResIn(NetSimTime), EcsResInOut(FfParties), ecs_deps(EcsExternInOut(FfGround), EcsExternInOut(FfPartyRow))) {
-  FfTownFight *f = ecs_sys_get_resource_mut(FfTownFight);
+           EcsInOut(FfBank), EcsInOut(FfQuestLog), EcsInOut(FfFeed), EcsInOut(FfBuffs), EcsInOut(FfSkillBar), EcsResIn(FfTownFight),
+           EcsResInOut(FfTownGround), EcsResIn(NetSimTime), EcsResInOut(FfParties),
+           ecs_deps(EcsExternInOut(FfGround), EcsExternInOut(FfPartyRow))) {
+  const FfTownFight *f = ecs_sys_get_resource(FfTownFight);
   if (!f->kill_count) return;
   FfParties *ps = ecs_sys_get_resource_mut(FfParties);
   f32 now = (f32)net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step) / 60.0f;
@@ -2826,7 +3030,8 @@ ecs_system(ff_town_credit, EcsInOut(FfAvatar), EcsInOut(FfBody), EcsInOut(FfGear
 }
 
 ecs_system(ff_town_publish, EcsInOut(FfAvatar), EcsIn(FfBody), EcsIn(FfGear), EcsIn(FfCharacter), EcsIn(FfProgress),
-           EcsIn(FfPurse), EcsIn(FfBank), EcsIn(FfQuestLog), EcsIn(FfBuffs), EcsResInOut(FfRoster), EcsResIn(FfTownSide)) {
+           EcsIn(FfPurse), EcsIn(FfBank), EcsIn(FfQuestLog), EcsIn(FfBuffs), EcsIn(FfSkillBar), EcsResInOut(FfRoster),
+           EcsResIn(FfTownSide)) {
   FfRoster *roster = ecs_sys_get_resource_mut(FfRoster);
   NetcodeServer *srv = ecs_sys_get_resource(FfTownSide)->srv;
   for (i32 i = 0; i < it->count; ++i) {
@@ -2840,7 +3045,7 @@ ecs_system(ff_town_publish, EcsInOut(FfAvatar), EcsIn(FfBody), EcsIn(FfGear), Ec
     s->gear = *ecs_sys_get_component(FfGear, i), s->character = *ecs_sys_get_component(FfCharacter, i);
     s->progress = *ecs_sys_get_component(FfProgress, i), s->purse = *ecs_sys_get_component(FfPurse, i);
     s->bank = *ecs_sys_get_component(FfBank, i), s->bank.open = 0, s->quests = *ecs_sys_get_component(FfQuestLog, i);
-    s->buffs = *ecs_sys_get_component(FfBuffs, i);
+    s->buffs = *ecs_sys_get_component(FfBuffs, i), s->skill_bar = *ecs_sys_get_component(FfSkillBar, i);
     s->rng = a->rng, s->bank_pin = a->bank_pin;
     ecs_sys_get_component_mut(FfAvatar, i)->save_dirty = false;
   }
@@ -2916,6 +3121,9 @@ static EcsEntity ff_town_spawn(EcsWorld *w, NetcodeServer *srv, const FfRoster *
   ecs_component_set(w, e, FfQuestLog, s->quests);
   ecs_component_set(w, e, FfBuffs, s->buffs);
   ecs_component_set(w, e, FfParty, {0});
+  FfSkillBar bar = {.action_point = s->skill_bar.action_point, .queue = -1};
+  mem_cpy(bar.slot, s->skill_bar.slot, sizeof bar.slot);
+  ecs_component_set(w, e, FfSkillBar, bar);
   ecs_component_set(w, e, FfFeed, {.ack = applied});
   FfBody body = s->body;
   FfStride stride = {0};
@@ -3045,7 +3253,9 @@ static void ff_town_schedule(EcsWorld *w, b32 server) {
   ecs_schedule_single(w, ff_town_pickups); // award each ground entity to only one claimant
   ecs_schedule_single(w, ff_town_party);   // a request may change other members' parties
   ecs_schedule(w, ff_town_recover);
+  ecs_schedule(w, ff_town_action_points);
   ecs_schedule_single(w, ff_town_resolve); // one ordered damage ledger and dice stream
+  ecs_schedule(w, ff_town_hit_points);     // the Action Points of the landed first swings
   ecs_schedule_single(w, ff_town_credit);  // create the deaths' ground entities in reward order
   ecs_schedule_single(w, ff_town_census);  // the avatar list every mob reads
   ecs_schedule(w, ff_town_mob_ai);
