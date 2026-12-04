@@ -34,7 +34,7 @@ SCHEMA = {
     "Job": {
         "unsigned": "id item_id",
         "const char *": "symbol name attack_motion attack2_motion attack3_motion attack4_motion",
-        "float": "hp mp fp defense block critical weapon reach speed weapon_speed hp_recovery mp_recovery fp_recovery",
+        "float": "hp mp fp defense block critical sword knuckle reach speed weapon_speed hp_recovery mp_recovery fp_recovery",
         "int": "atk_min atk_max add_skill_min add_skill_max",
     },
     "Skill": {
@@ -818,7 +818,8 @@ def prepare_play(pack, selection):
                 "defense": j["defense"],
                 "block": j["block"],
                 "critical": j["critical"],
-                "weapon": j[slot],
+                "sword": j["sword"],
+                "knuckle": j["knuckle"],
                 "reach": 0.0,
                 "atk_min": weapon["dwAbilityMin"],
                 "atk_max": weapon["dwAbilityMax"],
@@ -860,7 +861,8 @@ def prepare_play(pack, selection):
             "symbol": "JOB_MERCENARY",
             "name": _one((job_names[k] for k in ["JOB_MERCENARY"] if k in job_names), "JOB_MERCENARY name"),
             **{k: m[k] for k in ("hp", "mp", "fp", "defense", "block", "critical")},
-            "weapon": m["sword"],
+            "sword": m["sword"],
+            "knuckle": m["knuckle"],
             "speed": m["attackSpeed"],
             "hp_recovery": m["recoverHP"],
             "mp_recovery": m["recoverMP"],

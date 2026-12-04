@@ -128,4 +128,7 @@ void test_app_register(void) {
   REGISTER_TEST_MULTICORE(test_ff_party_chain_battle);
   REGISTER_TEST_MULTICORE(test_ff_town_mercenary_job);
   REGISTER_TEST_MULTICORE(test_ff_town_babari_berserk);
+  REGISTER_TEST_MULTICORE(test_ff_town_assist_job);
+  REGISTER_TEST_MULTICORE(test_ff_town_office_quests);
+  REGISTER_TEST_MULTICORE(test_ff_town_dorivinig);
 }

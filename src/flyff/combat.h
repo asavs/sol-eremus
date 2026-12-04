@@ -41,6 +41,18 @@ static const FfJobSpec *ff_job_spec(i32 job) {
 // the propJob row of the fighter's job, the local sim's Assist preset included
 static const FfJobSpec *ff_fighter_job(const FfFighter *s) { return s->assist ? &ff_job_specs[1] : ff_job_spec(s->job); }
 
+// the weapon the hand swings: the local Assist preset's knuckle row, else the Vagrant row's sword, the only kind of hand
+// the server resolves (ff_town_hand_id); its speed and skill bonus are the weapon's, not the job's (MoverAttack.cpp:
+// 156-189, 1514-1518)
+static const FfJobSpec *ff_fighter_hand(const FfFighter *s) { return &ff_job_specs[s->assist != 0]; }
+
+// GetWeaponATK (MoverAttack.cpp:371-389): the job's factor for the weapon type with that type's constants, a knuckle
+// (STR - 10) x KNUCKLE + level x 1.2, a sword (STR - 12) x SWD + level x 1.1
+static i32 ff_fighter_weapon_atk(const FfFighter *s, i32 str) {
+  const FfJobSpec *j = ff_fighter_job(s);
+  return (i32)(s->assist ? (str-10)*j->knuckle + s->level*1.2f : (str-12)*j->sword + s->level*1.1f);
+}
+
 // CMover::GetStr/GetSta/GetDex/GetInt read base + buff parameter (MoverParam.cpp:2746); stat is FF_STAT_* order
 static i32 ff_fighter_stat(const FfFighter *s, i32 stat) {
   return stat==0 ? s->strength+s->adj_str : stat==1 ? s->stamina+s->adj_sta : stat==2 ? s->dexterity+s->adj_dex : s->intelligence+s->adj_int;
@@ -100,7 +112,7 @@ static i32 ff_combat_basic(FfFighter *s, const FfMobSpec *m) {
   // GetAttackResult adds GetAdjHitRate to the truncated rate before the [MIN_HR, 96] clamp (MoverAttack.cpp:273-278)
   i32 rate = (i32)chance + s->adj_hitrate;
   if ((i32)ff_fighter_roll(s,100) >= MAX(20, MIN(96, rate))) return s->flags = FF_AF_MISS, 0;
-  i32 stat = (i32)((ff_fighter_stat(s,0)-(s->assist ? 10 : 12))*j->weapon + s->level*(s->assist ? 1.2f : 1.1f));
+  i32 stat = ff_fighter_weapon_atk(s, ff_fighter_stat(s,0));
   i32 lo = 2*s->weapon_min+stat, hi = 2*s->weapon_max+stat;
   s->critical = (i32)ff_fighter_roll(s,100) < (i32)((dex/10)*j->critical);
   if (s->critical) {
@@ -219,7 +231,7 @@ static FfSkillSpec ff_combat_skill_at(const FfSkillSpec *k, i32 level) {
 static i32 ff_combat_skill_damage(FfFighter *s, const FfSkillSpec *skill, i32 level, const FfMobSpec *m) {
   FfSkillSpec at_level = ff_combat_skill_at(skill, level);
   const FfSkillSpec *k = &at_level;
-  const FfJobSpec *j = ff_fighter_job(s);
+  const FfJobSpec *j = ff_fighter_hand(s);
   i32 str = ff_fighter_stat(s,0);
   i32 ref = (i32)(k->refer/10.f*str+k->rank*(str/50.f));
   i32 lo = ((s->weapon_min+5*(k->min+j->add_skill_min)+ref-20)*(16+k->rank))/13;
@@ -233,8 +245,8 @@ static i32 ff_combat_skill_damage(FfFighter *s, const FfSkillSpec *skill, i32 le
 static f32 ff_combat_attack_speed(const FfFighter *s) {
   static const f32 plus[18] = {.08f,.16f,.24f,.32f,.40f,.48f,.56f,.64f,.72f,.80f,.88f,.96f,1.04f,1.12f,1.20f,
                                1.30f,1.38f,1.50f};
-  const FfJobSpec *j = ff_fighter_job(s);
-  i32 a = (i32)(j->speed+j->weapon_speed*(4.0f*(f32)ff_fighter_stat(s,2)+(f32)s->level/8.0f)-3.0f);
+  const FfJobSpec *j = ff_fighter_job(s), *hand = ff_fighter_hand(s);
+  i32 a = (i32)(j->speed+hand->weapon_speed*(4.0f*(f32)ff_fighter_stat(s,2)+(f32)s->level/8.0f)-3.0f);
   if (187.5f <= (f32)a) a = 187;
   f32 speed = 50.0f/(200.f-(f32)a)/2.0f+plus[MAX(0,MIN(17,a/10))];
   speed += (f32)s->adj_attack_speed/1000.0f;

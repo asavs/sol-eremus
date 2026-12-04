@@ -156,8 +156,7 @@ static i32 ff_play_cap(const FfPlay *s) {
 
 // CMover::SetDestParamEquip / ResetDestParamEquip for the right hand: a bare hand has no weapon ability
 static void ff_play_weapon(FfPlay *s, i32 lo, i32 hi) {
-  const FfJobSpec *job = ff_fighter_job(&s->fighter);
-  i32 stat = (i32)((ff_play_stat(s,0)-(s->assist ? 10 : 12))*job->weapon + s->level*(s->assist ? 1.2f : 1.1f));
+  i32 stat = ff_fighter_weapon_atk(&s->fighter, ff_play_stat(s,0));
   s->weapon_min = lo;
   s->weapon_max = hi;
   s->attack_min = 2*lo+stat;
