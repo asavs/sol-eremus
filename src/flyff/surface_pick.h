@@ -58,28 +58,6 @@ static void ff_pick_draw(const void *ctx, const FfDraw *ref, v3 origin, v3 dir, 
   }
 }
 
-// IntersectBB tests the top, native front, bottom, back, left and right faces in that order,
-// not the nearest face (Model.cpp:102–142, xUtil3D.cpp:26–60). The first intersection's
-// parameter on GetPickRay's unnormalized ray gates the full-precision mesh hit.
-static b32 ff_pick_box_in_range(const FlyffPlacement *placement, v3 origin, v3 ray, f32 far_plane) {
-  if (!placement->pick_box) return false;
-  m4 inv = m4_inv(m4_from_transform(placement->transform));
-  v3 p = m4_mulv3(inv,origin,1), d = m4_mulv3(inv,ray,0);
-  const aabb *box = placement->pick_box;
-  static const u8 axes[] = {1,2,1,2,0,0}, high[] = {1,1,0,0,0,1};
-  for (u32 i=0; i<ARRAY_SIZE(axes); ++i) {
-    u32 axis = axes[i], b = (axis+1)%3, c = (axis+2)%3;
-    if (!V3_IDX(d,axis)) continue;
-    f32 v = high[i] ? V3_IDX(box->max,axis) : V3_IDX(box->min,axis);
-    f32 t = (v - V3_IDX(p,axis))/V3_IDX(d,axis);
-    v3 point = ray_at(p,d,t);
-    if (t >= 0 && V3_IDX(point,b) >= V3_IDX(box->min,b) && V3_IDX(point,b) <= V3_IDX(box->max,b) &&
-                  V3_IDX(point,c) >= V3_IDX(box->min,c) && V3_IDX(point,c) <= V3_IDX(box->max,c))
-      return t < far_plane;
-  }
-  return false;
-}
-
 // PickObject walks the visible list by ascending origin distance and stops on the first
 // exact hit. Only after choosing that object does ClientPointToVector compare it to land.
 // World3D.cpp:365-383,671-684,758,2318-2459,2585-2676.
@@ -92,7 +70,7 @@ static b32 ff_pick_surfaces(const FlyffWorldState *field, u32 visible_land, cons
     for (u32 j=0; j<slot->spawned; ++j) {
       const FlyffPlacement *p = &slot->tile->placements[j];
       f32 d = v3_distancesq(origin,p->transform.position);
-      if (!p->top_pick || d >= closest_origin || !ff_pick_box_in_range(p,origin,ray,far_plane)) continue;
+      if (!p->top_pick || d >= closest_origin || !ff_pick_oriented_box(p->pick_box,p->transform,origin,ray,far_plane)) continue;
       FfSurfaceHit candidate = {.distance = FLT_MAX};
       const FfModelInstance *model = &slot->objects[j];
       for (u32 k=0; k<model->count; ++k)

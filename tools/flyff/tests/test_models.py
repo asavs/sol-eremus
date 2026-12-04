@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 from tools.flyff import models
 from tools.flyff.pack import Pack
@@ -50,14 +51,15 @@ class ModelCookTests(unittest.TestCase):
         shutil.copyfile(header, work/"models.h")
         include = work/"ecs/renderer/ecs_renderer.h"
         include.parent.mkdir(parents=True)
-        include.touch()
+        include.write_text("typedef struct { float min[3], max[3]; } aabb;\n")
         (work/"private").mkdir()
         (work/"private/models.inc").write_text("""
             static const FfMotionDef ff_motion_defs[] = {
                 {"strike",0,1,NULL,NULL,"clip-a",1,1.0f,0.25f},
                 {"strike",0,1,NULL,NULL,"clip-b",1,1.0f,0.25f}};
             static const FfDrawDef ff_draw_defs[] = {{-1,"a","mesh",0,1},{-1,"b","mesh",1,1}};
-            static const FfBindingDef ff_binding_defs[] = {{5,44,"ready",0,2},{0}};
+            static const aabb pick_box = {{-3,-1,-2},{1,3,5}};
+            static const FfBindingDef ff_binding_defs[] = {{5,44,"ready",0,2,&pick_box},{0}};
             static const int ff_has_player=0, ff_player_type=0, ff_player_index=0;
         """)
         probe = Path(__file__).with_name("model_playback_probe.c")
@@ -84,11 +86,47 @@ class ModelCookTests(unittest.TestCase):
         self.replace("catalogs/models.json", smoke.json_bytes(cat))
         c, refs = models.prepare_models(self.pack, ("4:92001", "5:92001", smoke.MODEL_KEY, "1:42"), {})
         self.assertEqual(refs, {smoke.MODEL})
-        for row in ('{0u,92001u,"ready",0u,2u}', '{1u,42u,"missing",2u,0u}',
-                    '{4u,92001u,"non-mesh",2u,0u}', '{5u,92001u,"ambiguous",2u,0u}',
+        for row in ('{0u,92001u,"ready",0u,2u,NULL}', '{1u,42u,"missing",2u,0u,NULL}',
+                    '{4u,92001u,"non-mesh",2u,0u,NULL}', '{5u,92001u,"ambiguous",2u,0u,NULL}',
                     '{3,NULL,"flyff-local/models/marker.glb"'):
             self.assertIn(row, c)
         self.assertNotIn('{0,NULL,"flyff-local/models/marker.glb"', c)
+
+    def test_playable_pick_bounds_single_mesh_and_union_of_loaded_parts(self):
+        cat = self.pack.catalog("models")
+        item = {**cat["bindings"][smoke.MODEL_KEY], "type": 4}
+        cat["bindings"]["4:92001"] = item
+        geometry = {}
+        for name, mesh in cat["meshes"].items():
+            source = name.removeprefix("client:")
+            box = {"Model/FixtureUpper.o3d": [-3, 1, -7, 2, 5, 3],
+                   "Model/FixtureLower.o3d": [-1, -2, 0, 6, 2, 8],
+                   item["source"]: [-9, -8, -6, 1, 3, 7]}[source]
+            ref = mesh["geometry"] = name + ".json"
+            geometry[ref] = {"schema": "sol-eremus.flyff-local/model-geometry/v1", "sourceRoot": "client",
+                             "basis": "right-handed Y-up, source units; reflected Z, reversed triangle winding",
+                             "source": source, "bounds": box}
+        pack = SimpleNamespace(catalog=lambda k: cat, json=geometry.__getitem__, key=self.pack.key, path=self.pack.path,
+                               tables={("server", "define.h"): {"data": {"symbols": {"OT_ITEM": 4, "OT_MOVER": 5}}}})
+        selection = {**self.selection, "gameplay": {}}
+        plan = models._plan(pack, {"4:92001"}, selection, pick_boxes=True)
+        self.assertEqual(plan.pick_boxes[(5, 95001)], (-3, -2, -7, 6, 5, 8))
+        self.assertEqual(plan.pick_boxes[(4, 92001)], (-9, -8, -6, 1, 3, 7))
+        c, _ = models.prepare_models(pack, {"4:92001"}, selection)
+        self.assertIn('"ready",0u,1u,&ff_interaction_box_4_92001}', c)
+        self.assertIn('"ready",1u,2u,&ff_interaction_box_5_95001}', c)
+        mesh = cat["meshes"]["client:" + item["source"]]
+        geo = geometry[mesh["geometry"]]
+        for change in ({"sourceRoot": "server"}, {"source": "wrong"}, {"basis": "unreflected"},
+                       {"bounds": [1, 1, 1, 0, 0, 0]}, {"bounds": [float("nan")] * 6}):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "interaction bounds"):
+                geometry[mesh["geometry"]] = {**geo, **change}
+                models.prepare_models(pack, {"4:92001"}, selection)
+        del mesh["geometry"]
+        with self.assertRaisesRegex(ValueError, "missing verified client O3D"):
+            models.prepare_models(pack, {"4:92001"}, selection)
+        c, _ = models.prepare_models(pack, {"4:92001"}, self.selection)
+        self.assertNotIn("ff_interaction_box", c)
 
     def test_joint_transfer_keeps_skin_order_material_and_actual_keyframes(self):
         source, _ = models._glb(self.pack.path(rig.MOTION))

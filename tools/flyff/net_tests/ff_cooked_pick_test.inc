@@ -10,7 +10,8 @@ static Transform ft_click_transform(v3 position, u32 which) {
   if (which == FT_RAIL) {
     tr.position.y += 6;
     tr.scale = (v3){2,3,2};
-  } else if (which == FT_MOB_BEHIND) tr.position.y -= 3;
+  } else if (which == FT_NPC) tr.rotation = quat_rotate_y(M_PI/4);
+  else if (which == FT_MOB_BEHIND) tr.position.y -= 3;
   else if (which == FT_MOB_AHEAD) tr.position.y += 3;
   return tr;
 }
@@ -36,6 +37,16 @@ static void ft_click_cases(FfPickScene scene, FfModelInstance *models, b32 culle
   if (!culled) {
     FfClickResult hit = ff_dispatch_click(&p,&interaction,&motion,keys,&field,&scene,origin,down,FF_CAMERA_FAR);
     test_check_true(hit.kind == FF_CLICK_NPC && hit.npc == 0 && !motion.has_dest);
+    // Model.cpp:104–142 tests the rotated model box, not its world-axis-aligned envelope.
+    const EcsSubMeshInstance *e = ecs_component_get(scene.ecs,models[FT_NPC].draws->entity,EcsSubMeshInstance);
+    const RendererSubMeshInstance *sub = renderer_submesh_instance(scene.renderer,e->instance);
+    v3 corner = v3_add(npc->position,(v3){2,20,5.8f}), ray = {0,-1,-.2f};
+    test_check_true(m_absf(ff_interact_box(sub->world_bounds,corner,ray,FF_CAMERA_FAR)-18.5f) < .001f);
+    v3 rail = ray_at(corner,ray,10.25f);
+    FfMotion walk = ff_motion_start(npc->position,0);
+    hit = ff_dispatch_click(&p,&interaction,&walk,keys,&field,&scene,corner,ray,FF_CAMERA_FAR);
+    test_check_true(hit.kind == FF_CLICK_WALK && hit.npc == -1 && walk.has_dest);
+    test_check_true(v3_distancesq(rail,hit.point) < .000001f && v3_distancesq(rail,walk.dest) < .000001f);
     p.count = 1;
     mob.model = models[FT_MOB_BEHIND];
     mob.pos = ft_click_transform(npc->position,FT_MOB_BEHIND).position;
@@ -82,6 +93,7 @@ void test_ff_ground_cooked_dispatch(void) {
   local_shared FfPickScene scene;
   local_shared FfModelInstance *models;
   local_shared b32 ready, stop;
+  const aabb face_box = {.min={-2,.5f,-2}, .max={2,1.5f,2}};
   AppMemory memory = {.canvas_width=test_ctx()->gfx.width,.canvas_height=test_ctx()->gfx.height};
   if (is_main_thread()) {
     scene.ecs = ecs_world_create();
@@ -99,6 +111,7 @@ void test_ff_ground_cooked_dispatch(void) {
       b32 spawned = ff_model_spawn_asset(scene.ecs,scene.assets,key,
                                          ft_click_transform(ff_npcs[0].position,i),&models[i]);
       test_check_true(spawned);
+      if (i != FT_RAIL) models[i].pick_box = &face_box;
       if (!spawned) stop = true;
     }
   }

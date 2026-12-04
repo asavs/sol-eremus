@@ -53,21 +53,44 @@ static b32 ff_draw_pick_instance(EcsWorld *ecs, RendererState *renderer, EcsEnti
   return true;
 }
 
-static f32 ff_interact_model(EcsWorld *ecs, RendererState *renderer, const FfModelInstance *model,
-                             v3 origin, v3 dir, f32 limit) {
-  f32 best = limit;
+// Model.cpp:104–142 tests top, native front, bottom, back, left and right; the first
+// hit's parameter on the unnormalized view ray, not the nearest face, gates the pick.
+static b32 ff_pick_oriented_box(const aabb *box, Transform tr, v3 origin, v3 ray, f32 limit) {
+  if (!box || !tr.scale.x || !tr.scale.y || !tr.scale.z) return false;
+  m4 world = m4_from_transform(tr);
+  if (ff_interact_box(aabb_transform(*box,world),origin,ray,limit) >= limit) return false;
+  m4 inv = m4_inv(world);
+  v3 p = m4_mulv3(inv,origin,1), d = m4_mulv3(inv,ray,0);
+  static const u8 axes[] = {1,2,1,2,0,0}, high[] = {1,1,0,0,0,1};
+  for (u32 i=0; i<ARRAY_SIZE(axes); ++i) {
+    u32 axis = axes[i], b = (axis+1)%3, c = (axis+2)%3;
+    if (!V3_IDX(d,axis) || V3_IDX(box->min,b) >= V3_IDX(box->max,b) ||
+        V3_IDX(box->min,c) >= V3_IDX(box->max,c)) continue;
+    f32 v = high[i] ? V3_IDX(box->max,axis) : V3_IDX(box->min,axis);
+    f32 t = (v - V3_IDX(p,axis))/V3_IDX(d,axis);
+    v3 point = ray_at(p,d,t);
+    if (t >= 0 && V3_IDX(point,b) >= V3_IDX(box->min,b) && V3_IDX(point,b) <= V3_IDX(box->max,b) &&
+                  V3_IDX(point,c) >= V3_IDX(box->min,c) && V3_IDX(point,c) <= V3_IDX(box->max,c))
+      return t < limit;
+  }
+  return false;
+}
+
+static b32 ff_interact_model(EcsWorld *ecs, RendererState *renderer, const FfModelInstance *model,
+                             v3 origin, v3 ray, f32 limit) {
+  if (!model->pick_box) return false;
   for (u32 j=0; j<model->count; j++) {
     FfPickInstance instance;
     if (ff_draw_pick_instance(ecs,renderer,model->draws[j].entity,&instance))
-      best = ff_interact_box(instance.bounds,origin,dir,best);
+      return ff_pick_oriented_box(model->pick_box,instance.transform,origin,ray,limit);
   }
-  return best;
+  return false;
 }
 
 static b32 ff_highlight_model(EcsWorld *ecs, RendererState *renderer, const FfModelInstance *model,
                               v3 position, v3 origin, v3 ray, f32 limit, f32 *nearest) {
   f32 d = v3_distancesq(position,origin);
-  if (d >= *nearest || ff_interact_model(ecs,renderer,model,origin,ray,limit) >= limit) return false;
+  if (d >= *nearest || !ff_interact_model(ecs,renderer,model,origin,ray,limit)) return false;
   *nearest = d;
   return true;
 }

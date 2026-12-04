@@ -4,7 +4,7 @@
 #include <assert.h>
 
 typedef struct { u32 entity; } FfDrawRef;
-typedef struct { u32 count; FfDrawRef *draws; } FfModelInstance;
+typedef struct { u32 count; FfDrawRef *draws; const aabb *pick_box; } FfModelInstance;
 #define FF_MOTION_MARK
 typedef struct FfMotionMark { i32 key; f32 frame; } FfMotionMark;
 typedef struct {
@@ -95,6 +95,7 @@ static b32 renderer_model_instance_culled(const RendererModelInstance *mi) { ret
 #include "play_interact.h"
 
 static FfDrawRef probe_draws[64];
+static aabb probe_boxes[64];
 static u32 probe_entities = 1;
 
 // lets the swing run out its client frames without its blow, then moves the clock on
@@ -110,9 +111,12 @@ static void bind(FfModelInstance *model, v3 at, f32 half) {
   probe_components[entity] = (EcsModelInstance){entity};
   probe_instances[entity] = (RendererModelInstance){
       .visible = true,
+      .transform = {.position=at,.rotation=quat_identity(),.scale=V3_ONE},
       .world_bounds = {(v3){at.x-half, at.y-half, at.z-half}, (v3){at.x+half, at.y+half, at.z+half}}};
   model->count = 1;
   model->draws = &probe_draws[entity];
+  probe_boxes[entity] = (aabb){(v3){-half,-half,-half},(v3){half,half,half}};
+  model->pick_box = &probe_boxes[entity];
 }
 
 static v3 sched_slide(void *c, v3 knee, v3 probe) { return probe; }
