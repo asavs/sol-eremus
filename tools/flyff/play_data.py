@@ -11,7 +11,7 @@ import re
 from copy import deepcopy
 from math import floor, isfinite
 
-from .models import typed_key
+from .models import _glb, _motion_times, typed_key
 from .world import CELLS, MAX_RADIUS, _coord, _cstring, _float, _integer, _vector
 
 MOTIONS = ("MTI_STAND", "MTI_WALK", "MTI_RUN", "MTI_ATK1", "MTI_DMG1", "MTI_DIE1")
@@ -21,7 +21,7 @@ PLAYER_MOTIONS = MOTIONS + ("MTI_BACK", "MTI_JUMP1", "MTI_JUMP2", "MTI_JUMP3", "
 SCHEMA = {
     "Mob": {
         "unsigned": "id item_id",
-        "const char *": "model_key name",
+        "const char *": "model_key name attack3_motion",
         "int": "level hp str sta dex hr er armor atk_min atk_max atk3_min atk3_max reattack_ms xp scan "
         "npc_atk_bp pc_def_bp pc_atk_bp npc_def_bp gold_min gold_max max_item random_opts correction unowned "
         "kind_once",
@@ -172,6 +172,15 @@ def _motion(binding, token):
         f"{binding['symbol']}: missing native {token}",
     )
     return _uint(m["id"])
+
+
+def _hit_motion(pack, binding, token):
+    """the clip's earliest MA_HIT key in seconds, where the swing deals its blow (ActionMoverState.cpp:1080, 1123-1125);
+    a key at 0 is a hit on the first frame, a clip with none is refused"""
+    _motion(binding, token)
+    duration, hit = _motion_times(*_glb(pack.path(binding["motions"][token]["asset"])))
+    _need(duration > 0 and hit >= 0, f"{binding['symbol']}: {token} has no hit event")
+    return hit
 
 
 def _radius(pack, models, parts, scale):
@@ -518,8 +527,19 @@ def prepare_play(pack, selection):
         rows["Spawn"].append(dict(spec=n, **spawn))
         item_id = _ref(m, refs, "dwAtk1", "item")
         item, _, iid = _row(item_sheet, "item", item_id)
-        attack3, _, iid3 = _row(item_sheet, "item", _ref(m, refs, "dwAtk3", "item"))
+        attack3, refs3, iid3 = _row(item_sheet, "item", _ref(m, refs, "dwAtk3", "item"))
         _need(iid3["symbol"] == m["dwAtk3"], "monster ATK3 item ID mismatch")
+        # methods 1 and 2 send OBJMSG_ATK1, which plays MTI_ATK1 whatever the item (AIMonster.cpp:1293-1298,
+        # ActionMoverMsg.cpp:665-667); the deathblow's DoAttackSP plays its item's dwUseMotion, MTI_ATK1 when it names
+        # none (MoverSkill.cpp:3399-3407, ActionMoverMsg.cpp:711-728)
+        use = _one((k for k in attack3 if k.startswith("dwUseMotion")), "item use motion")
+        attack3_motion = attack3[use] or "MTI_ATK1"
+        _need(
+            not attack3[use] or _ref(attack3, refs3, use, "motionSlot") == _motion(binding, attack3_motion),
+            f"{symbol}: ATK3 motion slot ID mismatch",
+        )
+        for token in ("MTI_ATK1", attack3_motion):
+            _hit_motion(pack, binding, token)
         # the port's corpse lasts the default m_nDeadCnt, so no dwHoldingTime (ActionMoverMsg.cpp:974-984)
         _need(not _optional_count(m["dwHoldingTime"]), "unsupported monster holding time")
         _need(
@@ -601,6 +621,7 @@ def prepare_play(pack, selection):
                 "item_id": item_id,
                 "model_key": key,
                 "name": names[m["szName"]],
+                "attack3_motion": attack3_motion,
                 "level": m["dwLevel"],
                 "hp": m["dwAddHp"],
                 "str": m["dwStr"],
@@ -636,7 +657,7 @@ def prepare_play(pack, selection):
                 "kind_once": int(drop["rank"] == "RANK_SUPER"),
             }
         )
-        add_clips(key, MOTIONS)
+        add_clips(key, (*MOTIONS, attack3_motion))
 
     add_clips(player_key, PLAYER_MOTIONS)
     for job, slot, kind, offset, skill, region in (
