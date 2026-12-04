@@ -104,7 +104,7 @@ def prepare_npcs(pack, selection, textures):
 
     selection = json.loads(json.dumps(selection))
     clips = selection.setdefault("model_motions", {})
-    npcs, menus, scripts, fns, ops, report = [], [], {}, [], [], []
+    npcs, menus, scripts, fns, ops, changes, report = [], [], {}, [], [], [], []
     idle = set()
     for placement, row in sorted(found, key=lambda f: (f[0].model_key, f[0].position)):
         character = (row or {}).get("mover", {}).get("character_key")
@@ -147,6 +147,9 @@ def prepare_npcs(pack, selection, textures):
                 else:
                     fns.append(f"{{{key}u,0u,0u,{_cstring(','.join(entry['needs']))}}},")
             scripts[script] = (len(scripts), start, len(fns) - start)
+            for change in (c for c in doc["job_changes"] if c["script"] == script):
+                changes.append(f"{{{scripts[script][0]},{change['key']}u,{_cstring(change['quest'])},{change['job']},"
+                               f"{change['level']},{change['to']}}},")
         sid = scripts[script][0] if script in scripts else -1
         report.append({"character": character, "menus": sorted(set(entries)), "script": script,
                        "translated": sid >= 0, "source_quests": quests.get(character, 0),
@@ -198,6 +201,8 @@ def prepare_npcs(pack, selection, textures):
         "};" if scripts else "{NULL,0u,0u}};",
         "static const FfNpcFn ff_npc_fns[] = {", *(fns or ["{0u,0u,0u,NULL},"]), "};",
         "static const FfNpcOp ff_npc_ops[] = {", *(ops or ["{0,0,0},"]), "};",
+        "static const FfNpcJobChange ff_npc_job_changes[] = {", *(changes or ["{-1,0u,NULL,0,0,0},"]), "};",
+        f"#define FF_NPC_KEY_QUEST_END_COMPLETE {lines.index('#questEndComplete')}u",
         "static const u32 ff_npc_keys[] = {" + ",".join(f"{k}u" for k in doc["keys"]) + "};",
         "static const CString ff_npc_lines[] = {", *[_cstring(s) + "," for s in lines], "};",
         "static const FfNpcDialogWindow ff_npc_dialog = {",

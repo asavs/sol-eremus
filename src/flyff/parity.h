@@ -231,7 +231,7 @@ static void ff_parity_report(FlyffRuntime *s, f32 cw, f32 ch) {
                    fmt_f32_p(angle, 1));
   ff_par_str(&b, motion);
   sb_append_format(&b, ",\"level\":%,\"job\":\"%\",\"exp\":%,\"penya\":%,\"hp\":%,\"hp_max\":%,\"mp\":%,\"mp_max\":%,"
-                   "\"fp\":%,\"fp_max\":%,", fmt_i32(p->level), fmt_cstr(p->assist ? "JOB_ASSIST" : "JOB_VAGRANT"),
+                   "\"fp\":%,\"fp_max\":%,", fmt_i32(p->level), fmt_cstr(ff_play_job(p)->symbol),
                    fmt_i64(p->xp), fmt_i32(s->items.items.penya), fmt_i32(p->hp), fmt_i32(p->max_hp), fmt_i32(p->mp),
                    fmt_i32(p->max_mp), fmt_i32(p->fp), fmt_i32(p->max_fp));
   FfTownBuffView shown = ff_town_buffs_shown(s);

@@ -1,4 +1,22 @@
 {
+ "job_changes": [
+  {
+   "job": 0,
+   "key": 8,
+   "level": 15,
+   "quest": "QUEST_VOCMER_TRN3",
+   "script": "mafl_hyuit",
+   "to": 1
+  },
+  {
+   "job": 0,
+   "key": 8,
+   "level": 15,
+   "quest": "QUEST_VOCASS_TRN3",
+   "script": "mafl_kidmen",
+   "to": 3
+  }
+ ],
  "keys": [
   0,
   1,

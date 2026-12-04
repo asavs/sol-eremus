@@ -411,12 +411,14 @@ def prepare_media(pack, selection, extra_textures=()):
     _need(isinstance(sfx, list) and len(sfx) <= 4096, "invalid SFX list")
     music_ids = [cfg["music"]] if "music" in cfg else []
     region_ids, zones, level, events, impacts, mob_items, streams = [], [], 0, [], {}, {}, []
+    combat_cues = set()
     if "gameplay" in selection:
         table = _lookup(cat["cues"], cat["defaultTables"]["music"], "music table")
         region_ids, zones, level = _music_regions(pack, selection, table["byId"])
         events, impacts, mob_items, combat_sfx = _combat_audio(pack, selection)
         music_ids += [i for i in [*region_ids, level] if i not in music_ids]
         sfx = [*sfx, *(i for i in combat_sfx if i not in sfx)]
+        combat_cues = set(combat_sfx) - set(cfg.get("sfx", []))
     for kind, ids in [("music",music_ids), ("sfx",sfx)]:
         seen = set()
         for number in ids:
@@ -428,7 +430,10 @@ def prepare_media(pack, selection, extra_textures=()):
             _need(table["kind"] == kind, "cue table kind mismatch")
             cue = _lookup(table["byId"], str(number), f"{kind} ID in {table_id}")
             _need(cue["id"] == number, "cue identity mismatch")
-            if cue["status"] == "silent":
+            # a combat cue found from the selected motions whose sound.inc row names a file the install lacks, with no source
+            # or asset (MI_BABARI's SND_NPC_FLYBATDMGDIE1), plays nothing, as the client's load of an absent file does
+            if cue["status"] == "silent" or (kind == "sfx" and number in combat_cues and cue["status"] == "unmapped"
+                                          and cue.get("asset") is None and cue.get("sourceId") is None):
                 _need(cue.get("asset") is None, "silent cue unexpectedly has audio")
                 key = "NULL"
             else:

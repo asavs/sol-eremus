@@ -17,6 +17,8 @@ typedef struct {
 typedef struct { CString name; u32 first_fn, fn_count; } FfNpcScript;
 typedef struct { u32 key, first_op, op_count; CString needs; } FfNpcFn;
 typedef struct { i32 op, a, b; } FfNpcOp;
+// a job instructor's ChangeJob + InitStat body: quest at QS_END, job and level its gate, to the new job
+typedef struct { i32 script; u32 key; CString quest; i32 job, level, to; } FfNpcJobChange;
 typedef struct { i32 x, y, w, h; } FfNpcRect;
 typedef struct {
   i32 plate, w, h;

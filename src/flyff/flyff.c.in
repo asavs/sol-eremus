@@ -162,7 +162,7 @@ static void report_first_window(FlyffRuntime *s) {
 static FfAppletView ff_applet_view(FlyffRuntime *s) {
   FfPlay *p = &s->play;
   return (FfAppletView){.name = p->assist ? "Assist" : "Vagrant",
-                        .job = p->assist ? "Assist" : "Vagrant", .area = "Flaris",
+                        .job = ff_play_job(p)->name, .area = "Flaris",
                         .level = p->level, .hp = p->hp, .mp = p->mp, .fp = p->fp,
                         .max_hp = p->max_hp, .max_mp = p->max_mp, .max_fp = p->max_fp,
                         .strength = ff_play_stat(p, 0), .stamina = ff_play_stat(p, 1), .dexterity = ff_play_stat(p, 2),

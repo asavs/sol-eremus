@@ -4,7 +4,7 @@
 // points, and what its buffs add to the maxima, the attack and the defense; the pools are the server's as they are
 static void ff_town_play_character(FfPlay *p, const i32 bonus[4], const FfCharacter *c, const FfProgress *g, const FfBuffs *buffs) {
   p->level = c->level;
-  p->job = c->job, p->sex = c->sex, p->assist = c->job == FF_JOB_ASSIST;
+  p->job = p->fighter.job = c->job, p->sex = c->sex, p->assist = c->job == FF_JOB_ASSIST;
   p->xp = g->xp;
   p->next_xp = p->level < ff_play_cap(p) ? ff_level_specs[p->level + 1].xp : 0;
   i32 *const stat[4] = {&p->strength, &p->stamina, &p->dexterity, &p->intelligence};

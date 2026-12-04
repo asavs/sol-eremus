@@ -101,6 +101,17 @@ class PlayAudioTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"unresolved sfx cue 71"):
             prepare_media(self.pack,self.selection)
 
+    def test_combat_cue_without_a_file_plays_nothing(self):
+        self.pack.catalogs["media"]["cues"]["S"]["byId"]["72"].update(status="unmapped",asset=None,sourceId=None)
+        text, refs = prepare_media(self.pack,self.selection)
+        self.assertIn('{72u,false,NULL},',text)
+        self.assertIn('{9u,"MTI_DIE1",6.000000000e-01f,72u}',text)
+
+    def test_combat_cue_unmapped_with_a_source_still_fails(self):
+        self.pack.catalogs["media"]["cues"]["S"]["byId"]["72"].update(status="unmapped",asset=None)
+        with self.assertRaisesRegex(ValueError,"unresolved sfx cue 72"):
+            prepare_media(self.pack,self.selection)
+
     def test_hud_extra_texture_prefix_preserves_order_deduplicates_and_never_draws(self):
         self.pack.derived_root.mkdir()
         (self.pack.derived_root / "first.png").touch()

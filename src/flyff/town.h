@@ -752,7 +752,7 @@ static b32 ff_town_gear_hand(const FfGear *gear) { return ff_town_hand_id(gear->
 // the numbers the combat formulas read: the character's stats with its gear, as ff_item_ui_stats gives the sim, and its
 // buffs' parameters
 static FfFighter ff_town_fighter_bonus(const FfCharacter *c, const FfProgress *g, FfItemsBonus b, const FfBuffs *buffs) {
-  FfFighter f = {.level = c->level, .strength = g->str + b.stat[0], .stamina = g->sta + b.stat[1],
+  FfFighter f = {.level = c->level, .job = c->job, .strength = g->str + b.stat[0], .stamina = g->sta + b.stat[1],
                  .dexterity = g->dex + b.stat[2], .intelligence = g->intl + b.stat[3], .weapon_min = b.weapon_min,
                  .weapon_max = b.weapon_max, .armor_min = b.armor_min, .armor_max = b.armor_max, .adj_def = b.adj_def};
   ff_town_buff_params(&f, buffs);
@@ -2008,10 +2008,13 @@ static u32 ff_town_loot(u64 *rng, i32 delta, const FfMobSpec *m, const FfMobDrop
   i32 rate = delta <= 2 ? 100 : delta <= 4 ? 80 : delta <= 7 ? 65 : 50;
   if ((i32)ff_town_roll(rng, 100) >= chance) return 0;
   u32 n = 0;
-  ff_town_roll(rng, 3000000000u);
-  i32 amount = m->gold_min + (m->gold_max > m->gold_min ? (i32)ff_town_roll(rng, (u32)(m->gold_max - m->gold_min)) : 0);
-  amount = amount * rate / 100;
-  if (amount > 0) out[n++] = (FfTownDropRoll){.amount = amount, .scatter = true};
+  // a mover whose propMoverEx block has no DropGold row has no gold row to draw
+  if (m->gold_row) {
+    ff_town_roll(rng, 3000000000u);
+    i32 amount = m->gold_min + (m->gold_max > m->gold_min ? (i32)ff_town_roll(rng, (u32)(m->gold_max - m->gold_min)) : 0);
+    amount = amount * rate / 100;
+    if (amount > 0) out[n++] = (FfTownDropRoll){.amount = amount, .scatter = true};
+  }
   i32 number = 0;
   for (u32 i = 0; i < row_count; ++i) {
     const FfMobDropSpec *d = &rows[i];
@@ -2300,6 +2303,29 @@ static b32 ff_town_bank_session(FfTownCtx *x, u32 npc) {
   return x->p.avatar->bank_npc && x->p.avatar->bank_npc == npc + 1 && ff_town_npc_close(x->world, npc, FF_MMI_BANKING, x->p.body->pos);
 }
 
+// the end NPC's #questEndComplete key, run once __EndQuest succeeded (ScriptHelper.cpp:873-878): a job instructor's
+// translated ChangeJob + InitStat body (NpcScript.cpp:7218-7231), any other body has no gameplay
+static void ff_town_quest_end_complete(FfTownCtx *x, u32 npc, const FfQuests *quests) {
+  FfCharacter *c = x->p.character;
+  FfProgress *g = x->p.progress;
+  for (u32 i = 0; i < ARRAY_SIZE(ff_npc_job_changes); ++i) {
+    const FfNpcJobChange *j = &ff_npc_job_changes[i];
+    if (j->script < 0 || j->script != ff_npcs[npc].script || j->key != FF_NPC_KEY_QUEST_END_COMPLETE) continue;
+    if (!ff_quest_complete(quests, ff_quest_id(j->quest)) || c->job != j->job || c->level != j->level) return;
+    // AddChangeJob sets m_nJob and opens the job's skills at level 0, which nothing stores until they are learned
+    // (MoverParam.cpp:1611-1630)
+    c->job = j->to;
+    // InitStat: the four stats back to 15 and m_nRemainGP = (level - 1) * 2 (ScriptLib.cpp:571-584)
+    g->str = g->sta = g->dex = g->intl = 15;
+    g->stat_points = (c->level - 1) * 2;
+    // the plain stat setters write no pool, so HP, MP and FP stay over a lower maximum until the next pool write
+    // (Mover.h:1144-1147; MoverParam.cpp:849-875, 889-908)
+    ff_town_max_hp(c, g, x->p.gear, x->p.buffs);
+    log_info("Flaris: % changes job to %", fmt_cstr(ff_npcs[npc].key), fmt_i32(c->job));
+    return;
+  }
+}
+
 // __QuestBeginYes / __QuestEndComplete (ScriptHelper.cpp:756-880) may refuse after an earlier grant.
 static u32 ff_town_quest_request(FfTownCtx *x, const FfInput *in) {
   if (!ff_town_npc_close(x->world, in->a, FF_MMI_DIALOG, x->p.body->pos)) return FF_TID_RANGE;
@@ -2323,6 +2349,7 @@ static u32 ff_town_quest_request(FfTownCtx *x, const FfInput *in) {
       i32 level = x->p.character->level;
       for (u32 i = 0; i < pay->effects.len; ++i) ff_town_quest_effect(x, pay->effects.items[i]);
       if (x->p.character->level > level) ff_town_pools(x->p.character, x->p.progress, x->p.gear, x->p.buffs, true);
+      if (!begin) ff_town_quest_end_complete(x, in->a, quests);
       refused = 0;
     } else refused = FF_TID_QUEST_NOSPACE;
   }
@@ -2365,7 +2392,9 @@ static u32 ff_town_request(FfTownCtx *x, const FfInput *in) {
     w.limited = &limited;
     if (!p || !ff_slots_use(ff_town_bag(x->p.purse), ff_town_worn(x->p.gear), x->p.purse->cool_until,
                             x->p.purse->maintain_until, in->a, w)) return FF_TID_CANNOT_EQUIP;
-    if (p->parts >= 0) ff_town_pools(x->p.character, x->p.progress, x->p.gear, x->p.buffs, false);
+    // DoUseEquipmentItem toggles the part and its parameters, then UpdateParam, which writes no pool
+    // (MoverEquip.cpp:2587-2608, 1765-1792; MoverParam.cpp:515-528); only the maximum follows the gear
+    if (p->parts >= 0) ff_town_max_hp(x->p.character, x->p.progress, x->p.gear, x->p.buffs);
     // DoUseItemFood's AddDefinedText of the reduced heal (MoverSkill.cpp:3096-3108)
     for (u32 k = 0; k < 3; ++k)
       if (limited & (1u << k)) ff_town_feed(x->p.feed, FF_FEED_NOTICE, FF_TID_LIMITHP + k, FF_REQ_USE);
@@ -2376,7 +2405,7 @@ static u32 ff_town_request(FfTownCtx *x, const FfInput *in) {
     if (in->a < FF_TOWN_PARTS && (ff_town_locked_parts(x->stride) & (1u << in->a))) return FF_TID_CANNOT_EQUIP;
     if (in->a >= FF_TOWN_PARTS || !x->p.gear->item[in->a] ||
         !ff_slots_unequip(ff_town_bag(x->p.purse), ff_town_worn(x->p.gear), (i32)in->a)) return FF_TID_LACKSPACE;
-    ff_town_pools(x->p.character, x->p.progress, x->p.gear, x->p.buffs, false);
+    ff_town_max_hp(x->p.character, x->p.progress, x->p.gear, x->p.buffs);
     return 0;
   // the bank: only the character's own slot of the account's three; the other two belong to characters this roster
   // does not hold
@@ -2409,14 +2438,16 @@ static u32 ff_town_request(FfTownCtx *x, const FfInput *in) {
     i32 *const stat[FF_STAT_COUNT] = {&g->str, &g->sta, &g->dex, &g->intl};
     const i64 add[FF_STAT_COUNT] = {(i32)in->a, (i32)in->b, (i32)in->c, (i32)in->d};
     if (!ff_stats_spend(&g->stat_points, stat, add)) return FF_TID_INVALID;
-    ff_town_pools(x->p.character, g, x->p.gear, x->p.buffs, false);
+    // OnModifyStatus writes the stats and GP and no pool (DPSrvr.cpp:10390-10409; User.cpp:2405-2415)
+    ff_town_max_hp(x->p.character, g, x->p.gear, x->p.buffs);
     return 0;
   }
   case FF_REQ_SKILLS: {
     const i32 level[FF_TOWN_SKILLS] = {(i32)in->a, (i32)in->b, (i32)in->c, (i32)in->d};
     FfProgress *g = x->p.progress;
     if (!ff_skills_spend(g->skill, &g->skill_points, level, x->p.character->level)) return FF_TID_RESKILLPOINT;
-    ff_town_pools(x->p.character, g, x->p.gear, x->p.buffs, false);
+    // the skill-point transaction writes levels and points, no pool (DPSrvr.cpp:3270-3324)
+    ff_town_max_hp(x->p.character, g, x->p.gear, x->p.buffs);
     return 0;
   }
   // CDPSrvr::OnTutorialState (DPSrvr.cpp:11808-11824): the guide chapter the client reached, which v15 takes on the
@@ -2908,12 +2939,12 @@ static i32 ff_mob_deathblow_odds(i32 hp, i32 max_hp) {
   return (i32)(percent / 4.5f);
 }
 
-// GetAtkMethod_Near (AIMonster.cpp:1195-1225): its split, then the deathblow at 1 in int(HP% / 4.5); BELLI_MELEE2X
-// picks 1 under 60, else 2
+// GetAtkMethod_Near (AIMonster.cpp:1195-1225): its split, then the deathblow at 1 in int(HP% / 4.5); method 1 under the
+// belligerence's share (BELLI_MELEE2X 60, BELLI_MELEE 80), else 2
 static u32 ff_mob_method(const FfMob *m, FfMobBrain *b) {
   u32 split = ff_xrandom(&b->dice, 100);
   i32 odds = ff_mob_deathblow_odds(m->hp, m->max_hp);
-  return odds > 0 && ff_xrandom(&b->dice, (u32)odds) == 0 ? 3 : split < 60 ? 1 : 2;
+  return odds > 0 && ff_xrandom(&b->dice, (u32)odds) == 0 ? 3 : split < (u32)ff_mob_specs[m->spec].near_split ? 1 : 2;
 }
 
 // DoAttack (AIMonster.cpp:1259-1307, 1370-1382): methods 1 and 2 send OBJMSG_ATK1, which rolls the hit at the swing's
@@ -2944,8 +2975,9 @@ static void ff_mob_strike(const FfMobCtx *x, FfMob *m, FfMobBrain *b, const FfMo
   if (!b->strike_hit) return;
   FfFighter d = ff_mob_defender(x, e);
   b32 blow = b->strike_method == 3;
-  b->landed_damage = ff_mob_hit(spec, blow ? spec->atk3_min : spec->atk_min, blow ? spec->atk3_max : spec->atk_max,
-                                x->rates->monster_hit, &d, &b->dice, &b->landed_flags);
+  b->landed_damage = ff_mob_hit_by(spec, blow ? spec->atk3_min : spec->atk_min, blow ? spec->atk3_max : spec->atk_max,
+                                   x->rates->monster_hit, ff_mob_berserk(spec, m->hp, m->max_hp), &d, &b->dice,
+                                   &b->landed_flags);
 }
 
 // one ProcessAI (AIMonster.cpp:311-572, 1561-1787, 2055-2199): the messages since the last one, then the state's move
@@ -3128,7 +3160,9 @@ ecs_system(ff_town_struck, EcsInOut(FfCharacter), EcsInOut(FfFeed), EcsInOut(FfA
       ff_town_cast_cancel(ecs_sys_get_component_mut(FfCast, i));
       if (!damage) continue;
       if (t->move == FF_MOVE_FORWARD || t->move == FF_MOVE_BACK) t->move = FF_MOVE_STAND;
-      c->hp -= damage;
+      // MinusHP, then EndPVP's SetPointParam(DST_HP) clamps to the maximum (AttackArbiter.cpp:212-225, 687-697;
+      // Mover.cpp:5428-5434; MoverParam.cpp:899-908): HP left over a lower maximum by InitStat comes down to it
+      c->hp = MIN(c->hp - damage, c->max_hp);
       a->save_dirty = true;
       if (c->hp > 0) a->atk_cnt = 1, a->battle_tick = (u32)tick;
       else ff_town_died(a, feed, t, c, ecs_sys_get_component(FfProgress, i), ecs_sys_get_component(FfGear, i),
