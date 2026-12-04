@@ -21,6 +21,7 @@
 #define FF_TOWN_SKILLS 4    // job skills a FF_REQ_SKILLS carries
 #define FF_TOWN_MOBS 128    // mob ghosts the spawn regions hold at most
 #define FF_TOWN_BUFFS 28    // MAX_SKILLBUFF_COUNT (SkillInfluence.h:11)
+#define FF_TOWN_ACTION_SLOTS 5 // MAX_SLOT_QUEUE (ProjectCmn.h:902)
 
 // requests: FfInput.op, with a..d its arguments
 enum {
@@ -34,7 +35,8 @@ enum {
   FF_REQ_BANK_PENYA, // a npc, b bank, c Penya as i32 bits: positive deposits
   FF_REQ_QUEST_BEGIN, // a npc, b quest (__QuestBeginYes)
   FF_REQ_QUEST_END,   // a npc, b quest (__QuestEndComplete)
-  FF_REQ_ATTACK,      // a mob slot, b its spawn serial, c 0 a swing or 1 Clean Hit (ff_play_action)
+  FF_REQ_ATTACK,      // a mob slot, b its spawn serial, c 0 a swing or a job skill + 1, d 1 starts the Action Slot
+                      // (OnUseSkill's SUT_QUEUESTART)
   FF_REQ_PICKUP,      // a drop serial
   FF_REQ_STATS,       // a..d STR, STA, DEX, INT to add (OnModifyStatus)
   FF_REQ_SKILLS,      // a..d the job skills' new levels (OnDoUseSkillPoint)
@@ -45,6 +47,8 @@ enum {
   FF_REQ_BANK_CLOSE,  // (OnCloseBankWnd)
   FF_REQ_NPC_BUFF,    // a npc: its SetBuffSkill buffs (OnNPCBuff)
   FF_REQ_BANK_PIN,    // a the old PIN, b the new one, each four digits as a number (OnChangeBankPass)
+  FF_REQ_SKILL_BAR,   // a the Action Slot's five slots, three bits each: a job skill + 1, 0 empty (OnSkillTaskBar)
+  FF_REQ_SKILL_STOP,  // the Action Slot stops (OnEndSkillQueue)
   FF_REQ_COUNT,
 };
 
@@ -76,7 +80,7 @@ enum {
   FF_TID_CANNOT_EQUIP,
   FF_TID_TOOFAST,           // a swing before the last one finished
   FF_TID_TARGET,            // the mob is gone, dead or respawned
-  FF_TID_SKILL,             // the skill is not learned, not reached or its FP/MP is short
+  FF_TID_SKILL,             // the skill's MP is short
   FF_TID_BUSY,              // the character is already playing on another connection
   FF_TID_FULL,              // the roster has no room for a new character
   FF_TID_KEY,               // the session named no usable key
@@ -85,6 +89,7 @@ enum {
   FF_TID_PRIORITY,          // TID_GAME_PRIORITYITEMPER: IsLoot refused the item to this character
   FF_TID_HAND,              // the hand holds no weapon this port resolves (ff_hand_specs)
   FF_TID_SLOTFULL,          // AddBankIsFull: TID_GAME_SLOTFULL, the bank or the bag cannot take the stack
+  FF_TID_REQFP,             // TID_GAME_REQFP: the skill needs more FP than the character has
 };
 
 // a connection before it plays: it names its key, the server binds it to a character or says why not
@@ -237,7 +242,7 @@ typedef struct FfInput {
   u32 click;
   NET_F(.max = 1) NetInputEvent action;
   u32 seq; // the request's sequence number; the server takes each one once
-  NET_F(.max = 21) u32 op; // overflow clamps to FF_REQ_COUNT, never a valid operation
+  NET_F(.max = 23) u32 op; // overflow clamps to FF_REQ_COUNT, never a valid operation
   u32 a, b, c, d;
 } FfInput;
 
@@ -275,7 +280,7 @@ typedef struct FfStride {
   NET_F(.smooth = NET_SMOOTH_NONE) f32 step;
   i32 pause, fired;
   u32 target, serial;
-  i32 combo, skill;
+  i32 combo, skill, rank; // the ATKn swung, and a melee skill's job skill + 1 at its learned level
   u32 swings, contacts, releases;
   u32 started_clip[FF_TOWN_SWINGS];
   f32 started_speed[FF_TOWN_SWINGS];
@@ -294,6 +299,17 @@ typedef struct FfBuffs {
   u32 total[FF_TOWN_BUFFS]; // its length in ticks
 } FfBuffs;
 
+// CUserTaskBar's Action Slot (m_aSlotQueue), its Action Points (m_nActionPoint) and the slot it runs
+// (m_nUsedSkillQueue): the server keeps them, its owner draws them
+ECS_COMPONENT_TYPEDEF(FfSkillBar);
+HZ_REFLECT()
+NET_COMPONENT(.owner = NET_OWNER_ONLY)
+typedef struct FfSkillBar {
+  u8 slot[FF_TOWN_ACTION_SLOTS]; // a job skill + 1, 0 empty
+  i32 action_point;              // 0..100
+  i32 queue;                     // the running slot, -1 while the bar is not running
+} FfSkillBar;
+
 // the server's bookkeeping of an avatar: never sent
 ECS_COMPONENT_TYPEDEF(FfAvatar);
 HZ_REFLECT()
@@ -311,6 +327,9 @@ typedef struct FfAvatar {
                     // spawned from and published to the character's roster entry, so a rejoin keeps it
   u32 buff_phase;   // where its 64-tick buff check falls: m_nCount starts at xRandom(128) (Mover.cpp:232)
   b32 dead;         // the hit points were at 0 when the buffs last looked
+  u32 queue_target, queue_serial; // CUser::m_idSetTarget: the mob the running Action Slot strikes
+  u32 point_tick;   // m_tmActionPoint as the tick + 1 of the last Action Point gain or start, 0 before any
+  u32 struck;       // the stride's swing count when its melee skill last landed
 } FfAvatar;
 
 // a spawn region's mob: the server owns its life; every viewer animates what changes
@@ -344,6 +363,7 @@ typedef struct FfAvatarGhost {
   FfQuestLog quests;
   FfFeed feed;
   FfBuffs buffs;
+  FfSkillBar skill_bar;
   NET_LOCAL FfAvatar avatar;
 } FfAvatarGhost;
 

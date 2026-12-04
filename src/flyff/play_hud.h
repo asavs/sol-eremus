@@ -32,6 +32,8 @@ typedef struct {
   i32 button, down;
   u32 hidden;
   b32 approach, sent;
+  b32 bar_dirty, launch, stop; // network play: an edit, a start and a stop of the Action Slot to ask the server for
+  i32 action_point;            // network play: the server's Action Points
   FfHudNotice notices[FF_HUD_NOTICES];
   u32 notice_seq;
   String (*said)(Allocator *a, u32 kind, u32 skill, i32 row); // the game's words for an NPC buff refusal
@@ -64,7 +66,8 @@ static i32 ff_hud_slot_hit(const InputSystem *in, f32 w, f32 h, i32 row) {
 }
 
 static b32 ff_hud_bound(const FfPlayHud *hud, const FfPlay *play, i32 slot) {
-  return slot >= 0 && hud->page == 0 && !(hud->item_slots & (1u << slot)) && (slot == 0 || (slot == 1 && !play->assist) || (slot == 2 && play->assist));
+  return slot >= 0 && hud->page == 0 && !(hud->item_slots & (1u << slot)) && (slot == 0 || (slot == 1 && !play->assist) || (slot == 2 && play->assist) ||
+          ((slot == 3 || slot == 4) && !play->assist && play->remote));
 }
 
 static void ff_hud_message(FfPlayHud *hud, const FfPlay *p, CString text) {
@@ -80,6 +83,7 @@ static void ff_hud_buff_said(FfPlayHud *hud, const FfPlay *p, u32 kind, u32 skil
 // (WndWorld.cpp:6976 m_dwNextSkill / SendEndSkillQueue) and A/S/D/W clears auto-attack
 // (WndWorld.cpp:7739). The loaded shortcut slots stay; only execution stops.
 static void ff_play_hud_interrupt(FfPlayHud *hud) {
+  hud->stop = hud->running;
   hud->running = false;
   hud->next = 0;
   hud->target = -1;
@@ -124,6 +128,7 @@ static b32 ff_play_hud_input(FfPlayHud *hud, FfPlay *p, const InputSystem *in, f
         hud->running = false;
         hud->queue[queued] = action;
         if (queued == hud->count) ++hud->count;
+        hud->bar_dirty = p->remote;
       } else ff_hud_message(hud,p,"Place skills in consecutive action slots.");
     } else if (hud->drag && hot == hud->drag-1) ff_hud_use(hud,p,hot);
     else if (hud->button && hud->down == hud->button) {
@@ -142,11 +147,13 @@ static b32 ff_play_hud_input(FfPlayHud *hud, FfPlay *p, const InputSystem *in, f
     hud->running = false;
     for (i32 i=queued+1; i<hud->count; ++i) hud->queue[i-1] = hud->queue[i];
     --hud->count;
+    hud->bar_dirty = p->remote;
   }
   if (launch) {
     hud->running = false;
     if (!hud->count) ff_hud_message(hud,p,"Drag a skill from the shortcut bar into the action slot.");
     else if (p->target < 0 || (u32)p->target >= p->count) ff_hud_message(hud,p,"Select a target for the action slot.");
+    else if (p->remote) hud->launch = true;
     else {
       hud->next = 0;
       hud->sent = false;
@@ -162,7 +169,7 @@ static b32 ff_play_hud_input(FfPlayHud *hud, FfPlay *p, const InputSystem *in, f
 // next skill, which the step's command phase dispatches and which vetoes the combo (WndWorld.cpp:8503-8509,
 // ActionMoverState.cpp:827-831); the slot moves on once that skill has started
 static void ff_play_hud_step(FfPlayHud *hud, FfPlay *p) {
-  if (!hud->running || p->next_action >= 0 || p->cmd >= 0 || p->request_slot >= 0) return;
+  if (p->remote || !hud->running || p->next_action >= 0 || p->cmd >= 0 || p->request_slot >= 0) return;
   if (p->hp <= 0 || p->target != hud->target || (u32)p->target >= p->count ||
       p->mobs[p->target].serial != hud->serial || !ff_play_targetable(&p->mobs[p->target])) {
     hud->running = false;
@@ -245,7 +252,7 @@ static void ff_hud_map(const FfPlayHud *hud, const FfMedia *m, const FfPlay *p, 
     if (x<0 || y<0 || x+ff_hud_dot.w>map.w || y+ff_hud_dot.h>map.h) continue;
     ff_hud_sprite(m,ff_hud_box(map,x,y,ff_hud_dot.w,ff_hud_dot.h),ff_hud_dot.tex,z+1,0);
   }
-  const FfPlayHudSprite *arrow = &ff_hud_icons[4];
+  const FfPlayHudSprite *arrow = &ff_hud_icons[ARRAY_SIZE(ff_hud_icons)-1];
   ff_hud_sprite(m,ff_hud_box(map,cx-arrow->w*.5f,cy-arrow->h*.5f,arrow->w,arrow->h),
                 arrow->tex,z+2,180.0f-yaw*57.29578f);
 }
@@ -284,9 +291,11 @@ static void ff_play_hud_draw(const FfPlayHud *hud, const FfMedia *m, const FfPla
     if (ff_hud_bound(hud,p,i))
       ff_hud_sprite(m,ff_hud_box(ff_hud_slots[0],32*i,0,32,32),ff_hud_icons[i].tex,z,0);
   }
-  ff_hud_sprite(m,ff_hud_box(ff_hud_slots[1],-37,0,32,32),ff_hud_icons[3].tex,z,0);
+  ff_hud_sprite(m,ff_hud_box(ff_hud_slots[1],-37,0,32,32),ff_hud_icons[ARRAY_SIZE(ff_hud_icons)-2].tex,z,0);
   for (i32 i=0; i<hud->count; ++i)
     ff_hud_sprite(m,ff_hud_box(ff_hud_slots[1],28*i,0,32,32),ff_hud_icons[hud->queue[i]].tex,z,0);
+  if (p->remote)
+    ff_hud_label(ff_hud_box(ff_hud_slots[1],28*5+4,8,48,16),str_format(&a,"AP %",fmt_i32(hud->action_point)),11,z+1);
   for (u32 i=0; i<ARRAY_SIZE(ff_hud_buttons); ++i) {
     if (i >= 3 && (hud->hidden & 4)) continue;
     const FfPlayHudButton *btn = &ff_hud_buttons[i];

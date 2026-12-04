@@ -10,7 +10,7 @@ typedef struct {
   i32 target,hp,mp,fp,max_hp,max_mp,max_fp,level,next_action,cmd,pending_slot,request_slot;
   i64 xp,next_xp;
   u32 count;
-  b32 assist;
+  b32 assist, remote;
   f32 time;
   struct { b32 active; } swing;
 } FfPlay;
@@ -20,6 +20,7 @@ static i32 uses, last;
 // play_interact probe's to check)
 static b32 ff_play_use(FfPlay *p,i32 slot) { ++uses; last=slot; if (accepted) p->cmd=slot; return accepted; }
 static b32 ff_play_targetable(const FfPlayMob *m) { return m->hp>0 && m->model.count; }
+#undef log_info
 #define log_info(...) ((void)0)
 #include "play_hud.h"
 
@@ -75,5 +76,26 @@ int main(void) {
   in.buttons[MOUSE_RIGHT].pressed_this_frame=true;
   ff_play_hud_input(&hud,&p,&in,1200,900);
   assert(hud.count==0);
+  in.buttons[MOUSE_RIGHT].pressed_this_frame=false;
+  // network play: the server holds the bar, so an edit and a launch are asked for and the step reserves nothing
+  p.remote=true;
+  in.mouse_pos=(v2){80,869};
+  in.buttons[MOUSE_LEFT].pressed_this_frame=true;
+  ff_play_hud_input(&hud,&p,&in,1200,900);
+  in.buttons[MOUSE_LEFT].pressed_this_frame=false;
+  in.buttons[MOUSE_LEFT].released_this_frame=true;
+  in.mouse_pos=(v2){419,869};
+  ff_play_hud_input(&hud,&p,&in,1200,900);
+  in.buttons[MOUSE_LEFT].released_this_frame=false;
+  assert(hud.count==1 && hud.queue[0]==1 && hud.bar_dirty);
+  in.buttons[KEY_C].pressed_this_frame=true;
+  ff_play_hud_input(&hud,&p,&in,1200,900);
+  in.buttons[KEY_C].pressed_this_frame=false;
+  assert(hud.launch && !hud.running && uses==1);
+  ff_play_hud_step(&hud,&p);
+  assert(p.next_action<0 && !hud.sent);
+  hud.running=true;
+  ff_play_hud_interrupt(&hud);
+  assert(hud.stop && !hud.running);
   return 0;
 }

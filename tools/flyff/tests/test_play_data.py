@@ -283,6 +283,50 @@ class Authored:
                     {"dwName": k},
                 )
             )
+        # the Vagrant's later job skills on its sword: their rows follow the jobs' first ones
+        vagrant = jobs[0][0]
+        for n, skill in enumerate(["SI_VAG_ONE_BRANDISH", "SI_VAG_ONE_OVERCUTTER"], 2):
+            k = ref("skill", skill, 739 + n)
+            motion = f"MTI_TEST_SKILL{n}"
+            pm[motion] = {"id": 3210 + n, "source": motion, "asset": motion}
+            skills.append(
+                (
+                    k,
+                    {
+                        "dwItemJob": "JOB_VAGRANT",
+                        "dwExeTarget": "EXT_MELEEATK",
+                        "dwUseChance": "WUI_TARGETINGOBJ",
+                        "dwSpellRegion": "SRO_DIRECT",
+                        "dwReferStat1": "DST_STR",
+                        "dwReferTarget1": "RT_ATTACK",
+                        "dwReferStat2": None,
+                        "dwAttackRange": "AR_SHORT",
+                        "dwUseMotion": motion,
+                        "dwSubDefine": 93 + n,
+                        "dwReqDisLV": 5 * n,
+                        "dwLinkKind": None,
+                        "dwReferValue1": 4 * n,
+                    },
+                    {"dwItemJob": vagrant, "dwUseMotion": ref("motionSlot", motion, 3210 + n)},
+                )
+            )
+            ranks.append(
+                (
+                    ref("skillRank", "RANK_" + str(n), 93 + n),
+                    {
+                        "dwSkillLvl": 1,
+                        "dwName": skill,
+                        "dwAbilityMin": 3 * n,
+                        "dwAtkAbilityMax": 3 * n + 1,
+                        "dwRepFp": 5 * n,
+                        "dwReqMp": None,
+                        "dwCooldown": None,
+                        "dwCastingTime": None,
+                        "dwSkillRange": None,
+                    },
+                    {"dwName": k},
+                )
+            )
         table(
             "propJob.inc",
             "jobs",
@@ -366,7 +410,8 @@ class PlayDataTests(unittest.TestCase):
         self.assertTrue(set(MOTIONS) <= set(updated["model_motions"]["47:931"]))
         self.assertEqual(updated["motions"], updated["model_motions"][self.select["player"]])
         self.assertTrue(
-            {"MTI_AUTHORED", "MTI_TEST_SW", "MTI_TEST_KN", "MTI_TEST_SKILL0", "MTI_TEST_SKILL1"}
+            {"MTI_AUTHORED", "MTI_TEST_SW", "MTI_TEST_KN", "MTI_TEST_SKILL0", "MTI_TEST_SKILL1", "MTI_TEST_SKILL2",
+             "MTI_TEST_SKILL3"}
             <= set(updated["motions"])
         )
         self.assertTrue({"MTI_BACK", "MTI_JUMP1", "MTI_JUMP2", "MTI_JUMP3", "MTI_JUMP4"} <= set(PLAYER_MOTIONS))
@@ -384,7 +429,10 @@ int main(void) {
            ff_spawn_specs[0].rgn_time==43 && ff_spawn_specs[0].seconds==15 &&
            FF_SPAWN_POPULATION==7 && ff_mob_specs[0].gold_max==31 &&
            ff_mob_specs[0].scan==7 && ff_mob_specs[0].speed==0.115f && ff_player_spec.speed==0.123f && ff_level_specs[2].xp==179 && ff_level_specs[3].xp==83 &&
-           ff_job_specs[1].id==114 && ff_skill_specs[1].range==7);
+           ff_job_specs[1].id==114 && ff_skill_specs[1].range==7 && FF_SKILL_SPEC_COUNT==4 &&
+           ff_skill_specs[2].id==741 && ff_skill_specs[2].level==10 && ff_skill_specs[2].fp==10 &&
+           ff_skill_specs[2].refer==8 && ff_skill_specs[3].id==742 && ff_skill_specs[3].min==9 &&
+           ff_skill_specs[3].max==10 && ff_skill_specs[3].level==15 && FF_SKILLRANK_SPEC_COUNT==4);
 }
 """
             )

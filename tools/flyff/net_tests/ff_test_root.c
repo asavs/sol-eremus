@@ -55,5 +55,11 @@ void test_app_register(void) {
   REGISTER_TEST_MULTICORE(test_ff_town_buff_refusals);
   REGISTER_TEST_MULTICORE(test_ff_town_buff_roster);
   REGISTER_TEST_MULTICORE(test_ff_town_buff_roster_file);
+  REGISTER_TEST_MULTICORE(test_ff_town_skill_gates);
+  REGISTER_TEST_MULTICORE(test_ff_town_skill_damage);
+  REGISTER_TEST_MULTICORE(test_ff_town_action_slot);
+  REGISTER_TEST_MULTICORE(test_ff_town_action_points);
+  REGISTER_TEST_MULTICORE(test_ff_town_skill_roster);
+  REGISTER_TEST_MULTICORE(test_ff_town_skill_ranks);
   REGISTER_TEST_MULTICORE(test_ff_town_buff_clocks);
 }

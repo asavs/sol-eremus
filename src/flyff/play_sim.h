@@ -54,6 +54,8 @@ typedef struct {
   i32 attack_min, attack_max, defense;
   i64 xp, next_xp, earned_xp;
   b32 clean_hit;
+  i32 slot_rank[5]; // network play: the learned level of each shortcut's job skill, as the server holds it
+  i32 queue_slot;   // network play: the shortcut whose next request starts the Action Slot, 0 none
   i32 job, sex; // the character's, as the quest and item rules read them
   b32 remote; // the server owns the mobs, the pools and every hit: the sim only animates what it replicates
   f32 server_time; // remote: the server's seconds, which a replicated drop's expiry counts in
@@ -86,7 +88,7 @@ typedef struct {
   i32 request_slot, request_target;
   u32 request_serial;
   b32 (*line_blocked)(void *context, v3 from, v3 to);
-  f32 cooldowns[2], region_due[FF_SPAWN_SPEC_COUNT];
+  f32 cooldowns[4], region_due[FF_SPAWN_SPEC_COUNT];
   b32 half_wave[FF_SPAWN_SPEC_COUNT];
   void (*on_cue)(void *context, u32 mover_id, i32 cue, CString motion, u32 attacker);
   void *cue_context;
@@ -237,7 +239,9 @@ static b32 ff_play_movement_locked(const FfPlay *s) {
 
 // the shortcut is known: level, job, a learnable Clean Hit and its clip (GetSkill, WndManager.cpp:6813)
 static b32 ff_play_known(const FfPlay *s, i32 slot) {
-  if (slot < 0 || slot > 2) return false;
+  if (slot < 0 || slot > 4) return false;
+  // Brandish and Over Cutter are the server's alone: known once it says they are learned
+  if (slot >= 3 && (!s->remote || s->slot_rank[slot] < 1)) return false;
   const FfSkillSpec *k = slot ? &ff_skill_specs[slot-1] : NULL;
   if (k && (s->level<k->level || (slot==2 && !s->assist) || (slot==1 && s->assist))) return false;
   if (slot==1 && !s->clean_hit && s->skill_points<1) return false;

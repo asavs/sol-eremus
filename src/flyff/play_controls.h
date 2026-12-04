@@ -116,6 +116,7 @@ static void ff_town_refused(FlyffRuntime *s, u32 tid, i32 op) {
                  : tid == FF_TID_SLOTFULL      ? "Your inventory is full."
                  : tid == FF_TID_PRIORITY      ? "Another player has priority on this item."
                  : tid == FF_TID_HAND          ? "This weapon cannot attack yet."
+                 : tid == FF_TID_REQFP         ? (CString)ff_skill_reqfp_text
                                                : NULL;
   if (text) ff_hud_message(&s->hud, &s->play, text);
 }
@@ -128,6 +129,8 @@ static void ff_town_character(FlyffRuntime *s, const FfCharacter *c, const FfPro
   for (i32 i = 0; i < FF_JOB_SKILL_COUNT; ++i) {
     sk->level[i] = g->skill[i];
     if (ff_job_skills[i].id == ff_skill_specs[0].id) p->clean_hit = sk->level[i] > 0;
+    i32 slot = ff_town_slot_of_job(i + 1);
+    if (slot) p->slot_rank[slot] = sk->level[i];
   }
   if (!sk->warning) ff_skills_open(sk, p);
 }
@@ -202,6 +205,37 @@ static b32 ff_town_predicted(FlyffRuntime *s, FfMotion *m) {
 }
 
 // main lane, before the netcode samples input: the owned avatar's input, then what the server says it holds
+// the Action Slot as the server holds it: the HUD draws its slots and points, and an edit, a start or a stop of it is
+// a request (OnSkillTaskBar, OnUseSkill's SUT_QUEUESTART, OnEndSkillQueue)
+static void ff_town_client_bar(FlyffRuntime *s) {
+  FfPlayHud *hud = &s->hud;
+  const FfSkillBar *bar = &s->seen.said.skill_bar;
+  if (hud->bar_dirty) {
+    u32 packed = 0;
+    b32 jobs = true;
+    for (i32 i = 0; i < hud->count; ++i) {
+      u32 job = ff_town_job_of_slot(hud->queue[i]);
+      jobs = jobs && job, packed |= job << (3 * i);
+    }
+    if (!jobs) ff_hud_message(hud, &s->play, "The action slot accepts Vagrant skills.");
+    if (!jobs || ff_town_ask(&s->asks, FF_REQ_SKILL_BAR, packed, 0, 0, 0)) hud->bar_dirty = false;
+  }
+  if (!hud->bar_dirty && !ff_town_asking(&s->asks, FF_REQ_SKILL_BAR)) {
+    hud->count = 0;
+    for (i32 i = 0; i < FF_TOWN_ACTION_SLOTS && bar->slot[i]; ++i) hud->queue[hud->count++] = ff_town_slot_of_job(bar->slot[i]);
+  }
+  hud->action_point = bar->action_point;
+  hud->running = bar->queue >= 0;
+  if (hud->stop && bar->queue >= 0) ff_town_ask(&s->asks, FF_REQ_SKILL_STOP, 0, 0, 0, 0);
+  if (hud->stop) s->play.queue_slot = 0;
+  hud->stop = false;
+  if (!hud->launch) return;
+  hud->launch = false;
+  // the approach runs as the slot's own shortcut, and its request is the one that starts the bar
+  if (bar->queue < 0 && hud->count && ff_play_use(&s->play, hud->queue[0])) s->play.queue_slot = hud->queue[0];
+  else ff_hud_message(hud, &s->play, "Action unavailable: check target, skill and resources.");
+}
+
 static void ff_town_client(FlyffRuntime *s) {
   if (!s->net) return;
   for (u32 i = 0; i < s->play.picked_count; ++i) {
@@ -252,6 +286,7 @@ static void ff_town_client(FlyffRuntime *s) {
       ff_camera_frame(&s->cam, s->motion.angle, 15);
     }
   }
+  ff_town_client_bar(s);
   ff_town_client_combat(&s->seen, &s->asks, &s->play, &s->interact);
   if (ff_town_client_bank(&s->seen, &s->asks, body->pos, s->items.bank_closing)) ff_item_ui_moved(&s->items, &s->applets);
   s->items.bank_closing = false;

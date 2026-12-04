@@ -1185,7 +1185,7 @@ void test_ff_town_roster_damage(void) {
     PlatformFileData f = os_read_file(path, &ta.allocator);
     test_check_true(f.success && f.buffer_len > 64);
     String text = STR(f.buffer, f.buffer_len);
-    test_check_true(str_starts_with(text, STR_FROM_CSTR("type FfRosterFile\nversion 6\n")) &&
+    test_check_true(str_starts_with(text, STR_FROM_CSTR("type FfRosterFile\nversion 7\n")) &&
                     str_contains(text, STR_FROM_CSTR("cooldown_remaining")) && !str_contains(text, STR_FROM_CSTR("connection")) &&
                     !str_contains(text, STR_FROM_CSTR("live ")) && !str_contains(text, STR_FROM_CSTR("open ")) &&
                     !str_contains(text, STR_FROM_CSTR("locked ")));
@@ -2290,7 +2290,8 @@ void test_ff_town_motion(void) {
   lane_sync();
 }
 
-// the skill request (OnUseSkill): the server refuses Clean Hit unlearned or without the FP and changes nothing; it
+// the skill request (OnUseSkill): the server drops Clean Hit unlearned without a word and refuses it without the FP,
+// changing nothing; it
 // accepts it learned with the FP, spends them and starts the skill's swing on its tick, refuses another request while
 // it plays, and lands the hit at the clip's marker
 void test_ff_town_skill(void) {
@@ -2314,7 +2315,7 @@ void test_ff_town_skill(void) {
   ft_walk(s, 0, v3_add(at, (v3){1.0f, 0.0f, 0.0f}));
   ft_ask(s, 0, FF_REQ_ATTACK, (u32)mob, serial, 1, 0);
   if (is_main_thread()) {
-    test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_SKILL);
+    test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == 0);
     test_check_true(FT_SERVER(s, 0, FfStride)->swings == 0 && ft_mob_get(s->sw, (u32)mob)->hp == ft_mob_get(s->sw, (u32)mob)->max_hp);
     // setup: level 5 with the points for Clean Hit 3, then no FP
     ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfCharacter)->level = 5;
@@ -2329,7 +2330,7 @@ void test_ff_town_skill(void) {
   lane_sync();
   ft_ask(s, 0, FF_REQ_ATTACK, (u32)mob, serial, 1, 0);
   if (is_main_thread()) {
-    test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_SKILL && FT_SERVER(s, 0, FfStride)->swings == 0);
+    test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_REQFP && FT_SERVER(s, 0, FfStride)->swings == 0);
     ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfProgress)->fp = 20;
   }
   lane_sync();
@@ -2350,7 +2351,7 @@ void test_ff_town_skill(void) {
   if (is_main_thread()) {
     const FfStride *t = FT_SERVER(s, 0, FfStride);
     FfSkillSpec k = ff_combat_skill_at(&ff_skill_specs[0], 3);
-    test_check_true((t->flags & FF_STRIDE_SWING) && (t->flags & FF_STRIDE_SWING_SKILL) && t->skill == 3);
+    test_check_true((t->flags & FF_STRIDE_SWING) && (t->flags & FF_STRIDE_SWING_SKILL) && t->skill == 1 && t->rank == 3);
     test_check_true(FT_SERVER(s, 0, FfProgress)->fp == fp - MAX(0, k.fp));
     ff_town_ask(&s->c[0].asks, FF_REQ_ATTACK, (u32)mob, serial, 0, 0);
   }
@@ -4004,7 +4005,7 @@ void test_ff_town_buff_roster(void) {
   lane_sync();
 }
 
-// the roster's buffs as the file holds them: a v5 file loads with none and is written back as v6; a v6 file naming one
+// the roster's buffs as the file holds them: a v5 file loads with none and is written back as v7; a file naming one
 // skill twice is damaged (CBuffMgr's map holds one per skill, buff.cpp:659-675), so the server starts from its .bak and
 // keeps the file as .bad; a remaining time past an hour comes back as 216,000 ticks
 void test_ff_town_buff_roster_file(void) {
@@ -4022,7 +4023,7 @@ void test_ff_town_buff_roster_file(void) {
     disk.due = true;
     test_check_true(ff_town_roster_write(&disk, 0));
     PlatformFileData f = os_read_file(path, &ta.allocator);
-    test_check_true(f.success && str_starts_with(STR(f.buffer, f.buffer_len), STR_FROM_CSTR("type FfRosterFile\nversion 6\n")));
+    test_check_true(f.success && str_starts_with(STR(f.buffer, f.buffer_len), STR_FROM_CSTR("type FfRosterFile\nversion 7\n")));
     FfRoster again = {.path = path, .saves = ALLOC_ARRAY(&ta.allocator, FfTownSave, FF_TOWN_ROSTER)};
     test_check_true(ff_town_roster_parse(&again, path) == FF_ROSTER_OK && again.count == 1 && again.saves[0].buffs.count == 0 &&
                     again.saves[0].character.level == 2 && again.saves[0].purse.penya == 125);
@@ -4041,15 +4042,15 @@ void test_ff_town_buff_roster_file(void) {
     test_check_true(ecs_resource_get(s->sw, FfRoster)->saves[0].buffs.count == 9);
     ft_destroy(s);
     TempAllocator ta = tctx_temp_allocator_begin(NULL);
-    // the writer's own v6 file, generated again with the second buff's skill made the first's: two records for Patience
+    // the writer's own v7 file, generated again with the second buff's skill made the first's: two records for Patience
     PlatformFileData good = os_read_file(path, &ta.allocator);
     FfRosterFile *file = ALLOC(&ta.allocator, FfRosterFile);
     u32 version = 0;
     test_check_true(good.success && hzt_read_file(STR(good.buffer, good.buffer_len), &FfRosterFile_typeinfo, file, &version, NULL) &&
-                    version == 6 && file->characters.len == 1 && file->characters.items[0].buffs.len == 9);
+                    version == 7 && file->characters.len == 1 && file->characters.items[0].buffs.len == 9);
     file->characters.items[0].buffs.items[1].skill = file->characters.items[0].buffs.items[0].skill;
     StringBuilder sb = sb_create(4096, &ta.allocator);
-    hzt_write_file_generated(&sb, &FfRosterFile_typeinfo, file, 6);
+    hzt_write_file_generated(&sb, &FfRosterFile_typeinfo, file, 7);
     test_check_true(os_write_file_atomic(path, (const u8 *)sb_get(&sb), sb_length(&sb), 0) == OS_WRITE_OK);
     FfRoster disk = {.path = path, .saves = ALLOC_ARRAY(&ta.allocator, FfTownSave, FF_TOWN_ROSTER)};
     test_check_true(ff_town_roster_parse(&disk, path) != FF_ROSTER_OK);
@@ -4835,6 +4836,426 @@ void test_ff_town_bank_reach(void) {
     test_check_true(landed == crossing && FT_SERVER(s, 0, FfBank)->penya[0] == 2 && FT_SERVER(s, 0, FfPurse)->penya == was.purse.penya);
     test_check_true(!FT_SERVER(s, 0, FfBank)->open && !FT_SERVER(s, 0, FfAvatar)->bank_npc);
     test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_BANK_CLOSED);
+    ft_destroy(s);
+  }
+  lane_sync();
+}
+
+// ---- call path 05: Vagrant skills and the Action Slot (spec 05 §7), all through client 0's requests ----
+
+#define FT_SKILL_STEPS 6
+
+typedef struct {
+  u32 starts, strikes;
+  i32 fp[FT_SKILL_STEPS], ap[FT_SKILL_STEPS], skill[FT_SKILL_STEPS], rank[FT_SKILL_STEPS], damage[FT_SKILL_STEPS];
+} FtSkillRun;
+
+// main thread: the §7 Vagrant at a level with its three job skills' ranks, FP and Action Points, the Action Point clock
+// restarted now, and the Aibatt at its full HP
+hz_internal void ft_skill_vagrant(FtSim *s, u32 mob, i32 level, i32 ch, i32 br, i32 oc, i32 fp, i32 ap) {
+  EcsEntity e = ft_avatar(s, 0);
+  ecs_component_get_mut(s->sw, e, FfCharacter)->level = level;
+  FfProgress *g = ecs_component_get_mut(s->sw, e, FfProgress);
+  g->skill[0] = ch, g->skill[1] = br, g->skill[2] = oc, g->fp = fp;
+  ecs_component_get_mut(s->sw, e, FfSkillBar)->action_point = ap;
+  ecs_component_get_mut(s->sw, e, FfAvatar)->point_tick = ft_tick(s) + 1;
+  FfMob *m = ecs_component_get_mut(s->sw, ecs_resource_get(s->sw, FfTownMobs)->entity[mob], FfMob);
+  m->hp = m->max_hp = 120;
+}
+
+// every lane: client 0 asks op, then the server runs until the request is answered, the avatar's swings and its
+// Action Slot have ended and nothing is asked (most: client frames at most); each swing it starts records the FP and
+// Action Points left as it starts and its skill, each strike on the mob its damage. Once the swing numbered stop has
+// started the client stops its Action Slot (0: never)
+hz_internal void ft_skill_run(FtSim *s, FtSkillRun *r, u32 mob, u32 op, u32 a, u32 b, u32 c, u32 d, u32 most, u32 stop) {
+  local_shared u32 swings, strikes;
+  if (is_main_thread()) {
+    *r = (FtSkillRun){0};
+    swings = FT_SERVER(s, 0, FfStride)->swings, strikes = ft_mob_get(s->sw, mob)->strike_seq;
+    ff_town_ask(&s->c[0].asks, op, a, b, c, d);
+  }
+  lane_sync();
+  for (u32 i = 0; i < most; ++i) {
+    ft_run(s, 1);
+    local_shared b32 idle;
+    if (is_main_thread()) {
+      const FfStride *t = FT_SERVER(s, 0, FfStride);
+      if (t->swings != swings && r->starts < FT_SKILL_STEPS) {
+        u32 n = r->starts++;
+        r->fp[n] = FT_SERVER(s, 0, FfProgress)->fp, r->ap[n] = FT_SERVER(s, 0, FfSkillBar)->action_point;
+        r->skill[n] = t->skill, r->rank[n] = t->rank, swings = t->swings;
+        if (r->starts == stop) ff_town_ask(&s->c[0].asks, FF_REQ_SKILL_STOP, 0, 0, 0, 0);
+      }
+      const FfMob *m = ft_mob_get(s->sw, mob);
+      for (; strikes != m->strike_seq && r->strikes < FT_SKILL_STEPS; ++strikes)
+        r->damage[r->strikes++] = m->strike_damage[strikes % FF_MOB_STRIKES];
+      idle = i >= 20 && !s->c[0].asks.count && !(t->flags & FF_STRIDE_SWING) && FT_SERVER(s, 0, FfSkillBar)->queue < 0;
+    }
+    lane_sync();
+    if (idle) break;
+  }
+}
+
+// every lane: client 0 opens beside the nearest Small Aibatt (HP 120, armor 3, level 1: propMover.txt:7)
+hz_internal void ft_skill_open(FtSim **s, u32 *mob, u32 *serial, u32 id) {
+  local_shared v3 at;
+  if (is_main_thread()) {
+    *s = ft_create(NULL);
+    ft_client_open(*s, 0, id, id);
+  }
+  lane_sync();
+  ft_run(*s, 60);
+  if (is_main_thread()) {
+    i32 found = ft_mob(*s, 0, ff_play_start);
+    test_check_true(found >= 0);
+    const FfMob *m = ft_mob_get((*s)->sw, (u32)found);
+    test_check_true(m->max_hp == 120 && ff_mob_specs[m->spec].level == 1);
+    *mob = (u32)found, *serial = m->serial, at = m->pos;
+  }
+  lane_sync();
+  ft_walk(*s, 0, v3_add(at, (v3){1.0f, 0.0f, 0.0f}));
+}
+
+// §7 cases 1, 10 and 11: below a skill's dwReqDisLV, at level 0 or short of its prerequisite the request is dropped
+// without a word (DPSrvrLux.cpp:74-75, MoverSkill.cpp:631-632); short of its FP it is refused with TID_GAME_REQFP
+// (MoverSkill.cpp:730-735). None of them spends FP, starts a clip or touches the target
+void test_ff_town_skill_gates(void) {
+  local_shared FtSim *s;
+  local_shared u32 mob, serial, said;
+  local_shared FtSkillRun run;
+  ft_skill_open(&s, &mob, &serial, 9501u);
+  if (is_main_thread()) {
+    const FfProgress *g = FT_SERVER(s, 0, FfProgress);
+    test_check_true(FT_SERVER(s, 0, FfCharacter)->level == 1 && g->str == 15 && g->sta == 15 && g->fp == 32);
+    test_check_true(FT_SERVER(s, 0, FfGear)->item[FF_PARTS_RWEAPON] == ff_item_id("II_WEA_SWO_WOODEN"));
+    test_check_true(!g->skill[0] && !g->skill[1] && !g->skill[2]);
+    test_check_true(ff_job_skills[0].req_level == 3 && ff_job_skills[1].req_level == 5 && ff_job_skills[2].req_level == 10);
+    said = FT_SERVER(s, 0, FfFeed)->seq;
+  }
+  lane_sync();
+  // case 1: a fresh L1 Vagrant, then the same character given Clean Hit 1 at level 1
+  for (u32 ranked = 0; ranked < 2; ++ranked) {
+    ft_skill_run(s, &run, mob, FF_REQ_ATTACK, mob, serial, 1, 0, 1200, 0);
+    if (is_main_thread()) {
+      test_check_true(!run.starts && !run.strikes && FT_SERVER(s, 0, FfProgress)->fp == 32);
+      test_check_true(FT_SERVER(s, 0, FfFeed)->seq == said && ft_mob_get(s->sw, mob)->hp == 120);
+      ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfProgress)->skill[0] = 1;
+    }
+    lane_sync();
+  }
+  // case 10: FP 4 for Clean Hit 3's 5
+  if (is_main_thread()) ft_skill_vagrant(s, mob, 11, 3, 0, 0, 4, 0);
+  lane_sync();
+  ft_skill_run(s, &run, mob, FF_REQ_ATTACK, mob, serial, 1, 0, 1200, 0);
+  if (is_main_thread()) {
+    test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_REQFP && FT_SERVER(s, 0, FfFeed)->seq == said + 1);
+    test_check_true(!run.starts && FT_SERVER(s, 0, FfProgress)->fp == 4 && ft_mob_get(s->sw, mob)->hp == 120);
+    said = FT_SERVER(s, 0, FfFeed)->seq;
+    // case 11: Brandish 1 at level 4, then 5
+    ft_skill_vagrant(s, mob, 4, 3, 1, 0, 38, 0);
+  }
+  lane_sync();
+  for (i32 level = 4; level <= 5; ++level) {
+    if (is_main_thread()) ft_skill_vagrant(s, mob, level, 3, 1, 0, 38, 0);
+    lane_sync();
+    ft_skill_run(s, &run, mob, FF_REQ_ATTACK, mob, serial, 2, 0, 1200, 0);
+    if (is_main_thread()) {
+      test_check_true(FT_SERVER(s, 0, FfFeed)->seq == said);
+      if (level == 4) test_check_true(!run.starts && FT_SERVER(s, 0, FfProgress)->fp == 38 && ft_mob_get(s->sw, mob)->hp == 120);
+      else test_check_true(run.starts == 1 && run.skill[0] == 2 && run.rank[0] == 1 && run.fp[0] == 28 && run.strikes == 1);
+    }
+    lane_sync();
+  }
+  // Over Cutter 1 with Brandish 3 at level 9, then 10
+  for (i32 level = 9; level <= 10; ++level) {
+    if (is_main_thread()) ft_skill_vagrant(s, mob, level, 3, 3, 1, 38, 0);
+    lane_sync();
+    ft_skill_run(s, &run, mob, FF_REQ_ATTACK, mob, serial, 3, 0, 1200, 0);
+    if (is_main_thread()) {
+      test_check_true(FT_SERVER(s, 0, FfFeed)->seq == said);
+      if (level == 9) test_check_true(!run.starts && FT_SERVER(s, 0, FfProgress)->fp == 38 && ft_mob_get(s->sw, mob)->hp == 120);
+      else test_check_true(run.starts == 1 && run.skill[0] == 3 && run.fp[0] == 23);
+    }
+    lane_sync();
+  }
+  if (is_main_thread()) ft_destroy(s);
+  lane_sync();
+}
+
+// §7 cases 3, 4, 5 and 9 at L11, STR 15, STA 15, the wooden sword 3-4 and FP 38: each skill's FP goes as its clip
+// starts, its one hit is GetMeleeSkillPower's [pMin, pMax] with Event.lua's +1 against CalcDefenseNPC's 1, never a
+// critical, and a kill reports the HP that was left (MoverAttack.cpp:1459-1539, 1569-1608; AttackArbiter.cpp:687-697).
+// No cooldown: a Clean Hit asked once the last one let go starts, one asked while it plays is dropped silently
+void test_ff_town_skill_damage(void) {
+  local_shared FtSim *s;
+  local_shared u32 mob, serial, said;
+  local_shared FtSkillRun run;
+  ft_skill_open(&s, &mob, &serial, 9502u);
+  if (is_main_thread()) ft_skill_vagrant(s, mob, 11, 3, 3, 1, 38, 0), said = FT_SERVER(s, 0, FfFeed)->seq;
+  lane_sync();
+  // case 3: Clean Hit 3, power 59-68, FP 38 to 33
+  ft_skill_run(s, &run, mob, FF_REQ_ATTACK, mob, serial, 1, 0, 1200, 0);
+  if (is_main_thread()) {
+    test_check_true(run.starts == 1 && run.skill[0] == 1 && run.rank[0] == 3 && run.fp[0] == 33 && run.strikes == 1);
+    test_check_true(run.damage[0] >= 59 && run.damage[0] <= 68 && ft_mob_get(s->sw, mob)->hp == 120 - run.damage[0]);
+    test_check_true(ft_mob_get(s->sw, mob)->strike_flags[0] == FF_AF_MELEESKILL && !(FT_SERVER(s, 0, FfStride)->flags & FF_STRIDE_SWING));
+  }
+  lane_sync();
+  // case 9: a Clean Hit, a second asked while it plays, a third asked as it lets go (on a target that outlasts them)
+  local_shared u32 stage, swings;
+  local_shared b32 done;
+  if (is_main_thread()) {
+    ft_skill_vagrant(s, mob, 11, 3, 3, 1, 33, 0);
+    FfMob *m = ecs_component_get_mut(s->sw, ecs_resource_get(s->sw, FfTownMobs)->entity[mob], FfMob);
+    m->hp = m->max_hp = 1000;
+    stage = 0, swings = FT_SERVER(s, 0, FfStride)->swings;
+    ff_town_ask(&s->c[0].asks, FF_REQ_ATTACK, mob, serial, 1, 0);
+  }
+  lane_sync();
+  for (u32 i = 0; i < 1200; ++i) {
+    ft_run(s, 1);
+    if (is_main_thread()) {
+      const FfStride *t = FT_SERVER(s, 0, FfStride);
+      b32 swinging = (t->flags & FF_STRIDE_SWING) != 0;
+      if (stage == 0 && t->swings == swings + 1 && swinging) {
+        test_check_true(FT_SERVER(s, 0, FfProgress)->fp == 28);
+        ff_town_ask(&s->c[0].asks, FF_REQ_ATTACK, mob, serial, 1, 0), stage = 1;
+      } else if (stage == 1 && !s->c[0].asks.count && !swinging) {
+        test_check_true(t->swings == swings + 1 && FT_SERVER(s, 0, FfProgress)->fp == 28);
+        ff_town_ask(&s->c[0].asks, FF_REQ_ATTACK, mob, serial, 1, 0), stage = 2;
+      }
+      done = stage == 2 && t->swings == swings + 2 && !swinging;
+    }
+    lane_sync();
+    if (done) break;
+  }
+  if (is_main_thread()) {
+    test_check_true(done && FT_SERVER(s, 0, FfProgress)->fp == 23 && FT_SERVER(s, 0, FfFeed)->seq == said);
+    test_check_true(ft_mob_get(s->sw, mob)->strike_seq == 3);
+  }
+  lane_sync();
+  // case 4: Brandish 3, power 29-38, FP -10
+  if (is_main_thread()) ft_skill_vagrant(s, mob, 11, 3, 3, 1, 38, 0);
+  lane_sync();
+  ft_skill_run(s, &run, mob, FF_REQ_ATTACK, mob, serial, 2, 0, 1200, 0);
+  if (is_main_thread()) {
+    test_check_true(run.starts == 1 && run.skill[0] == 2 && run.rank[0] == 3 && run.fp[0] == 28 && run.strikes == 1);
+    test_check_true(run.damage[0] >= 29 && run.damage[0] <= 38 && ft_mob_get(s->sw, mob)->hp == 120 - run.damage[0]);
+    ft_skill_vagrant(s, mob, 11, 3, 3, 1, 38, 0);
+  }
+  lane_sync();
+  // case 5: Over Cutter 1, power 128-136 against 120 HP: the blow reports the 120, FP -15
+  ft_skill_run(s, &run, mob, FF_REQ_ATTACK, mob, serial, 3, 0, 1200, 0);
+  if (is_main_thread()) {
+    test_check_true(run.starts == 1 && run.skill[0] == 3 && run.rank[0] == 1 && run.fp[0] == 23 && run.strikes == 1);
+    test_check_true(run.damage[0] == 120 && ft_mob_get(s->sw, mob)->state != FF_TOWN_MOB_ALIVE);
+    ft_destroy(s);
+  }
+  lane_sync();
+}
+
+// §7 cases 6, 7 and 13 and §2.10: the Action Slot. A bar out of CheckAddSkill's order is refused whole and the old one
+// kept (spec 05 §9.2); [Clean Hit, Brandish, Over Cutter] runs from one QUEUESTART, slot 1 costing 6 Action Points and
+// slot 2 8 as each starts, and ends at the empty slot 3; points that run short end it; a stop lets the playing clip land
+// and starts nothing more. The bar and its points go to the roster with the character
+void test_ff_town_action_slot(void) {
+  local_shared FtSim *s;
+  local_shared u32 mob, serial;
+  local_shared i32 ap;
+  local_shared FtSkillRun run;
+  ft_skill_open(&s, &mob, &serial, 9503u);
+  if (is_main_thread()) ft_skill_vagrant(s, mob, 11, 3, 3, 1, 38, 20);
+  lane_sync();
+  ft_ask(s, 0, FF_REQ_SKILL_BAR, 3u | 1u << 3, 0, 0, 0);
+  if (is_main_thread()) {
+    const FfSkillBar *bar = FT_SERVER(s, 0, FfSkillBar);
+    test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_INVALID && !bar->slot[0] && !bar->slot[1]);
+  }
+  lane_sync();
+  ft_ask(s, 0, FF_REQ_SKILL_BAR, 1u | 2u << 3 | 3u << 6, 0, 0, 0);
+  ft_ask(s, 0, FF_REQ_SKILL_BAR, 1u | 3u << 3 | 2u << 6, 0, 0, 0);
+  ft_ask(s, 0, FF_REQ_SKILL_BAR, 1u | 2u << 6, 0, 0, 0);
+  if (is_main_thread()) {
+    const FfSkillBar *bar = FT_SERVER(s, 0, FfSkillBar), *seen = &s->c[0].view.said.skill_bar;
+    test_check_true(bar->slot[0] == 1 && bar->slot[1] == 2 && bar->slot[2] == 3 && !bar->slot[3] && !bar->slot[4]);
+    test_check_true(!memcmp(seen->slot, bar->slot, sizeof bar->slot) && seen->action_point == 20 && bar->queue == -1);
+  }
+  lane_sync();
+  // case 7: 10 points run Clean Hit and Brandish (10 - 6 = 4), and 4 - 8 ends the bar before Over Cutter
+  if (is_main_thread()) ft_skill_vagrant(s, mob, 11, 3, 3, 1, 38, 10);
+  lane_sync();
+  ft_skill_run(s, &run, mob, FF_REQ_ATTACK, mob, serial, 1, 1, 1200, 0);
+  if (is_main_thread()) {
+    test_check_true(run.starts == 2 && run.skill[0] == 1 && run.skill[1] == 2 && run.fp[0] == 33 && run.fp[1] == 23);
+    test_check_true(run.ap[0] == 10 && run.ap[1] == 4 && FT_SERVER(s, 0, FfSkillBar)->action_point == 4);
+    test_check_true(run.strikes == 2 && run.damage[0] >= 59 && run.damage[0] <= 68 && run.damage[1] >= 29 && run.damage[1] <= 38);
+    test_check_true(FT_SERVER(s, 0, FfSkillBar)->queue == -1 && FT_SERVER(s, 0, FfProgress)->fp == 23);
+    ft_skill_vagrant(s, mob, 11, 3, 3, 1, 38, 5);
+  }
+  lane_sync();
+  // 5 points end it after Clean Hit, and keep the 5
+  ft_skill_run(s, &run, mob, FF_REQ_ATTACK, mob, serial, 1, 1, 1200, 0);
+  if (is_main_thread()) {
+    test_check_true(run.starts == 1 && run.fp[0] == 33 && FT_SERVER(s, 0, FfSkillBar)->action_point == 5);
+    test_check_true(FT_SERVER(s, 0, FfSkillBar)->queue == -1 && FT_SERVER(s, 0, FfProgress)->fp == 33);
+    ft_skill_vagrant(s, mob, 11, 3, 3, 1, 38, 20);
+  }
+  lane_sync();
+  // the stop (OnEndSkillQueue) while Clean Hit plays: it lands, nothing follows, no point is spent
+  ft_skill_run(s, &run, mob, FF_REQ_ATTACK, mob, serial, 1, 1, 1200, 1);
+  if (is_main_thread()) {
+    test_check_true(run.starts == 1 && run.strikes == 1 && run.fp[0] == 33 && FT_SERVER(s, 0, FfSkillBar)->action_point == 20);
+    test_check_true(FT_SERVER(s, 0, FfSkillBar)->queue == -1 && ft_mob_get(s->sw, mob)->hp == 120 - run.damage[0]);
+    ft_skill_vagrant(s, mob, 11, 3, 3, 1, 38, 20);
+  }
+  lane_sync();
+  // case 6: 20 points: Clean Hit (FP 33), Brandish (AP 14, FP 23), Over Cutter (AP 6, FP 8) kills, then the empty slot
+  ft_skill_run(s, &run, mob, FF_REQ_ATTACK, mob, serial, 1, 1, 1200, 0);
+  if (is_main_thread()) {
+    test_check_true(run.starts == 3 && run.skill[0] == 1 && run.skill[1] == 2 && run.skill[2] == 3);
+    test_check_true(run.fp[0] == 33 && run.fp[1] == 23 && run.fp[2] == 8 && run.ap[0] == 20 && run.ap[1] == 14 && run.ap[2] == 6);
+    test_check_true(run.strikes == 3 && run.damage[0] >= 59 && run.damage[0] <= 68 && run.damage[1] >= 29 && run.damage[1] <= 38);
+    test_check_true(run.damage[2] == 120 - run.damage[0] - run.damage[1] && ft_mob_get(s->sw, mob)->state != FF_TOWN_MOB_ALIVE);
+    // the regen's +2 past 3000 ms may land after Over Cutter has started
+    ap = FT_SERVER(s, 0, FfSkillBar)->action_point;
+    test_check_true(FT_SERVER(s, 0, FfSkillBar)->queue == -1 && (ap == 6 || ap == 8));
+  }
+  lane_sync();
+  ft_run(s, 10);
+  if (is_main_thread())
+    test_check_true(s->c[0].view.said.skill_bar.queue == -1 && s->c[0].view.said.skill_bar.action_point == ap);
+  lane_sync();
+  ft_leave(s, 0);
+  if (is_main_thread()) {
+    const FfTownSave *kept = &ecs_resource_get(s->sw, FfRoster)->saves[0];
+    test_check_true(kept->skill_bar.slot[0] == 1 && kept->skill_bar.slot[1] == 2 && kept->skill_bar.slot[2] == 3);
+    test_check_true(kept->skill_bar.action_point == ap);
+    ft_destroy(s);
+  }
+  lane_sync();
+}
+
+// §7 case 8: past 3000 ms since the last gain the 15 Hz process adds (int)(elapsed / 3000 * 2): +2 at tick 184 (180 is
+// exactly 3000, not past it), 14 at tick 1288, and never past 100 (Mover.cpp:3407-3441)
+void test_ff_town_action_points(void) {
+  local_shared FtSim *s;
+  local_shared u32 base;
+  if (is_main_thread()) {
+    s = ft_create(NULL);
+    ft_client_open(s, 0, 9504u, 9504u);
+  }
+  lane_sync();
+  ft_run(s, 60);
+  if (is_main_thread()) {
+    base = ft_tick(s) - ft_tick(s) % 4;
+    ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfSkillBar)->action_point = 0;
+    ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfAvatar)->point_tick = base + 1;
+  }
+  lane_sync();
+  ft_run_to(s, base + 183);
+  if (is_main_thread()) test_check_true(FT_SERVER(s, 0, FfSkillBar)->action_point == 0);
+  lane_sync();
+  ft_run_to(s, base + 190);
+  if (is_main_thread()) {
+    test_check_true(FT_SERVER(s, 0, FfSkillBar)->action_point == 2 && FT_SERVER(s, 0, FfAvatar)->point_tick == base + 185);
+  }
+  lane_sync();
+  ft_run_to(s, base + 1300);
+  if (is_main_thread()) {
+    test_check_true(FT_SERVER(s, 0, FfSkillBar)->action_point == 14 && FT_SERVER(s, 0, FfAvatar)->point_tick == base + 1289);
+    test_check_true(s->c[0].view.said.skill_bar.action_point == 14);
+    ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfSkillBar)->action_point = 99;
+  }
+  lane_sync();
+  ft_run_to(s, base + 1300 + 400);
+  if (is_main_thread()) {
+    test_check_true(FT_SERVER(s, 0, FfSkillBar)->action_point == 100);
+    ft_destroy(s);
+  }
+  lane_sync();
+}
+
+// the Action Slot in the roster file: a v5 file and a v6 one load with an empty bar and no points, and the bar and its
+// points come back from the v7 file the server writes
+void test_ff_town_skill_roster(void) {
+  if (!is_main_thread()) return;
+  CString path = "out/ff_town_skill_roster.hzt";
+  ft_roster_clear(path);
+  TempAllocator ta = tctx_temp_allocator_begin(NULL);
+  FfRoster disk = {.path = path, .saves = ALLOC_ARRAY(&ta.allocator, FfTownSave, FF_TOWN_ROSTER)};
+  test_check_true(ff_town_roster_parse(&disk, "tests/fixtures/roster-v4-import.hzt") == FF_ROSTER_OK && disk.count == 1);
+  const FfSkillBar *v5 = &disk.saves[0].skill_bar;
+  test_check_true(!v5->slot[0] && !v5->slot[4] && v5->action_point == 0 && v5->queue == -1);
+  disk.saves[0].skill_bar = (FfSkillBar){.slot = {1, 2, 2, 3}, .action_point = 42, .queue = 3};
+  disk.due = true;
+  test_check_true(ff_town_roster_write(&disk, 0));
+  PlatformFileData f = os_read_file(path, &ta.allocator);
+  test_check_true(f.success && str_starts_with(STR(f.buffer, f.buffer_len), STR_FROM_CSTR("type FfRosterFile\nversion 7\n")));
+  FfRoster again = {.path = path, .saves = ALLOC_ARRAY(&ta.allocator, FfTownSave, FF_TOWN_ROSTER)};
+  test_check_true(ff_town_roster_parse(&again, path) == FF_ROSTER_OK && again.count == 1);
+  const FfSkillBar *v7 = &again.saves[0].skill_bar;
+  test_check_true(v7->slot[0] == 1 && v7->slot[1] == 2 && v7->slot[2] == 2 && v7->slot[3] == 3 && !v7->slot[4]);
+  test_check_true(v7->action_point == 42 && v7->queue == -1 && again.saves[0].character.level == 2);
+  // the same character as a v6 file, which has no Action Slot
+  FfRosterFile *file = ALLOC(&ta.allocator, FfRosterFile);
+  u32 version = 0;
+  test_check_true(hzt_read_file(STR(f.buffer, f.buffer_len), &FfRosterFile_typeinfo, file, &version, NULL) && version == 7);
+  mem_zero(file->characters.items[0].action_slot, sizeof file->characters.items[0].action_slot);
+  file->characters.items[0].action_point = 0;
+  StringBuilder sb = sb_create(4096, &ta.allocator);
+  hzt_write_file_generated(&sb, &FfRosterFile_typeinfo, file, 6);
+  test_check_true(!str_contains(STR(sb_get(&sb), sb_length(&sb)), STR_FROM_CSTR("action_point 42")));
+  test_check_true(os_write_file_atomic(path, (const u8 *)sb_get(&sb), sb_length(&sb), 0) == OS_WRITE_OK);
+  FfRoster v6 = {.path = path, .saves = ALLOC_ARRAY(&ta.allocator, FfTownSave, FF_TOWN_ROSTER)};
+  test_check_true(ff_town_roster_parse(&v6, path) == FF_ROSTER_OK && v6.count == 1);
+  test_check_true(!v6.saves[0].skill_bar.slot[0] && v6.saves[0].skill_bar.action_point == 0 && v6.saves[0].character.level == 2);
+  // points past 100 or a slot past the job skills are a damaged file
+  file->characters.items[0].action_point = 101;
+  sb = sb_create(4096, &ta.allocator);
+  hzt_write_file_generated(&sb, &FfRosterFile_typeinfo, file, 7);
+  test_check_true(os_write_file_atomic(path, (const u8 *)sb_get(&sb), sb_length(&sb), 0) == OS_WRITE_OK);
+  test_check_true(ff_town_roster_parse(&v6, path) != FF_ROSTER_OK);
+  tctx_temp_allocator_end(ta);
+  ft_roster_clear(path);
+}
+
+// §7 case 2: at L11 with 28 SP, Clean Hit 0 to 3 costs 3, Brandish 0 to 3 3 and Over Cutter 0 to 1 1 (oracle §13:
+// 28, 25, 22, 21); a rank past dwExpertMax 10, or ranks costing more SP than are held, are refused whole and spend
+// nothing (DPSrvr.cpp:3282-3296)
+void test_ff_town_skill_ranks(void) {
+  local_shared FtSim *s;
+  if (is_main_thread()) {
+    s = ft_create(NULL);
+    ft_client_open(s, 0, 9505u, 9505u);
+  }
+  lane_sync();
+  ft_run(s, 60);
+  if (is_main_thread()) {
+    for (u32 i = 0; i < 3; ++i) test_check_true(ff_job_skills[i].points == 1 && ff_job_skills[i].expert_max == 10);
+    ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfCharacter)->level = 11;
+    ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfProgress)->skill_points = 28;
+  }
+  lane_sync();
+  ft_ask(s, 0, FF_REQ_SKILLS, 3, 0, 0, 0);
+  if (is_main_thread()) test_check_true(FT_SERVER(s, 0, FfProgress)->skill_points == 25 && FT_SERVER(s, 0, FfProgress)->skill[0] == 3);
+  lane_sync();
+  ft_ask(s, 0, FF_REQ_SKILLS, 3, 3, 0, 0);
+  if (is_main_thread()) test_check_true(FT_SERVER(s, 0, FfProgress)->skill_points == 22 && FT_SERVER(s, 0, FfProgress)->skill[1] == 3);
+  lane_sync();
+  ft_ask(s, 0, FF_REQ_SKILLS, 3, 3, 1, 0);
+  if (is_main_thread()) test_check_true(FT_SERVER(s, 0, FfProgress)->skill_points == 21 && FT_SERVER(s, 0, FfProgress)->skill[2] == 1);
+  lane_sync();
+  ft_ask(s, 0, FF_REQ_SKILLS, 10, 3, 1, 0);
+  ft_ask(s, 0, FF_REQ_SKILLS, 11, 3, 1, 0);
+  if (is_main_thread()) {
+    const FfProgress *g = FT_SERVER(s, 0, FfProgress);
+    test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_INVALID && g->skill[0] == 10 && g->skill_points == 14);
+  }
+  lane_sync();
+  ft_ask(s, 0, FF_REQ_SKILLS, 10, 10, 10, 0);
+  if (is_main_thread()) {
+    const FfProgress *g = FT_SERVER(s, 0, FfProgress);
+    test_check_true(g->skill[1] == 3 && g->skill[2] == 1 && g->skill_points == 14 && FT_SERVER(s, 0, FfFeed)->refused);
     ft_destroy(s);
   }
   lane_sync();
