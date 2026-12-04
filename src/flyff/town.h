@@ -2436,14 +2436,16 @@ static u32 ff_town_request(FfTownCtx *x, const FfInput *in) {
     i32 *const stat[FF_STAT_COUNT] = {&g->str, &g->sta, &g->dex, &g->intl};
     const i64 add[FF_STAT_COUNT] = {(i32)in->a, (i32)in->b, (i32)in->c, (i32)in->d};
     if (!ff_stats_spend(&g->stat_points, stat, add)) return FF_TID_INVALID;
-    ff_town_pools(x->p.character, g, x->p.gear, x->p.buffs, false);
+    // OnModifyStatus writes the stats and GP and no pool (DPSrvr.cpp:10390-10409; User.cpp:2405-2415)
+    ff_town_max_hp(x->p.character, g, x->p.gear, x->p.buffs);
     return 0;
   }
   case FF_REQ_SKILLS: {
     const i32 level[FF_TOWN_SKILLS] = {(i32)in->a, (i32)in->b, (i32)in->c, (i32)in->d};
     FfProgress *g = x->p.progress;
     if (!ff_skills_spend(g->skill, &g->skill_points, level, x->p.character->level)) return FF_TID_RESKILLPOINT;
-    ff_town_pools(x->p.character, g, x->p.gear, x->p.buffs, false);
+    // the skill-point transaction writes levels and points, no pool (DPSrvr.cpp:3270-3324)
+    ff_town_max_hp(x->p.character, g, x->p.gear, x->p.buffs);
     return 0;
   }
   // CDPSrvr::OnTutorialState (DPSrvr.cpp:11808-11824): the guide chapter the client reached, which v15 takes on the
@@ -3156,7 +3158,9 @@ ecs_system(ff_town_struck, EcsInOut(FfCharacter), EcsInOut(FfFeed), EcsInOut(FfA
       ff_town_cast_cancel(ecs_sys_get_component_mut(FfCast, i));
       if (!damage) continue;
       if (t->move == FF_MOVE_FORWARD || t->move == FF_MOVE_BACK) t->move = FF_MOVE_STAND;
-      c->hp -= damage;
+      // MinusHP, then EndPVP's SetPointParam(DST_HP) clamps to the maximum (AttackArbiter.cpp:212-225, 687-697;
+      // Mover.cpp:5428-5434; MoverParam.cpp:899-908): HP left over a lower maximum by InitStat comes down to it
+      c->hp = MIN(c->hp - damage, c->max_hp);
       a->save_dirty = true;
       if (c->hp > 0) a->atk_cnt = 1, a->battle_tick = (u32)tick;
       else ff_town_died(a, feed, t, c, ecs_sys_get_component(FfProgress, i), ecs_sys_get_component(FfGear, i),

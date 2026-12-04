@@ -197,6 +197,13 @@ hz_internal EcsEntity ft_own(FtSim *s, u32 k) { return ft_owned(s->c[k].w, 1u, f
 // the server's avatar of client k
 hz_internal EcsEntity ft_avatar(FtSim *s, u32 k) { return ft_owned(s->sw, s->c[k].conn + 1u, false); }
 
+// main lane, setup: avatar k takes every hit a test aims at it; a landed hit clamps HP to the maximum (SetPointParam,
+// MoverParam.cpp:899-908), so both are raised
+hz_internal void ft_hardy(FtSim *s, u32 k) {
+  FfCharacter *c = ecs_component_get_mut(s->sw, ft_avatar(s, k), FfCharacter);
+  c->hp = c->max_hp = 100000;
+}
+
 hz_internal void ft_server_frame(FtSim *s) {
   NetTick first = net_tick_add(s->tick, 1);
   if (is_main_thread()) {
@@ -6768,7 +6775,7 @@ void test_ff_mob_volley(void) {
     due = fm_tick(s) + 2;
     for (u32 k = 0; k < 8; ++k) {
       fm_place(s, k, v3_add(ff_play_start, (v3){0.0f, 0.0f, 20.0f * (f32)k}));
-      ecs_component_get_mut(s->sw, ft_avatar(s, k), FfCharacter)->hp = 100000;
+      ft_hardy(s, k);
       ecs_component_get_mut(s->sw, ft_avatar(s, k), FfAvatar)->atk_cnt = 1;
       before[k] = 100000, seq[k] = FT_SERVER(s, k, FfFeed)->seq;
     }
@@ -6844,7 +6851,7 @@ void test_ff_mob_impact(void) {
   lane_sync();
   for (u32 t = 0; t < 4800 && seen != 3; ++t) {
     if (is_main_thread()) {
-      ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfCharacter)->hp = 100000;
+      ft_hardy(s, 0);
       ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfAvatar)->atk_cnt = 1;
       fm_place(s, 0, v3_add(fm_mob(s, slot)->pos, (v3){1.0f, 0.0f, 0.0f}));
     }
@@ -6897,7 +6904,7 @@ void test_ff_mob_reach(void) {
   fm_anger(s, 0, slot);
   for (u32 pass = 0; pass < 3; ++pass) {
     if (is_main_thread()) {
-      ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfCharacter)->hp = 100000;
+      ft_hardy(s, 0);
       ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfAvatar)->atk_cnt = 1;
       fm_place(s, 0, v3_add(fm_mob(s, slot)->pos, (v3){1.0f, 0.0f, 0.0f}));
       swings = fm_mob(s, slot)->swing_seq, due = 0;
@@ -7249,7 +7256,7 @@ void test_ff_mob_redirect(void) {
     if (is_main_thread()) {
       // setup: chasing A and moving, hurt by B, committed only in pass 2; its next draw 0 except in pass 1
       for (u32 k = 0; k < 2; ++k) {
-        ecs_component_get_mut(s->sw, ft_avatar(s, k), FfCharacter)->hp = 100000;
+        ft_hardy(s, k);
         fm_place(s, k, v3_add(home, (v3){k ? -6.0f : 6.0f, 0.0f, 0.0f}));
       }
       FfMob *m = fm_mob(s, slot);
@@ -7367,7 +7374,7 @@ void test_ff_mob_departed_share(void) {
     v3 at = fm_mob(s, slot)->pos;
     fm_place(s, 0, v3_add(at, (v3){0.0f, 0.0f, 1.0f}));
     fm_place(s, 2, v3_add(at, (v3){-1.0f, 0.0f, 0.0f}));
-    for (u32 k = 1; k < 3; ++k) ecs_component_get_mut(s->sw, ft_avatar(s, k), FfCharacter)->hp = 100000;
+    for (u32 k = 1; k < 3; ++k) ft_hardy(s, k);
     serial = fm_mob(s, slot)->serial, gone = ft_avatar(s, 0);
     // setup: A dealt 100 and B 1, and enough HP is left that C's swings do not kill it
     ft_ledger(s, (i32)slot, gone, 100, ft_avatar(s, 1), 1);
@@ -7833,7 +7840,7 @@ void test_ff_party_attack_mode(void) {
   lane_sync();
   fm_anger(s, 1, slot);
   if (is_main_thread()) {
-    ecs_component_get_mut(s->sw, ft_avatar(s, 1), FfCharacter)->hp = 100000;
+    ft_hardy(s, 1);
     seen = fp_feed_of(s, 1)->seq, struck = false;
   }
   lane_sync();
@@ -9940,6 +9947,10 @@ hz_internal void fj_kill(FtSim *s, u32 k, i32 spec) {
   if (is_main_thread()) {
     mob = ft_mob_resting(s, (u32)spec, FT_SERVER(s, k, FfBody)->pos);
     test_check_true(mob >= 0);
+  }
+  lane_sync();
+  if (mob < 0) return;
+  if (is_main_thread()) {
     ft_skill_calm(s, (u32)mob);
     FfMob *m = fm_mob(s, (u32)mob);
     m->hp = 1, serial = m->serial;
@@ -9950,6 +9961,44 @@ hz_internal void fj_kill(FtSim *s, u32 k, i32 spec) {
   ft_kill(s, k, mob, serial);
   if (is_main_thread()) test_check_true(fm_mob(s, (u32)mob)->state != FF_TOWN_MOB_ALIVE || fm_mob(s, (u32)mob)->serial != serial);
   lane_sync();
+}
+
+// every lane: a resting mob of that spec, a metre off client k, lands one ATK1 on its xRand from dice two ticks on;
+// returns the damage the feed gave, -1 without such a mob
+hz_internal i32 fj_strike(FtSim *s, u32 k, i32 spec, u32 dice) {
+  local_shared i32 mob, dealt;
+  local_shared u32 seq;
+  local_shared NetTick due;
+  if (is_main_thread()) {
+    mob = ft_mob_resting(s, (u32)spec, FT_SERVER(s, k, FfBody)->pos);
+    test_check_true(mob >= 0);
+  }
+  lane_sync();
+  if (mob < 0) return -1;
+  if (is_main_thread()) {
+    EcsEntity e = ft_avatar(s, k);
+    FfMob *m = fm_mob(s, (u32)mob);
+    FfMobBrain *b = fm_brain(s, (u32)mob);
+    fm_place(s, k, v3_add(m->pos, (v3){1.0f, 0.0f, 0.0f}));
+    ecs_component_get_mut(s->sw, e, FfAvatar)->atk_cnt = 1;
+    seq = FT_SERVER(s, k, FfFeed)->seq;
+    due = fm_tick(s) + 2;
+    m->act = FF_TOWN_ACT_IDLE, m->moving = false;
+    b->has_dest = b->arrived = b->returning = false, b->tm_move = INT64_MAX / 2, b->damaged = 0, b->target = 0;
+    b->striking = true, b->strike_tick = due, b->strike_target = e, b->strike_hit = true;
+    b->strike_method = 1, b->dice = dice;
+  }
+  lane_sync();
+  fm_steps(s, 2);
+  if (is_main_thread()) {
+    const FfFeed *f = FT_SERVER(s, k, FfFeed);
+    dealt = 0;
+    for (u32 q = seq; q != f->seq; ++q)
+      if (f->kind[q % FF_TOWN_FEED] == FF_FEED_STRUCK) dealt = f->b[q % FF_TOWN_FEED];
+    test_check_true(fm_brain(s, (u32)mob)->landed_tick == due);
+  }
+  lane_sync();
+  return dealt;
 }
 
 // every lane: client k, set down in front of the NPC, asks it to begin or end the quest; returns the refusal, 0 when
@@ -10000,7 +10049,7 @@ hz_internal void fj_maxima(FtSim *s, u32 k, i32 *hp, i32 *mp, i32 *fp) {
 void test_ff_town_mercenary_job(void) {
   local_shared FtSim *s;
   local_shared u32 bftrn, trn1, trn2, trn3, stone, label, helmet;
-  local_shared i32 aibatt, babari, penya, points, fp;
+  local_shared i32 aibatt, babari, penya, points;
   local_shared FfPlay sheet;
   const CString path = "out/ff_town_mercenary_test.hzt";
   // the private profile must list MI_BABARI (spec 06 §5); without it nothing below can run
@@ -10164,8 +10213,33 @@ void test_ff_town_mercenary_job(void) {
                            &s->c[0].view.said.buffs);
     test_check_true(cstr_equal(ff_play_job(&sheet)->symbol, "JOB_MERCENARY") &&
                     !cstr_equal(ff_play_job(&sheet)->name, ff_job_specs[0].name));
-    // the next pool write, ProcessRecovery's SetPointParam, clamps HP to 288 and raises MP and FP under theirs
-    ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfAvatar)->recovery_at = 0;
+  }
+  lane_sync();
+  // still before any recovery: a refunded point spent on STR writes stats and GP, no pool (OnModifyStatus,
+  // DPSrvr.cpp:10390-10409), so server and owner keep 317 over 288
+  ft_ask(s, 0, FF_REQ_STATS, 1, 0, 0, 0);
+  ft_run(s, 30);
+  if (is_main_thread()) {
+    const FfCharacter *c = FT_SERVER(s, 0, FfCharacter);
+    const FfProgress *g = FT_SERVER(s, 0, FfProgress);
+    test_check_true(g->str == 16 && g->stat_points == 27 && c->hp == 317 && c->max_hp == 288);
+    test_check_true(FT_CLIENT(s, 0, FfCharacter)->hp == 317 && FT_CLIENT(s, 0, FfProgress)->str == 16);
+  }
+  lane_sync();
+  // a small Aibatt hit lands: MinusHP, then SetPointParam clamps what is left to 288 (AttackArbiter.cpp:212-225,
+  // 687-697; MoverParam.cpp:899-908); the feed keeps the hit itself
+  i32 hit = fj_strike(s, 0, aibatt, 0x2905u);
+  if (is_main_thread()) {
+    test_check_true(hit > 0 && hit < 317 - 288 && FT_SERVER(s, 0, FfCharacter)->hp == 288);
+    ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfAvatar)->recovery_at = 1000000;
+  }
+  lane_sync();
+  ft_run(s, 30);
+  if (is_main_thread()) {
+    test_check_true(FT_CLIENT(s, 0, FfCharacter)->hp == 288 && FT_CLIENT(s, 0, FfCharacter)->max_hp == 288);
+    // recovery released: MP and FP rise under the Mercenary maxima
+    FfAvatar *a = ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfAvatar);
+    a->recovery_at = 0, a->atk_cnt = 0;
   }
   lane_sync();
   ft_run(s, 10);
@@ -10174,7 +10248,6 @@ void test_ff_town_mercenary_job(void) {
     const FfProgress *g = FT_SERVER(s, 0, FfProgress);
     test_check_true(c->hp == 288 && g->mp > 71 && g->mp <= 104 && g->fp > 51 && g->fp <= 94);
     ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfAvatar)->recovery_at = 1000000;
-    fp = g->fp;
     ff_town_ask(&s->c[0].asks, FF_REQ_USE, (u32)ft_bag_slot(FT_SERVER(s, 0, FfPurse), helmet), 0, 0, 0);
   }
   lane_sync();
@@ -10184,8 +10257,7 @@ void test_ff_town_mercenary_job(void) {
     test_check_true(FT_SERVER(s, 0, FfGear)->item[ff_item_prop(helmet)->parts] == helmet);
   }
   lane_sync();
-  // a point spent after the change, then the same hand-in again on a fresh input: refused, and InitStat does not rerun
-  ft_ask(s, 0, FF_REQ_STATS, 1, 0, 0, 0);
+  // the same hand-in again on a fresh input: refused, and InitStat does not rerun over the point spent since
   test_check_true(fj_quest(s, 0, FF_REQ_QUEST_END, "MaFl_Hyuit", trn3) != 0);
   if (is_main_thread()) {
     const FfProgress *g = FT_SERVER(s, 0, FfProgress);
@@ -10214,8 +10286,21 @@ void test_ff_town_mercenary_job(void) {
   }
   lane_sync();
   ft_leave(s, 1);
-  // the server stops and starts again on the roster file: the Mercenary, its stats, points, pools, helmet and quest
-  // log come back on the same guest key
+  // setup: the pools full, so no recovery after the restart can move them
+  local_shared i32 kept[4];
+  if (is_main_thread()) {
+    EcsEntity e = ft_avatar(s, 0);
+    FfCharacter *c = ecs_component_get_mut(s->sw, e, FfCharacter);
+    FfProgress *g = ecs_component_get_mut(s->sw, e, FfProgress);
+    ff_town_pools(c, g, FT_SERVER(s, 0, FfGear), FT_SERVER(s, 0, FfBuffs), true);
+    ecs_component_get_mut(s->sw, e, FfAvatar)->save_dirty = true;
+    kept[0] = c->hp, kept[1] = g->mp, kept[2] = g->fp, kept[3] = FT_SERVER(s, 0, FfPurse)->penya;
+    test_check_true(kept[0] == 288 && kept[1] == 104 && kept[2] == 94);
+  }
+  lane_sync();
+  ft_run(s, 10);
+  // the server stops and starts again on the roster file: the Mercenary, its stats, points, pools, rewards, helmet and
+  // quest log come back on the same guest key
   ft_leave(s, 0);
   if (is_main_thread()) {
     ft_destroy(s);
@@ -10228,7 +10313,11 @@ void test_ff_town_mercenary_job(void) {
     const FfCharacter *c = FT_SERVER(s, 0, FfCharacter);
     const FfProgress *g = FT_SERVER(s, 0, FfProgress);
     test_check_true(c->job == FF_JOB_MERCENARY && c->level == 15 && c->max_hp == 288 && c->hp == 288);
-    test_check_true(g->str == 16 && g->sta == 15 && g->stat_points == 27 && g->skill_points == points + 40 && g->fp >= fp);
+    test_check_true(g->str == 16 && g->sta == 15 && g->stat_points == 27 && g->skill_points == points + 40);
+    test_check_true(c->hp == kept[0] && g->mp == kept[1] && g->fp == kept[2] && FT_SERVER(s, 0, FfPurse)->penya == kept[3]);
+    static const char *const rewards[4] = {"II_SYS_SYS_SCR_RECCURENCE", "II_CHR_FOO_COO_BULLHAMS", "II_CHR_POT_DRI_VITALX",
+                                           "II_CHR_SYS_SCR_ACTIVITION"};
+    for (u32 n = 0; n < 4; ++n) test_check_true(ft_bag_count(FT_SERVER(s, 0, FfPurse), ff_item_id((CString)rewards[n])) == 1);
     test_check_true(FT_SERVER(s, 0, FfGear)->item[ff_item_prop(helmet)->parts] == helmet && ft_quest_done(ft_log(s, 0), trn3));
     test_check_true(FT_CLIENT(s, 0, FfCharacter)->job == FF_JOB_MERCENARY);
     const i32 bonus[4] = {0};
@@ -10264,6 +10353,15 @@ void test_ff_town_babari_berserk(void) {
     test_check_true(m->berserk_hp == 10 && m->berserk_mul == 1.5f && m->hp == 2578);
     test_check_true(ff_mob_berserk(m, 271, 2578) == 1.0f && ff_mob_berserk(m, 270, 2578) == 1.5f);
     test_check_true(ff_mob_berserk(m, 2578, 2578) == 1.0f && ff_mob_berserk(m, 1, 2578) == 1.5f);
+    // a level-20 defender, power 200, 150 past defense: blocked to 15, floored to power / 10 = 20, then 1.5 and the
+    // level cosine cos(5 pi / 32) = 0.88192 in one factor, cast once: int(20 x 1.32288) = 26, int(150 x 1.32288) = 198
+    FfFighter d = {.level = 20, .strength = 15, .stamina = 15, .dexterity = 15, .intelligence = 15};
+    u32 flags = 0;
+    test_check_true(ff_mob_dealt_by(m, &d, 200, 150, 80, 1.5f, &flags) == 26 && (flags & FF_AF_BLOCKING));
+    flags = 0;
+    test_check_true(ff_mob_dealt_by(m, &d, 200, 150, 80, 1.0f, &flags) == 17);
+    flags = 0;
+    test_check_true(ff_mob_dealt_by(m, &d, 200, 150, 0, 1.5f, &flags) == 198 && !(flags & FF_AF_BLOCKING));
     s = ft_create(NULL);
     ft_client_open(s, 0, 2904u, 0x2904ull);
   }
@@ -10273,11 +10371,15 @@ void test_ff_town_babari_berserk(void) {
     if (is_main_thread()) {
       if (n == 0) mob = ft_mob_resting(s, (u32)babari, FT_SERVER(s, 0, FfBody)->pos);
       test_check_true(mob >= 0);
+    }
+    lane_sync();
+    if (mob < 0) break;
+    if (is_main_thread()) {
       EcsEntity e = ft_avatar(s, 0);
       FfMob *m = fm_mob(s, (u32)mob);
       FfMobBrain *b = fm_brain(s, (u32)mob);
       fm_place(s, 0, v3_add(m->pos, (v3){1.0f, 0.0f, 0.0f}));
-      ecs_component_get_mut(s->sw, e, FfCharacter)->hp = 100000;
+      ft_hardy(s, 0);
       ecs_component_get_mut(s->sw, e, FfAvatar)->atk_cnt = 1;
       seq = FT_SERVER(s, 0, FfFeed)->seq;
       due = fm_tick(s) + 2;
@@ -10306,7 +10408,7 @@ void test_ff_town_babari_berserk(void) {
   }
   if (is_main_thread()) {
     log_info("Flaris: Babari lands % at 11 percent HP, % at 10 percent", fmt_i32(dealt[0]), fmt_i32(dealt[1]));
-    test_check_true(dealt[0] > 1 && dealt[1] == (i32)(dealt[0] * 1.5f));
+    test_check_true(mob < 0 || (dealt[0] > 1 && dealt[1] == (i32)(dealt[0] * 1.5f)));
     ft_destroy(s);
   }
   lane_sync();
