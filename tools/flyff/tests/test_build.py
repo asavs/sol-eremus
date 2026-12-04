@@ -80,7 +80,7 @@ class BuildDataTests(unittest.TestCase):
         self.assertIn('{2u,"SI_VAG_ONE_BRANDISH",0,1,5,10,0,3,-1,0,"WIDC_CUSTOM3"}', inc)
         self.assertIn('{49u,"SI_ASS_CHEER_HEAPUP",7,1,60,1,20,3600000u,{FF_BDST_STA,-1},{14,0},{"DST_STA",0},'
                       '"MaFl_Helper_ver12",0u}', inc)
-        self.assertIn('{300u,"SI_GEN_EVE_HASTE",2,1,30,1,10,3600000u,{FF_BDST_OTHER,-1},{300,0},{"DST_ATTACKSPEED",0},'
+        self.assertIn('{300u,"SI_GEN_EVE_HASTE",2,1,30,1,10,3600000u,{FF_BDST_ATTACKSPEED,-1},{300,0},{"DST_ATTACKSPEED",0},'
                       '"MaFl_Helper",20u}', inc)
         self.assertIn('{302u,"SI_GEN_EVE_HEAPUP",1,1,30,1,20,3600000u,{FF_BDST_STA,-1},{10,0},{"DST_STA",0},'
                       '"MaFl_Helper",49u}', inc)

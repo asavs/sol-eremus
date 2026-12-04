@@ -294,8 +294,8 @@ static void scene_step(FlyffRuntime *s, AppMemory *memory) {
   }
   if (s->town.buff_request) {
     const FfNpc *buffer = &ff_npcs[s->town.buff_request - 1];
-    // buffs are not server-side yet, so network play casts none
-    if (!s->net) ff_buffs_npc(&s->build.buffs, &s->play, buffer->key, buffer->position, s->focus);
+    if (s->net) ff_town_ask(&s->asks, FF_REQ_NPC_BUFF, s->town.buff_request - 1, 0, 0, 0);
+    else ff_buffs_npc(&s->build.buffs, &s->play, buffer->key, buffer->position, s->focus);
     s->town.buff_request = 0;
   }
   s->report_clock += memory->dt;

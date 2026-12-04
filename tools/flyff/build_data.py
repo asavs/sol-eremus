@@ -13,7 +13,8 @@ from .world import _cstring, _integer
 KINDS = {"JTYPE_BASE": ("dwVagSP", 0), "JTYPE_EXPERT": ("dwExpertSP", 1), "JTYPE_PRO": ("dwProSP", 2)}
 ICONS = {"SI_VAG_ONE_CLEANHIT": "WIDC_CUSTOM2", "SI_VAG_ONE_BRANDISH": "WIDC_CUSTOM3",
          "SI_VAG_ONE_OVERCUTTER": "WIDC_CUSTOM4"}
-DSTS = ["DST_STR", "DST_STA", "DST_DEX", "DST_INT", "DST_HP_MAX", "DST_MP_MAX", "DST_FP_MAX"]
+DSTS = ["DST_STR", "DST_STA", "DST_DEX", "DST_INT", "DST_HP_MAX", "DST_MP_MAX", "DST_FP_MAX", "DST_SPEED", "DST_ATTACKSPEED",
+        "DST_BLOCK_MELEE", "DST_ADJ_HITRATE"]
 CHARACTER_FILES = ("character.inc", "character-etc.inc", "character-school.inc")
 # CDPSrvr::OnNPCBuff (DPSrvr.cpp:11131) skips an event buff while the player holds the matching Assist buff
 EVENT_BLOCKERS = {"SI_GEN_EVE_QUICKSTEP": "SI_ASS_CHEER_QUICKSTEP", "SI_GEN_EVE_HASTE": "SI_ASS_CHEER_HASTE",

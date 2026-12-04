@@ -1161,7 +1161,7 @@ void test_ff_town_roster_damage(void) {
     PlatformFileData f = os_read_file(path, &ta.allocator);
     test_check_true(f.success && f.buffer_len > 64);
     String text = STR(f.buffer, f.buffer_len);
-    test_check_true(str_starts_with(text, STR_FROM_CSTR("type FfRosterFile\nversion 5\n")) &&
+    test_check_true(str_starts_with(text, STR_FROM_CSTR("type FfRosterFile\nversion 6\n")) &&
                     str_contains(text, STR_FROM_CSTR("cooldown_remaining")) && !str_contains(text, STR_FROM_CSTR("connection")) &&
                     !str_contains(text, STR_FROM_CSTR("live ")) && !str_contains(text, STR_FROM_CSTR("open ")) &&
                     !str_contains(text, STR_FROM_CSTR("locked ")));
@@ -1200,7 +1200,7 @@ void test_ff_town_roster_damage(void) {
     os_file_lock_release(&disk.lock);
     preserved = os_read_file(path, &ta.allocator);
     test_check_true(preserved.success && preserved.buffer_len == f.buffer_len && !memcmp(preserved.buffer, f.buffer, f.buffer_len));
-    *version = '5';
+    *version = '6';
     f.buffer[f.buffer_len / 2] ^= 0x5a;
     test_check_true(os_write_file_atomic(path, f.buffer, f.buffer_len, 0) == OS_WRITE_OK);
     s = ft_create(path);
@@ -2442,7 +2442,7 @@ void test_ff_town_chain_substep(void) {
     FfCharacter *c = ecs_component_get_mut(s->sw, e, FfCharacter);
     c->level = 2;
     FfStride *t = ecs_component_get_mut(s->sw, e, FfStride);
-    FfFighter stats = ff_town_gear_fighter(c, FT_SERVER(s, 0, FfProgress), FT_SERVER(s, 0, FfGear));
+    FfFighter stats = ff_town_gear_fighter(c, FT_SERVER(s, 0, FfProgress), FT_SERVER(s, 0, FfGear), FT_SERVER(s, 0, FfBuffs));
     const FfMotionDef *clip = ff_model_motion_def(ff_player_type, ff_player_spec.id, (CString)ff_job_specs[0].attack_motion);
     ff_town_swing_begin(t, FT_SERVER(s, 0, FfBody)->pos, mob->pos, clip, ff_combat_attack_speed(&stats), false);
     t->serial = mob->serial, t->target = slot, t->frame = t->last, t->flags |= FF_STRIDE_SWING_END;
@@ -2920,3 +2920,512 @@ void test_ff_town_lossless(void) {
   }
   lane_sync();
 }
+
+// ---------- NPC buffs: call path 01 (handoffs/call-paths/01-npc-buffs.md §7) ----------
+
+#define FT_BUFF_TICKS 216000u // SetBuffSkill's 3,600,000 ms (character.inc:7020-7028) at 60 ticks a second
+#define FT_HELPER "MaFl_Helper_ver12"
+
+hz_internal u32 ft_tick(FtSim *s) { return ecs_resource_get(s->sw, NetSimTime)->first_tick; }
+
+// every lane: the server's simulation through tick t
+hz_internal void ft_run_to(FtSim *s, u32 t) {
+  local_shared u32 left;
+  for (;;) {
+    if (is_main_thread()) left = t > ft_tick(s) ? t - ft_tick(s) : 0;
+    lane_sync();
+    if (!left) break;
+    ft_run(s, left > 3 ? left - 2 : 1);
+  }
+}
+
+hz_internal u32 ft_buff(CString symbol) {
+  for (i32 i = 0; i < FF_NPC_BUFF_COUNT; ++i)
+    if (cstr_equal((CString)ff_npc_buffs[i].symbol, symbol)) return ff_npc_buffs[i].id;
+  return 0;
+}
+
+static const char *const ft_pang[9] = {"SI_ASS_HEAL_PATIENCE", "SI_ASS_CHEER_QUICKSTEP", "SI_ASS_CHEER_HASTE",
+                                       "SI_ASS_CHEER_CATSREFLEX", "SI_ASS_CHEER_CANNONBALL", "SI_ASS_CHEER_MENTALSIGN",
+                                       "SI_ASS_CHEER_HEAPUP", "SI_ASS_CHEER_BEEFUP", "SI_ASS_CHEER_ACCURACY"};
+
+// the Buff Pang's level-7 rows named, as held buffs
+hz_internal FfBuffs ft_buffs_of(const char *const *symbols, u32 n) {
+  FfBuffs b = {.count = n};
+  for (u32 i = 0; i < n; ++i) b.skill[i] = (u16)ft_buff((CString)symbols[i]), b.level[i] = 7, b.total[i] = FT_BUFF_TICKS;
+  return b;
+}
+
+hz_internal u32 ft_feed_count(const FfFeed *f, u32 since, u32 kind) {
+  u32 n = 0;
+  for (u32 q = MAX(since, f->seq > FF_TOWN_FEED ? f->seq - FF_TOWN_FEED : 0); q < f->seq; ++q) n += f->kind[q % FF_TOWN_FEED] == kind;
+  return n;
+}
+
+// where a mover stands d metres from the npc along a bearing, measured in 3D as IsCloseNpc does
+hz_internal b32 ft_spot_at(i32 npc, f32 bearing, f32 d, v3 *out) {
+  v3 at = ff_npcs[npc].position;
+  for (f32 r = d - 4.0f; r <= d; r += 0.02f) {
+    v3 p = {at.x + r * m_cosf(bearing), 0, at.z + r * m_sinf(bearing)};
+    if (!ft_stand(p, &p.y) || m_absf(v3_length(v3_sub(p, at)) - d) > 0.03f) continue;
+    *out = p;
+    return true;
+  }
+  return false;
+}
+
+// two points d1 and d2 metres from the npc on one bearing, a straight walk from where the client stands and between them
+hz_internal b32 ft_spots(FtSim *s, i32 npc, f32 d1, f32 d2, v3 *a, v3 *b) {
+  v3 from = FT_SERVER(s, 0, FfBody)->pos;
+  for (u32 k = 0; k < 128; ++k) {
+    f32 bearing = (f32)k * M_PI / 64.0f;
+    if (ft_spot_at(npc, bearing, d1, a) && ft_spot_at(npc, bearing, d2, b) && ft_clear(from, *a, true) && ft_clear(*a, *b, true))
+      return true;
+  }
+  return false;
+}
+
+hz_internal f32 ft_npc_distance(FtSim *s, u32 k, i32 npc) { return v3_length(v3_sub(FT_SERVER(s, k, FfBody)->pos, ff_npcs[npc].position)); }
+
+hz_internal FfFighter ft_server_fighter(FtSim *s, u32 k) {
+  return ff_town_gear_fighter(FT_SERVER(s, k, FfCharacter), FT_SERVER(s, k, FfProgress), FT_SERVER(s, k, FfGear), FT_SERVER(s, k, FfBuffs));
+}
+
+// the first tick at or after due on which the avatar's ProcessBuff runs: (tick + phase) % 64 == 0
+hz_internal u32 ft_buff_check(u32 due, u32 phase) {
+  while ((due + phase) % FF_TOWN_BUFF_CHECK) ++due;
+  return due;
+}
+
+// GetAttackSpeed for a Vagrant (propJob.inc:3 fAttackSpeed 75) with a Wooden Sword (propItem.txt:701 fAttackSpeed 0.085),
+// written out from MoverAttack.cpp:156-189; plus is GetAttackSpeedPlusValue(A) (:69-85)
+hz_internal f32 ft_v15_attack_speed(i32 dex, i32 level, f32 plus, i32 haste) {
+  i32 a = (i32)(75.0f + (0.085f * (4.0f * (f32)dex + (f32)level / 8.0f)) - 3.0f);
+  f32 speed = ((50.0f / (200.f - (f32)a)) / 2.0f) + plus;
+  speed += (f32)haste / 1000.0f;
+  return speed;
+}
+
+// the hit rate ff_combat_basic draws against: its first xRand draw r hits while r < rate
+hz_internal i32 ft_hit_rate(FfFighter f, const FfMobSpec *m) {
+  i32 hits = 0, last = -1;
+  for (u32 r = 0; r < 100; ++r) {
+    u32 seed = 0;
+    while ((seed * 1103515245u + 12345u) % 100u != r) ++seed;
+    f.seed = seed;
+    ff_combat_basic(&f, m, false);
+    if (f.flags == FF_AF_MISS) continue;
+    ++hits, last = (i32)r;
+  }
+  return hits == last + 1 ? hits : -1;
+}
+
+// v15's player-against-monster rate (GetAttackResult, MoverAttack.cpp:255-278), truncated, then GetAdjHitRate and the
+// [MIN_HR 20, 96] clamp
+hz_internal i32 ft_v15_hit_rate(i32 dex, i32 level, i32 mob_level, i32 er, i32 adj) {
+  i32 rate = (i32)(((dex * 1.6f) / (f32)(dex + er)) * 1.5f * ((level * 1.2f) / (f32)(level + mob_level)) * 100.0f) + adj;
+  return rate > 96 ? 96 : rate < 20 ? 20 : rate;
+}
+
+hz_internal const FfMobSpec *ft_mob_spec(CString name) {
+  for (i32 i = 0; i < FF_MOB_SPEC_COUNT; ++i)
+    if (cstr_equal(ff_mob_specs[i].name, name)) return &ff_mob_specs[i];
+  return NULL;
+}
+
+// spec 01 tests 3-9 (and oracle group 7's L8 pools) through the server's derived stats: what each buff changes, alone
+// and together, on a fresh level-1 Vagrant with the BASE_VALUE_TBL kit and the Wooden Sword
+hz_internal void ft_buff_formulas(void) {
+  FfTownSave v;
+  ff_town_new(&v);
+  test_check_true(v.gear.item[FF_PARTS_RWEAPON] == ff_item_id("II_WEA_SWO_WOODEN") && v.character.max_hp == 230);
+  for (u32 i = 0; i < 9; ++i) test_check_true(ft_buff((CString)ft_pang[i]) != 0);
+  FfBuffs none = {0}, all = ft_buffs_of(ft_pang, 9), heap = ft_buffs_of(&ft_pang[6], 1), patience = ft_buffs_of(&ft_pang[0], 1);
+  FfBuffs haste = ft_buffs_of(&ft_pang[2], 1), cat = ft_buffs_of(&ft_pang[3], 1), cannon = ft_buffs_of(&ft_pang[4], 1);
+  FfBuffs accuracy = ft_buffs_of(&ft_pang[8], 1);
+  const char *const hc[2] = {"SI_ASS_CHEER_HASTE", "SI_ASS_CHEER_CANNONBALL"}, *const ca[2] = {"SI_ASS_CHEER_CANNONBALL", "SI_ASS_CHEER_ACCURACY"};
+  FfBuffs haste_cannon = ft_buffs_of(hc, 2), cannon_accuracy = ft_buffs_of(ca, 2);
+  i32 hp, mp, fp;
+  // 3: int(0.45 x 0.5 x (1 + STA/50) + STA x 10 + 80) + DST_HP_MAX (MoverParam.cpp:2788-2800, 2856-2875)
+  struct { const FfBuffs *b; i32 hp; } maxima[] = {{&none, 230}, {&heap, 370}, {&patience, 310}, {&all, 450}};
+  for (u32 i = 0; i < ARRAY_SIZE(maxima); ++i) {
+    FfFighter f = ff_town_gear_fighter(&v.character, &v.progress, &v.gear, maxima[i].b);
+    ff_combat_max_pools(&f, &hp, &mp, &fp);
+    test_check_true(hp == maxima[i].hp);
+  }
+  // 4: GetStr..GetInt with all nine
+  FfFighter f = ff_town_gear_fighter(&v.character, &v.progress, &v.gear, &all);
+  test_check_true(ff_fighter_stat(&f, 0) == 22 && ff_fighter_stat(&f, 1) == 29 && ff_fighter_stat(&f, 2) == 22 && ff_fighter_stat(&f, 3) == 22);
+  test_check_true(f.adj_speed == 16 && f.adj_attack_speed == 240 && f.adj_block_melee == 4 && f.adj_hitrate == 7);
+  // 5: A = 77 with no buffs (+0.64 at A/10 = 7), 79 with Cannonball's DEX 22 (+0.64 again)
+  struct { const FfBuffs *b; i32 dex, haste; f32 shown; } swing[] = {
+    {&none, 15, 0, 0.8432520f}, {&haste, 15, 240, 1.0832520f}, {&haste_cannon, 22, 240, 1.0866116f}, {&all, 22, 240, 1.0866116f}};
+  for (u32 i = 0; i < ARRAY_SIZE(swing); ++i) {
+    FfFighter g = ff_town_gear_fighter(&v.character, &v.progress, &v.gear, swing[i].b);
+    f32 want = ft_v15_attack_speed(swing[i].dex, 1, 0.64f, swing[i].haste);
+    test_check_true(ff_combat_attack_speed(&g) == want && m_absf(want - swing[i].shown) < 1e-6f);
+  }
+  // 6: GetSpeed's fSrc + fSrc x 16/100 on MI_MALE's fSpeed 0.1 (propMover.txt:4)
+  test_check_true(ff_player_spec.speed == 0.1f && ff_town_run_speed(&none) == 0.1f);
+  test_check_true(ff_town_run_speed(&all) == 0.1f + 0.1f * (16 / 100.0f) && m_absf(ff_town_run_speed(&all) / 0.1f - 1.16f) < 1e-6f);
+  // 7 and 8: Small Mushpang (propMover.txt:11, level 3, ER 6) and MI_DORIDOMA1 (propMover.txt:31, level 11, ER 18)
+  const FfMobSpec *mush = ft_mob_spec("Small Mushpang");
+  test_check_true(mush && mush->level == 3 && mush->er == 6);
+  if (mush) {
+    FfMobSpec dori = *mush;
+    dori.level = 11, dori.er = 18;
+    struct { const FfMobSpec *m; const FfBuffs *b; i32 dex, adj, want; } hits[] = {
+      {mush, &none, 15, 0, 51}, {mush, &cannon, 22, 0, 56}, {mush, &cannon_accuracy, 22, 7, 63}, {mush, &accuracy, 15, 7, 58},
+      {&dori, &none, 15, 0, 20}, {&dori, &accuracy, 15, 7, 20}};
+    for (u32 i = 0; i < ARRAY_SIZE(hits); ++i) {
+      FfFighter g = ff_town_gear_fighter(&v.character, &v.progress, &v.gear, hits[i].b);
+      i32 got = ft_hit_rate(g, hits[i].m);
+      log_info("Flaris buff hit rate %: % (v15 %)", fmt_u32(i), fmt_i32(got), fmt_i32(hits[i].want));
+      test_check_true(got == hits[i].want && got == ft_v15_hit_rate(hits[i].dex, 1, hits[i].m->level, hits[i].m->er, hits[i].adj));
+    }
+  }
+  // 9: a Small Aibatt's swing at a level-1 Vagrant: nBR = int(15/8 x 0.2 + 1/30 + 4) = 4, and r <= 5 never blocks, so
+  // Cat's Reflex changes no outcome of any roll (GetBlockFactor, MoverAttack.cpp:731-760)
+  test_check_true((i32)((15 / 8.0f) * 0.2f + ((1.0f / (2 * 15.0f) + 0.0f) + 4.0f)) == 4);
+  const FfMobSpec *bat = ft_mob_spec("Small Aibatt");
+  test_check_true(bat && bat->level == 1 && bat->dex == 15);
+  u32 blocked = 0;
+  b32 same = true;
+  for (u32 seed = 1; bat && seed <= 20000; ++seed) {
+    FfFighter plain = ff_town_gear_fighter(&v.character, &v.progress, &v.gear, &none);
+    FfFighter reflex = ff_town_gear_fighter(&v.character, &v.progress, &v.gear, &cat);
+    plain.seed = reflex.seed = seed;
+    i32 a = ff_combat_basic(&plain, bat, true), b = ff_combat_basic(&reflex, bat, true);
+    same = same && a == b && plain.flags == reflex.flags && plain.seed == reflex.seed;
+    blocked += (plain.flags & FF_AF_BLOCKING) != 0;
+  }
+  test_check_true(same && blocked > 0 && cat.count == 1);
+  // the oracle's level 8 (v15-vectors.json buffs.pang.L8): HP/MP/FP 240/67/36, then 462/86/65 with all nine
+  v.character.level = 8;
+  FfFighter l8 = ff_town_gear_fighter(&v.character, &v.progress, &v.gear, &none);
+  ff_combat_max_pools(&l8, &hp, &mp, &fp);
+  test_check_true(hp == 240 && mp == 67 && fp == 36);
+  l8 = ff_town_gear_fighter(&v.character, &v.progress, &v.gear, &all);
+  ff_combat_max_pools(&l8, &hp, &mp, &fp);
+  test_check_true(hp == 462 && mp == 86 && fp == 65);
+}
+
+void test_ff_town_buff_formulas(void) {
+  if (is_main_thread()) ft_buff_formulas();
+  lane_sync();
+}
+
+// spec 01 tests 1-6, 10, 11 and 16 through FfInput: out of reach is silent, at 31.9 m the nine land, the same request
+// twice back to back and once 60,000 ticks on renew the time without adding again, Quickstep runs the mover 1.16 times as
+// far, and all nine expire on the first 64-tick check at or after the renewed clock's end with the hit points above
+// the maximum until their next write
+void test_ff_town_buff_pang(void) {
+  local_shared FtSim *s;
+  local_shared i32 npc;
+  local_shared v3 far, near, ahead, turn;
+  local_shared u32 seq, start, expire;
+  local_shared NetTick run_tick;
+  if (is_main_thread()) {
+    s = ft_create(NULL);
+    ft_client_open(s, 0, 9101u, 0x9101ull);
+    npc = ft_npc(FT_HELPER);
+    test_check_true(npc >= 0 && ff_town_npc_close((u32)npc, FF_MMI_NPC_BUFF, ff_npcs[npc].position));
+  }
+  lane_sync();
+  ft_run(s, 60);
+  ft_walk(s, 0, ft_at_npc(npc));
+  if (is_main_thread()) test_check_true(ft_spots(s, npc, 33.0f, 31.9f, &far, &near));
+  lane_sync();
+  // 1
+  ft_walk(s, 0, far);
+  if (is_main_thread()) {
+    f32 d = ft_npc_distance(s, 0, npc);
+    v3 p = FT_SERVER(s, 0, FfBody)->pos;
+    log_info("Flaris buff: asking % m from the Buff Pang at %,%,% for %,%,%", fmt_f32(d), fmt_f32(p.x), fmt_f32(p.y), fmt_f32(p.z),
+             fmt_f32(far.x), fmt_f32(far.y), fmt_f32(far.z));
+    test_check_true(d > 32.5f && d < 34.0f);
+    seq = FT_SERVER(s, 0, FfFeed)->seq;
+  }
+  lane_sync();
+  ft_ask(s, 0, FF_REQ_NPC_BUFF, (u32)npc, 0, 0, 0);
+  if (is_main_thread()) {
+    const FfFeed *feed = FT_SERVER(s, 0, FfFeed);
+    test_check_true(feed->ack == s->c[0].asks.seq && feed->seq == seq && !feed->refused);
+    test_check_true(FT_SERVER(s, 0, FfBuffs)->count == 0 && FT_CLIENT(s, 0, FfBuffs)->count == 0);
+  }
+  lane_sync();
+  // 2-5
+  ft_walk(s, 0, near);
+  local_shared FfCharacter before;
+  if (is_main_thread()) {
+    f32 d = ft_npc_distance(s, 0, npc);
+    log_info("Flaris buff: asking % m from the Buff Pang", fmt_f32(d));
+    test_check_true(d > 31.0f && d < 32.0f);
+    seq = FT_SERVER(s, 0, FfFeed)->seq;
+    before = *FT_SERVER(s, 0, FfCharacter);
+    test_check_true(before.hp == 230 && before.max_hp == 230);
+  }
+  lane_sync();
+  ft_ask(s, 0, FF_REQ_NPC_BUFF, (u32)npc, 0, 0, 0);
+  if (is_main_thread()) {
+    const FfBuffs *b = FT_SERVER(s, 0, FfBuffs);
+    test_check_true(b->count == 9 && ft_feed_count(FT_SERVER(s, 0, FfFeed), seq, FF_FEED_BUFF) == 9);
+    for (u32 i = 0; i < 9; ++i)
+      test_check_true(b->skill[i] == ft_buff((CString)ft_pang[i]) && b->level[i] == 7 && b->total[i] == FT_BUFF_TICKS && b->start[i] == b->start[0]);
+    test_check_true(memcmp(FT_CLIENT(s, 0, FfBuffs), b, sizeof *b) == 0);
+    const FfCharacter *c = FT_SERVER(s, 0, FfCharacter);
+    test_check_true(c->max_hp == 450 && c->hp == before.hp && FT_CLIENT(s, 0, FfCharacter)->max_hp == 450);
+    FfFighter f = ft_server_fighter(s, 0);
+    test_check_true(ff_fighter_stat(&f, 0) == 22 && ff_fighter_stat(&f, 1) == 29 && ff_fighter_stat(&f, 2) == 22 && ff_fighter_stat(&f, 3) == 22);
+    test_check_true(ff_combat_attack_speed(&f) == ft_v15_attack_speed(22, 1, 0.64f, 240));
+    seq = FT_SERVER(s, 0, FfFeed)->seq;
+    // 16: the same request twice, back to back
+    ff_town_ask(&s->c[0].asks, FF_REQ_NPC_BUFF, (u32)npc, 0, 0, 0);
+    ff_town_ask(&s->c[0].asks, FF_REQ_NPC_BUFF, (u32)npc, 0, 0, 0);
+  }
+  lane_sync();
+  ft_run(s, 30);
+  if (is_main_thread()) {
+    const FfBuffs *b = FT_SERVER(s, 0, FfBuffs);
+    test_check_true(FT_SERVER(s, 0, FfFeed)->seq == seq + 18 && b->count == 9 && FT_SERVER(s, 0, FfCharacter)->max_hp == 450);
+    for (u32 i = 0; i < 9; ++i) test_check_true(b->total[i] == FT_BUFF_TICKS && b->start[i] == b->start[0]);
+    FfFighter f = ft_server_fighter(s, 0);
+    test_check_true(ff_fighter_stat(&f, 0) == 22 && f.adj_speed == 16);
+    start = b->start[0];
+  }
+  lane_sync();
+  // 10: 1,000,000 ms on, 2,600,000 left: max(3,600,000, 2,600,000) and a new clock, nothing added twice
+  ft_run_to(s, start + 60000u);
+  if (is_main_thread()) test_check_true(ff_town_buff_left(FT_SERVER(s, 0, FfBuffs), 0, ft_tick(s)) == FT_BUFF_TICKS - 60000u);
+  lane_sync();
+  ft_ask(s, 0, FF_REQ_NPC_BUFF, (u32)npc, 0, 0, 0);
+  if (is_main_thread()) {
+    const FfBuffs *b = FT_SERVER(s, 0, FfBuffs);
+    test_check_true(b->count == 9 && b->start[0] > start + 60000u && b->total[0] == FT_BUFF_TICKS);
+    FfFighter f = ft_server_fighter(s, 0);
+    test_check_true(ff_fighter_stat(&f, 0) == 22 && ff_fighter_stat(&f, 1) == 29 && FT_SERVER(s, 0, FfCharacter)->max_hp == 450);
+    test_check_true(memcmp(FT_CLIENT(s, 0, FfBuffs), b, sizeof *b) == 0);
+    start = b->start[0];
+    expire = ft_buff_check(start + FT_BUFF_TICKS, FT_SERVER(s, 0, FfAvatar)->buff_phase);
+    test_check_true(expire >= start + FT_BUFF_TICKS && expire <= start + FT_BUFF_TICKS + 63u);
+  }
+  lane_sync();
+  // 6: on the straight, level ground before the start (test_ff_town_motion's)
+  ft_walk(s, 0, ff_play_start);
+  if (is_main_thread()) {
+    v3 at = FT_SERVER(s, 0, FfBody)->pos;
+    ahead = (v3){0};
+    for (i32 d = 0; d < 32 && !ahead.x; ++d) {
+      v3 to = {at.x + 20.0f * m_cosf((f32)d * M_PI / 16.0f), 0, at.z + 20.0f * m_sinf((f32)d * M_PI / 16.0f)};
+      f32 y0, y1;
+      if (ft_clear(at, to, true) && ft_stand(at, &y0) && ft_stand(to, &y1) && m_absf(y1 - y0) < 0.05f) ahead = to;
+    }
+    test_check_true(ahead.x != 0);
+    turn = v3_add(at, v3_scale(v3_sub(ahead, at), 0.05f));
+  }
+  lane_sync();
+  ft_walk(s, 0, turn);
+  if (is_main_thread()) s->c[0].going = false, s->c[0].keys = FF_KEY_AHEAD;
+  lane_sync();
+  ft_run(s, 30);
+  if (is_main_thread()) run_tick = ft_tick(s), ahead = FT_SERVER(s, 0, FfBody)->pos;
+  lane_sync();
+  ft_run(s, 90);
+  if (is_main_thread()) {
+    NetTick last = ft_tick(s);
+    f32 seconds = (f32)((u64)last * 25 / 24 - (u64)run_tick * 25 / 24) * FF_STEP_SECONDS;
+    v3 to = FT_SERVER(s, 0, FfBody)->pos;
+    f32 speed = m_sqrtf((to.x - ahead.x) * (to.x - ahead.x) + (to.z - ahead.z) * (to.z - ahead.z)) / seconds;
+    log_info("Flaris buff: Quickstep runs % m/s", fmt_f32(speed));
+    test_check_true(m_absf(speed - 6.256f * 1.16f) < 0.06f);
+    s->c[0].keys = 0;
+  }
+  lane_sync();
+  // 11: still held one tick before the check, gone on it
+  ft_run_to(s, expire - 1u);
+  if (is_main_thread()) {
+    test_check_true(ft_tick(s) == expire - 1u && FT_SERVER(s, 0, FfBuffs)->count == 9);
+    const FfCharacter *c = FT_SERVER(s, 0, FfCharacter);
+    test_check_true(c->hp == 450 && c->max_hp == 450);
+  }
+  lane_sync();
+  ft_run_to(s, expire);
+  if (is_main_thread()) {
+    test_check_true(ft_tick(s) == expire && FT_SERVER(s, 0, FfBuffs)->count == 0);
+    const FfCharacter *c = FT_SERVER(s, 0, FfCharacter);
+    test_check_true(c->hp == 450 && c->max_hp == 230);
+    FfFighter f = ft_server_fighter(s, 0);
+    test_check_true(ff_fighter_stat(&f, 0) == 15 && ff_fighter_stat(&f, 1) == 15 && ff_fighter_stat(&f, 2) == 15 && ff_fighter_stat(&f, 3) == 15);
+    test_check_true(ff_combat_attack_speed(&f) == ft_v15_attack_speed(15, 1, 0.64f, 0) && ff_town_run_speed(FT_SERVER(s, 0, FfBuffs)) == 0.1f);
+  }
+  lane_sync();
+  ft_run(s, 4 * 60);
+  if (is_main_thread()) {
+    // the standing recovery's SetPointParam clamps them (MoverParam.cpp:892-903)
+    test_check_true(FT_SERVER(s, 0, FfCharacter)->hp == 230 && FT_CLIENT(s, 0, FfCharacter)->hp == 230);
+    test_check_true(FT_CLIENT(s, 0, FfBuffs)->count == 0 && FT_CLIENT(s, 0, FfCharacter)->max_hp == 230);
+    ft_destroy(s);
+  }
+  lane_sync();
+}
+
+// spec 01 tests 12-14: a level-61 character hears nine TID_GAME_NPCBUFF_LEVELLIMIT and gains nothing; with Haste held
+// MaFl_Helper's event Haste is refused (TID_GAME_NPCBUFF_FAILED) and the other three land; death takes every buff
+void test_ff_town_buff_refusals(void) {
+  local_shared FtSim *s;
+  local_shared i32 npc;
+  local_shared v3 near;
+  local_shared u32 seq;
+  local_shared FfCharacter before;
+  if (is_main_thread()) {
+    s = ft_create(NULL);
+    ft_client_open(s, 0, 9201u, 0x9201ull);
+    npc = ft_npc(FT_HELPER);
+    test_check_true(npc >= 0);
+    near = ft_at_npc(npc);
+  }
+  lane_sync();
+  ft_run(s, 60);
+  ft_walk(s, 0, near);
+  if (is_main_thread()) {
+    // setup: level 61, past the rows' 1-60
+    ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfCharacter)->level = 61;
+    seq = FT_SERVER(s, 0, FfFeed)->seq;
+  }
+  lane_sync();
+  ft_run(s, 30);
+  if (is_main_thread()) before = *FT_SERVER(s, 0, FfCharacter);
+  lane_sync();
+  ft_ask(s, 0, FF_REQ_NPC_BUFF, (u32)npc, 0, 0, 0);
+  if (is_main_thread()) {
+    const FfFeed *feed = FT_SERVER(s, 0, FfFeed);
+    test_check_true(feed->seq == seq + 9 && ft_feed_count(feed, seq, FF_FEED_BUFF_LEVEL) == 9);
+    for (u32 i = 0; i < 9; ++i) test_check_true(feed->a[(seq + i) % FF_TOWN_FEED] == ft_buff((CString)ft_pang[i]));
+    test_check_true(FT_SERVER(s, 0, FfBuffs)->count == 0 && FT_CLIENT(s, 0, FfBuffs)->count == 0);
+    test_check_true(memcmp(FT_SERVER(s, 0, FfCharacter), &before, sizeof before) == 0);
+    ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfCharacter)->level = 1;
+    // 13 on the rule: the town spawns no MaFl_Helper, so its rows run for the held Haste as OnNPCBuff would
+    *ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfBuffs) = ft_buffs_of(&ft_pang[2], 1);
+    EcsEntity e = ft_avatar(s, 0);
+    FfTownCtx x = {.p = {.character = ecs_component_get_mut(s->sw, e, FfCharacter), .progress = ecs_component_get_mut(s->sw, e, FfProgress),
+                         .gear = ecs_component_get_mut(s->sw, e, FfGear), .feed = ecs_component_get_mut(s->sw, e, FfFeed),
+                         .buffs = ecs_component_get_mut(s->sw, e, FfBuffs)},
+                   .tick = ft_tick(s)};
+    seq = x.p.feed->seq;
+    ff_town_buff_rows(&x, "MaFl_Helper");
+    test_check_true(ft_feed_count(x.p.feed, seq, FF_FEED_BUFF_FAILED) == 1 && ft_feed_count(x.p.feed, seq, FF_FEED_BUFF) == 3);
+    test_check_true(x.p.buffs->count == 4 && ff_town_buff_held(x.p.buffs, ft_buff("SI_GEN_EVE_QUICKSTEP")) &&
+                    !ff_town_buff_held(x.p.buffs, ft_buff("SI_GEN_EVE_HASTE")));
+    FfFighter f = ft_server_fighter(s, 0);
+    test_check_true(f.adj_speed == 15 && f.adj_sta == 10 && f.adj_hitrate == 10 && f.adj_attack_speed == 240);
+    *x.p.buffs = (FfBuffs){0};
+    ff_town_max_hp(x.p.character, x.p.progress, x.p.gear, x.p.buffs);
+  }
+  lane_sync();
+  // 14
+  ft_ask(s, 0, FF_REQ_NPC_BUFF, (u32)npc, 0, 0, 0);
+  if (is_main_thread()) {
+    test_check_true(FT_SERVER(s, 0, FfBuffs)->count == 9 && FT_SERVER(s, 0, FfCharacter)->max_hp == 450);
+    // setup: the character dies where it stands (the mob's hit is call path 02)
+    ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfCharacter)->hp = 0;
+  }
+  lane_sync();
+  ft_run(s, 30);
+  if (is_main_thread()) {
+    test_check_true(FT_SERVER(s, 0, FfBuffs)->count == 0 && FT_CLIENT(s, 0, FfBuffs)->count == 0);
+    FfFighter f = ft_server_fighter(s, 0);
+    test_check_true(ff_fighter_stat(&f, 0) == 15 && ff_fighter_stat(&f, 1) == 15 && ff_fighter_stat(&f, 2) == 15 && ff_fighter_stat(&f, 3) == 15);
+    test_check_true(FT_SERVER(s, 0, FfCharacter)->max_hp == 230 && FT_CLIENT(s, 0, FfCharacter)->max_hp == 230);
+    ft_destroy(s);
+  }
+  lane_sync();
+}
+
+// spec 01 test 15: a character leaves 600,000 ms after the cast and comes back ten minutes later with 3,000,000 ms
+// (180,000 ticks) still on each buff and its parameters on; again from the roster file after a restart; and the nine
+// expire 180,000 ticks after that return
+void test_ff_town_buff_roster(void) {
+  local_shared FtSim *s;
+  local_shared CString path;
+  local_shared i32 npc;
+  local_shared v3 near;
+  local_shared u32 start, left, expire;
+  const u64 guest = 0x9301ull;
+  if (is_main_thread()) {
+    path = "out/ff_town_buff_roster.hzt";
+    ft_roster_clear(path);
+    s = ft_create(path);
+    ft_client_open(s, 0, 9301u, guest);
+    npc = ft_npc(FT_HELPER);
+    test_check_true(npc >= 0);
+    near = ft_at_npc(npc);
+  }
+  lane_sync();
+  ft_run(s, 60);
+  ft_walk(s, 0, near);
+  ft_ask(s, 0, FF_REQ_NPC_BUFF, (u32)npc, 0, 0, 0);
+  if (is_main_thread()) {
+    test_check_true(FT_SERVER(s, 0, FfBuffs)->count == 9);
+    start = FT_SERVER(s, 0, FfBuffs)->start[0];
+  }
+  lane_sync();
+  ft_run_to(s, start + 36000u - 1u);
+  if (is_main_thread()) ft_client_leave(s, 0);
+  lane_sync();
+  ft_run(s, 2);
+  if (is_main_thread()) {
+    ecs_entity_destroy(s->sw, s->c[0].conn_entity);
+    const FfRoster *r = ecs_resource_get(s->sw, FfRoster);
+    const FfTownSave *v = &r->saves[0];
+    test_check_true(r->count == 1 && !v->live && v->buffs_paused && v->buffs.count == 9);
+    left = v->buffs.total[0];
+    log_info("Flaris buff: % ticks left at the leave", fmt_u32(left));
+    test_check_true(left <= 180000u && left >= 179998u);
+    for (u32 i = 0; i < 9; ++i) test_check_true(v->buffs.total[i] == left);
+  }
+  lane_sync();
+  // ten minutes away
+  ft_run(s, 36000);
+  if (is_main_thread()) ft_client_open(s, 0, 9302u, guest);
+  lane_sync();
+  ft_run(s, 60);
+  if (is_main_thread()) {
+    const FfBuffs *b = FT_SERVER(s, 0, FfBuffs);
+    test_check_true(b->count == 9 && b->total[0] == left && ff_town_buff_left(b, 0, ft_tick(s)) > left - 70u);
+    test_check_true(memcmp(FT_CLIENT(s, 0, FfBuffs), b, sizeof *b) == 0);
+    FfFighter f = ft_server_fighter(s, 0);
+    test_check_true(ff_fighter_stat(&f, 0) == 22 && FT_SERVER(s, 0, FfCharacter)->max_hp == 450);
+  }
+  lane_sync();
+  // the server stops and starts again from the file
+  ft_leave(s, 0);
+  if (is_main_thread()) {
+    left = ecs_resource_get(s->sw, FfRoster)->saves[0].buffs.total[0];
+    ft_destroy(s);
+    s = ft_create(path);
+    ft_client_open(s, 0, 9303u, guest);
+  }
+  lane_sync();
+  ft_run(s, 60);
+  if (is_main_thread()) {
+    const FfBuffs *b = FT_SERVER(s, 0, FfBuffs);
+    test_check_true(b->count == 9 && b->total[0] == left && left > 179800u);
+    test_check_true(memcmp(FT_CLIENT(s, 0, FfBuffs), b, sizeof *b) == 0);
+    FfFighter f = ft_server_fighter(s, 0);
+    test_check_true(ff_fighter_stat(&f, 0) == 22 && ff_fighter_stat(&f, 1) == 29 && FT_SERVER(s, 0, FfCharacter)->max_hp == 450);
+    start = b->start[0];
+    expire = ft_buff_check(start + left, FT_SERVER(s, 0, FfAvatar)->buff_phase);
+  }
+  lane_sync();
+  ft_run_to(s, expire - 1u);
+  if (is_main_thread()) test_check_true(ft_tick(s) == expire - 1u && FT_SERVER(s, 0, FfBuffs)->count == 9);
+  lane_sync();
+  ft_run_to(s, expire);
+  if (is_main_thread()) {
+    test_check_true(FT_SERVER(s, 0, FfBuffs)->count == 0 && FT_SERVER(s, 0, FfCharacter)->max_hp == 230);
+    ft_destroy(s);
+    ft_roster_clear(path);
+  }
+  lane_sync();
+}
+

@@ -120,8 +120,9 @@ static void ff_town_refused(FlyffRuntime *s, u32 tid, i32 op) {
   if (text) ff_hud_message(&s->hud, &s->play, text);
 }
 
-// the server's character over the client's combat state: level, job, sex, experience, stats, points and job skills
-static void ff_town_character(FlyffRuntime *s, const FfCharacter *c, const FfProgress *g) {
+// the server's character over the client's combat state: level, job, sex, experience, stats, points, job skills and
+// what its buffs add; the hit points and their maximum are the server's, above it until their next write included
+static void ff_town_character(FlyffRuntime *s, const FfCharacter *c, const FfProgress *g, const FfBuffs *buffs) {
   FfPlay *p = &s->play;
   p->level = c->level;
   p->job = c->job, p->sex = c->sex, p->assist = c->job == FF_JOB_ASSIST;
@@ -139,7 +140,25 @@ static void ff_town_character(FlyffRuntime *s, const FfCharacter *c, const FfPro
     if (ff_job_skills[i].id == ff_skill_specs[0].id) p->clean_hit = sk->level[i] > 0;
   }
   if (!sk->warning) ff_skills_open(sk, p);
+  FfFighter f = {0};
+  ff_town_buff_params(&f, buffs);
+  p->adj_str = f.adj_str, p->adj_sta = f.adj_sta, p->adj_dex = f.adj_dex, p->adj_int = f.adj_int;
+  p->adj_hp_max = f.adj_hp_max, p->adj_mp_max = f.adj_mp_max, p->adj_fp_max = f.adj_fp_max;
+  p->fighter.adj_speed = f.adj_speed, p->fighter.adj_attack_speed = f.adj_attack_speed;
+  p->fighter.adj_block_melee = f.adj_block_melee, p->fighter.adj_hitrate = f.adj_hitrate;
   ff_play_pools(p, false);
+  p->hp = c->hp, p->max_hp = c->max_hp;
+}
+
+// TID_GAME_NPCBUFF_LEVELLIMIT ("%d %d \"%s\"": its level range and name) and TID_GAME_NPCBUFF_FAILED (DPSrvr.cpp:11141-11173)
+static void ff_town_buff_said(FlyffRuntime *s, u32 kind, u32 skill) {
+  const FfNpcBuff *b = NULL;
+  for (i32 i = 0; i < FF_NPC_BUFF_COUNT && !b; ++i) b = ff_npc_buffs[i].id == skill ? &ff_npc_buffs[i] : NULL;
+  if (!b) return;
+  log_info("Flaris: npc buff % refused (% % %)", fmt_cstr(b->symbol), fmt_cstr(kind == FF_FEED_BUFF_LEVEL ? "level" : "held"),
+           fmt_i32(b->min_level), fmt_i32(b->max_level));
+  ff_hud_message(&s->hud, &s->play, kind == FF_FEED_BUFF_LEVEL ? "Your level is outside this buff's range."
+                                                               : "A stronger buff is already active.");
 }
 
 // main lane: this machine's guest key from its store (IndexedDB in a browser). A missing one is made from the OS's
@@ -285,6 +304,7 @@ static void ff_town_client(FlyffRuntime *s) {
     }
     if (feed->kind[at] == FF_FEED_QUEST)
       log_info("Flaris: server quest % state %", fmt_u32(feed->a[at]), fmt_i32(feed->b[at]));
+    if (feed->kind[at] == FF_FEED_BUFF_LEVEL || feed->kind[at] == FF_FEED_BUFF_FAILED) ff_town_buff_said(s, feed->kind[at], feed->a[at]);
   }
   s->seen.feed_seq = feed->seq;
   // the client shows only what the server holds; a refusal reloads all of it
@@ -300,9 +320,10 @@ static void ff_town_client(FlyffRuntime *s) {
     ff_town_quests_load(&s->quests, log, s->quests.host);
   }
   ff_npc_quest_answer(&s->town, &s->applets, feed);
-  if (refused || memcmp(&s->seen.character, character, sizeof *character) || memcmp(&s->seen.progress, progress, sizeof *progress)) {
-    s->seen.character = *character, s->seen.progress = *progress;
-    ff_town_character(s, character, progress);
+  if (refused || memcmp(&s->seen.character, character, sizeof *character) || memcmp(&s->seen.progress, progress, sizeof *progress) ||
+      memcmp(&s->seen.buffs, &s->seen.said.buffs, sizeof s->seen.buffs)) {
+    s->seen.character = *character, s->seen.progress = *progress, s->seen.buffs = s->seen.said.buffs;
+    ff_town_character(s, character, progress, &s->seen.buffs);
   }
 }
 

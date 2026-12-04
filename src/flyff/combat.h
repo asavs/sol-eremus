@@ -14,6 +14,7 @@ typedef struct FfFighter {
   u32 seed;     // xRand's g_next (xUtil.h:14-23): the caller keeps one stream advancing across swings
   b32 critical; // AF_CRITICAL: the last basic hit rolled a critical (MoverAttack.cpp:1355-1357)
   u32 flags;    // the last hit's ATTACK_INFO::dwAtkFlags (ActionMover.h:27-45)
+  i32 adj_speed, adj_attack_speed, adj_block_melee, adj_hitrate; // DST_SPEED, DST_ATTACKSPEED, DST_BLOCK_MELEE, DST_ADJ_HITRATE
 } FfFighter;
 
 enum {
@@ -81,7 +82,9 @@ static i32 ff_combat_basic(FfFighter *s, const FfMobSpec *m, b32 npc) {
   f32 chance = npc ? (1.5f*h/(h+e))*2*(.5f*la/(la+.3f*ld))*100
                    : (1.6f*h/(h+e))*1.5f*(1.2f*la/(la+ld))*100;
   s->flags = FF_AF_GENERIC;
-  if ((i32)ff_fighter_roll(s,100) >= (i32)m_clampf(chance,20,96)) return s->flags = FF_AF_MISS, 0;
+  // GetAttackResult adds GetAdjHitRate to the truncated rate before the [MIN_HR, 96] clamp (MoverAttack.cpp:273-278)
+  i32 rate = (i32)chance + (npc ? 0 : s->adj_hitrate);
+  if ((i32)ff_fighter_roll(s,100) >= MAX(20, MIN(96, rate))) return s->flags = FF_AF_MISS, 0;
   i32 stat = (i32)((ff_fighter_stat(s,0)-(s->assist ? 10 : 12))*j->weapon + s->level*(s->assist ? 1.2f : 1.1f));
   i32 lo = npc ? m->atk_min : 2*s->weapon_min+stat, hi = npc ? m->atk_max : 2*s->weapon_max+stat;
   i32 crit = npc ? m->dex/10 : (i32)((dex/10)*j->critical);
@@ -106,8 +109,9 @@ static i32 ff_combat_basic(FfFighter *s, const FfMobSpec *m, b32 npc) {
     // GetBlockFactor below 1 marks AF_BLOCKING (PostCalcGeneric, MoverAttack.cpp:1428-1436)
     if (roll >= (npc ? 75 : 95)) d /= 10, s->flags |= FF_AF_BLOCKING;
     else if (roll>5 && npc) {
+      // fAdd floors at 0 before DST_BLOCK_MELEE joins it (GetBlockFactor, MoverAttack.cpp:745-754)
       f32 diff = ld/((ld+la)*15.f)+m_minf(10,(dex+m->dex+2)*(dex-m->dex)/800.f);
-      if (roll < (i32)(dex/8.f*j->block+m_maxf(0,diff))) d=0, s->flags |= FF_AF_BLOCKING;
+      if (roll < (i32)(dex/8.f*j->block+(m_maxf(0,diff)+(f32)s->adj_block_melee))) d=0, s->flags |= FF_AF_BLOCKING;
     } else if (roll>5 && (m->er-ld)/2>roll) d /= 5, s->flags |= FF_AF_BLOCKING;
   }
   // no damage takes the critical and flying flags back (:1451-1455)
@@ -147,6 +151,7 @@ static f32 ff_combat_attack_speed(const FfFighter *s) {
   i32 a = (i32)(j->speed+j->weapon_speed*(4.0f*(f32)ff_fighter_stat(s,2)+(f32)s->level/8.0f)-3.0f);
   if (187.5f <= (f32)a) a = 187;
   f32 speed = 50.0f/(200.f-(f32)a)/2.0f+plus[MAX(0,MIN(17,a/10))];
+  speed += (f32)s->adj_attack_speed/1000.0f;
   return m_clampf(speed,.1f,2);
 }
 

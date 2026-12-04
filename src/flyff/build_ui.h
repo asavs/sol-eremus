@@ -13,7 +13,7 @@
 typedef struct {
   FfStatStage stats;
   FfSkills skills;
-  FfBuffs buffs;
+  FfPlayBuffs buffs;
   b32 character_open, skill_open;
   FfTownAsks *asks; // spending goes to the server, which answers with the character
 } FfBuild;
@@ -257,7 +257,7 @@ static void ff_build_draw(const FfBuild *b, const FfApplets *a, const FfPlay *p)
 // ---------- parity ----------
 
 // player.buffs sorted by symbol and player.buff_remaining_ms, as the client buff window computes them
-static void ff_build_parity_buffs(StringBuilder *sb, const FfBuffs *bs) {
+static void ff_build_parity_buffs(StringBuilder *sb, const FfPlayBuffs *bs) {
   Allocator ta = FF_APPLET_ALLOC();
   i32 *order = ALLOC_ARRAY(&ta, i32, FF_BUFF_MAX);
   for (i32 i = 0; i < bs->count; ++i) {

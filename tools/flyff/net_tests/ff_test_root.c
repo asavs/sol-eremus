@@ -47,4 +47,8 @@ void test_app_register(void) {
   REGISTER_TEST_MULTICORE(test_ff_town_melee_oracle);
   REGISTER_TEST_MULTICORE(test_ff_town_hits);
   REGISTER_TEST_MULTICORE(test_ff_town_lossless);
+  REGISTER_TEST_MULTICORE(test_ff_town_buff_formulas);
+  REGISTER_TEST_MULTICORE(test_ff_town_buff_pang);
+  REGISTER_TEST_MULTICORE(test_ff_town_buff_refusals);
+  REGISTER_TEST_MULTICORE(test_ff_town_buff_roster);
 }
