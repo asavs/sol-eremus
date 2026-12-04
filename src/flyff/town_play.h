@@ -1,11 +1,24 @@
 #pragma once
 
+// CMover::SetDestParamEquip / ResetDestParamEquip (MoverEquip.cpp:2135, :2216) for the stats the sim reads,
+// SumEquipDefenseAbility (MoverParam.cpp:1919) over armor, and the right hand's row, from the gear the server holds;
+// bonus is what the last call added to the stats
+static void ff_town_play_gear(FfPlay *p, i32 bonus[4], const FfItems *items) {
+  FfItemsBonus b = ff_items_bonus(items);
+  i32 *stats[4] = {&p->strength, &p->stamina, &p->dexterity, &p->intelligence};
+  for (i32 k = 0; k < 4; ++k) *stats[k] += b.stat[k] - bonus[k], bonus[k] = b.stat[k];
+  p->adj_def = b.adj_def;
+  p->armor_min = b.armor_min, p->armor_max = b.armor_max;
+  p->weapon_id = items->equip[FF_PARTS_RWEAPON].item;
+  ff_play_weapon(p, b.weapon_min, b.weapon_max, ff_town_hand(&b));
+  p->defense = ff_play_defense(p);
+  ff_play_pools(p, false);
+}
+
 // the server's character over a network client's play state: level, job, experience, stats with the bag's bonus,
 // points, and what its buffs add to the maxima, the attack and the defense; the pools are the server's as they are
 static void ff_town_play_character(FfPlay *p, const i32 bonus[4], const FfCharacter *c, const FfProgress *g, const FfBuffs *buffs) {
   p->level = c->level;
-  // assist is the local sim's knuckle preset: a network character swings the sword hands the server resolves, whatever
-  // its job
   p->job = p->fighter.job = c->job, p->sex = c->sex, p->assist = false;
   p->xp = g->xp;
   p->next_xp = p->level < ff_play_cap(p) ? ff_level_specs[p->level + 1].xp : 0;
@@ -20,7 +33,7 @@ static void ff_town_play_character(FfPlay *p, const i32 bonus[4], const FfCharac
   p->adj_hp_max = f.adj_hp_max, p->adj_mp_max = f.adj_mp_max, p->adj_fp_max = f.adj_fp_max;
   p->fighter.adj_speed = f.adj_speed, p->fighter.adj_attack_speed = f.adj_attack_speed;
   p->fighter.adj_block_melee = f.adj_block_melee, p->fighter.adj_hitrate = f.adj_hitrate;
-  ff_play_weapon(p, p->weapon_min, p->weapon_max);
+  ff_play_attack_range(p);
   p->defense = ff_play_defense(p);
   ff_play_pools(p, false);
   p->hp = c->hp, p->mp = g->mp, p->fp = g->fp, p->max_hp = c->max_hp;

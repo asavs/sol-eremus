@@ -25,6 +25,8 @@ typedef struct {
   i32 handed, limit_level, ability_min, ability_max, exclusive, circle_time;
   b32 permanence;
   u32 ready_ms; // dwSkillReadyType: the cast before the item is used, 0 for none
+  i32 weapon_type, add_skill_min, add_skill_max; // dwWeaponType, nAddSkillMin, nAddSkillMax
+  f32 attack_speed;                              // fAttackSpeed
 } FfItemProp;
 
 // one CMover::m_ShopInventory row: a vendor's tab entry and the stack it sells (Mover.cpp:4591)
@@ -314,10 +316,28 @@ static i32 ff_items_cool_group(const FfItemProp *p) {
 }
 
 // CMover::SetDestParamEquip / ResetDestParamEquip (MoverEquip.cpp:2135, :2216) for STR, STA, DEX, INT and ADJDEF,
-// SumEquipDefenseAbility (MoverParam.cpp:1919) over armor, and the right hand's ability range
+// SumEquipDefenseAbility (MoverParam.cpp:1919) over armor, and the right hand's row
 typedef struct {
   i32 stat[4], adj_def, armor_min, armor_max, weapon_min, weapon_max;
+  i32 weapon_type, add_skill_min, add_skill_max; // dwWeaponType, and an equipped weapon's nAddSkillMin/Max
+  f32 weapon_speed;
 } FfItemsBonus;
+
+// GetActiveHandItemProp (Mover.cpp:2930-2954): the hand's ability, weapon type and speed; only an equipped weapon adds
+// its skill bonus (MoverAttack.cpp:1517-1525)
+static void ff_items_hand(FfItemsBonus *b, const FfItemProp *e, b32 equipped) {
+  if (!e) return;
+  b->weapon_min = e->ability_min, b->weapon_max = e->ability_max, b->weapon_type = e->weapon_type;
+  b->add_skill_min = equipped ? e->add_skill_min : 0, b->add_skill_max = equipped ? e->add_skill_max : 0;
+  b->weapon_speed = e->attack_speed;
+}
+
+// nothing worn: a hand holding nothing is II_WEA_HAN_HAND's
+static FfItemsBonus ff_items_bare(void) {
+  FfItemsBonus b = {0};
+  ff_items_hand(&b, ff_item_prop(FF_II_WEA_HAN_HAND), false);
+  return b;
+}
 
 static void ff_items_part_bonus(FfItemsBonus *b, i32 part, const FfItemProp *e) {
   static const i32 dst[5] = {FF_DST_STR, FF_DST_STA, FF_DST_DEX, FF_DST_INT, FF_DST_ADJDEF};
@@ -326,11 +346,11 @@ static void ff_items_part_bonus(FfItemsBonus *b, i32 part, const FfItemProp *e) 
   for (i32 i = 0; i < 3; ++i)
     for (i32 k = 0; k < 5; ++k)
       if (e->dst[i] == dst[k]) *(k < 4 ? &b->stat[k] : &b->adj_def) += e->adj[i];
-  if (part == FF_PARTS_RWEAPON) b->weapon_min = e->ability_min, b->weapon_max = e->ability_max;
+  if (part == FF_PARTS_RWEAPON) ff_items_hand(b, e, true);
 }
 
 static FfItemsBonus ff_items_bonus(const FfItems *s) {
-  FfItemsBonus b = {0};
+  FfItemsBonus b = ff_items_bare();
   for (i32 part = 0; part < FF_PARTS_MAX; ++part) ff_items_part_bonus(&b, part, ff_item_prop(s->equip[part].item));
   return b;
 }

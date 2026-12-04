@@ -72,9 +72,6 @@ static u32 ff_town_ask(FfTownAsks *q,u32 op,u32 a,u32 b,u32 c,u32 d) { q->op=op,
 // the probe's server acks every request up to acked
 static b32 ff_town_asked(const FfTownAsks *q, u32 seq) { return seq > q->acked; }
 #define ff_hud_message(...) assert(0 && "shop drop must not use a HUD notice")
-#define ff_play_pools(...) ((void)0)
-#define ff_play_defense(...) 0
-#define ff_play_weapon(...) ((void)0)
 static const FfPlayHudRect ff_hud_slots[] = {{0}};
 static FfPlayHudRect ff_hud_box(FfPlayHudRect r,f32 x,f32 y,f32 w,f32 h) {
   return (FfPlayHudRect){r.x+x,r.y+y,w,h,r.anchor};

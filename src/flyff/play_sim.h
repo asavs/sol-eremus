@@ -52,7 +52,7 @@ typedef struct {
       i32 level, strength, stamina, dexterity, intelligence;
       i32 adj_str, adj_sta, adj_dex, adj_int, adj_hp_max, adj_mp_max, adj_fp_max;
       i32 weapon_min, weapon_max, armor_min, armor_max, adj_def;
-      b32 assist;
+      FfHand hand;
       u32 seed;
     };
   };
@@ -60,6 +60,7 @@ typedef struct {
   i32 attack_min, attack_max, defense;
   i64 xp, next_xp, earned_xp;
   b32 clean_hit;
+  b32 assist; // the local sim's Assist training loadout: never a network character's job or hand
   i32 slot_rank[5]; // network play: the learned level of each shortcut's job skill, as the server holds it
   i32 queue_slot;   // network play: the shortcut whose next request starts the Action Slot, 0 none
   b32 bar_running;  // network play: the server runs the Action Slot, whose commands auto-attack never replaces
@@ -150,17 +151,26 @@ static void ff_play_pools(FfPlay *s, b32 refill) {
 // GetJobString's row (MoverParam.cpp:353-359): the job the character sheet and the parity trace name
 static const FfJobSpec *ff_play_job(const FfPlay *s) { return ff_job_spec(s->job); }
 
+// IsBaseJob (MoverParam.cpp:372-375): the Vagrant is etc.inc's one JTYPE_BASE job
+static b32 ff_play_base_job(const FfPlay *s) { return s->job == (i32)ff_job_specs[0].id; }
+
 static i32 ff_play_cap(const FfPlay *s) {
-  return MIN(s->job == (i32)ff_job_specs[0].id ? 15 : 60, FF_LEVEL_SPEC_COUNT-1);
+  return MIN(ff_play_base_job(s) ? 15 : 60, FF_LEVEL_SPEC_COUNT-1);
 }
 
-// CMover::SetDestParamEquip / ResetDestParamEquip for the right hand: a bare hand has no weapon ability
-static void ff_play_weapon(FfPlay *s, i32 lo, i32 hi) {
-  i32 stat = ff_fighter_weapon_atk(&s->fighter, ff_play_stat(s,0));
+// the status window's attack: GetHitMinMax over the active hand (MoverAttack.cpp:424-438)
+static void ff_play_attack_range(FfPlay *s) {
+  i32 stat = ff_fighter_weapon_atk(&s->fighter);
+  s->attack_min = 2*s->weapon_min+stat;
+  s->attack_max = 2*s->weapon_max+stat;
+}
+
+// CMover::SetDestParamEquip / ResetDestParamEquip for the right hand: its ability range and the rest of its row
+static void ff_play_weapon(FfPlay *s, i32 lo, i32 hi, FfHand hand) {
   s->weapon_min = lo;
   s->weapon_max = hi;
-  s->attack_min = 2*lo+stat;
-  s->attack_max = 2*hi+stat;
+  s->hand = hand;
+  ff_play_attack_range(s);
 }
 
 static void ff_play_preset(FfPlay *s, b32 assist) {
@@ -178,11 +188,10 @@ static void ff_play_preset(FfPlay *s, b32 assist) {
   }
   s->xp = s->earned_xp = 0;
   s->weapon_id = ff_job_specs[assist != 0].item_id;
-  s->weapon_min = ff_job_specs[assist != 0].atk_min;
-  s->weapon_max = ff_job_specs[assist != 0].atk_max;
   s->next_xp = s->level < ff_play_cap(s) ? ff_level_specs[s->level+1].xp : 0;
   s->pending_slot = s->target = -1;
-  ff_play_weapon(s, s->weapon_min, s->weapon_max);
+  const FfJobSpec *held = &ff_job_specs[assist != 0];
+  ff_play_weapon(s, held->atk_min, held->atk_max, ff_job_hand(held));
   s->defense = ff_play_defense(s);
   s->player_motion = NULL;
   s->motion_speed = 1;
@@ -705,7 +714,7 @@ static void ff_play_revived(FfPlay *s) {
 static void ff_play_revive(FfPlay *s) {
   if (s->hp>0) return;
   ff_play_revived(s);
-  ff_play_weapon(s, s->weapon_min, s->weapon_max);
+  ff_play_attack_range(s);
   s->defense = ff_play_defense(s);
   s->position = ff_play_revival;
   s->hp = MAX(1,s->max_hp/5);

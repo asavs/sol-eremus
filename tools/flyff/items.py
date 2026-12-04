@@ -52,14 +52,21 @@ def prepare_items(pack):
         # IsItemRedyTime reads 0 and NULL_ID alike as no ready time (Mover.cpp:8579-8583)
         ready = v(f, "dwSkillReadyType")
         ready = 0 if ready in (-1, 0xFFFFFFFF) else ready
+        speed = f.get("dwAttackSpeed")
+        speed = float(speed) if isinstance(speed, (int, float)) else 0.0
         lines.append(
             f"  {{{ident}u,{_cstring(symbol)},{v(f, 'dwItemKind1')}u,{v(f, 'dwItemKind2')}u,{v(f, 'dwItemKind3')}u,"
             f"{job},{v(f, 'dwParts', -1)},{v(f, 'dwItemSex', -1)},{v(f, 'dwItemLV')},{v(f, 'dwCost')}u,{pack_max}u,"
             f"{v(f, 'dwEndurance')}u,{{{','.join(map(str, dst))}}},{{{','.join(map(str, adj))}}},"
             f"{v(f, 'dwSkillReady')}u,{s(v(f, 'dwHanded', -1))},{s(v(f, 'dwLimitLevel1', -1))},"
             f"{s(v(f, 'dwAbilityMin'))},{s(v(f, 'dwAbilityMax'))},{s(v(f, 'dwExclusive', -1))},"
-            f"{s(v(f, 'dwCircleTime', -1))},{1 if v(f, 'bPermanence') == 1 else 0},{ready}u}},")
+            f"{s(v(f, 'dwCircleTime', -1))},{1 if v(f, 'bPermanence') == 1 else 0},{ready}u,"
+            f"{s(v(f, 'dwWeaponType'))},{s(v(f, 'dwAddSkillMin'))},{s(v(f, 'dwAddSkillMax'))},{speed!r}f}},")
     lines.append("};")
+    # GetActiveHandItemProp's empty hand (Mover.cpp:2930-2954)
+    hand = [ident for ident, symbol, _ in item_rows(pack) if symbol == "II_WEA_HAN_HAND"]
+    _need(len(hand) == 1, "propItem has no II_WEA_HAN_HAND")
+    lines.append(f"#define FF_II_WEA_HAN_HAND {hand[0]}u")
     kinds = [k for k in symbols if k.startswith(("IK1_", "IK2_", "IK3_", "DST_", "PARTS_", "SEX_", "JOB_", "HD_"))]
     lines += [f"#define FF_{k} {_value(symbols, k)}" for k in sorted(kinds)
               if k.replace("_", "").isalnum()]

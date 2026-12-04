@@ -410,8 +410,7 @@ static b32 ff_npc_click(FfNpcs *n, FfApplets *a, UISystem *ui, i32 npc, v3 playe
   f32 large = 0;
   for (u32 i = 0; i < def->menu_count && n->menu_count < FF_NPC_MENU_MAX; ++i) {
     const FfNpcMenu *m = &ff_npc_menus[def->first_menu + i];
-    // MMI_GUILDBANKING needs a guild; MMI_ARENA_ENTER needs a job past the base one
-    if (m->id == FF_MMI_GUILDBANKING || (m->id == FF_MMI_ARENA_ENTER && base_job)) continue;
+    if (!ff_npc_menu_shown(m->id, base_job)) continue;
     n->menu_items[n->menu_count++] = (i32)(def->first_menu + i);
     large = m_maxf(large, ff_tut_width(ui, m->caption, ff_tut_strlen(m->caption), 12) + 60);
   }

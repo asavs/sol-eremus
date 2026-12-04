@@ -3238,7 +3238,8 @@ void test_ff_town_melee_oracle(void) {
       b32 inside = true;
       for (u32 seed = 1; seed <= 20000; ++seed) {
         FfFighter f = {.level = want[v].level, .strength = 15, .stamina = 15, .dexterity = 15, .intelligence = 15,
-                       .weapon_min = w->ability_min, .weapon_max = w->ability_max, .seed = seed};
+                       .weapon_min = w->ability_min, .weapon_max = w->ability_max,
+                       .hand = {.weapon_type = w->weapon_type}, .seed = seed};
         i32 d = ff_combat_basic(&f, &ff_mob_specs[0]);
         if (f.flags != FF_AF_GENERIC) continue;
         inside = inside && d >= want[v].lo && d <= want[v].hi;
@@ -3367,7 +3368,7 @@ void test_ff_town_hits(void) {
     };
     for (u32 v = 0; v < ARRAY_SIZE(want); ++v) {
       FfFighter f = {.level = 1, .strength = 15, .stamina = 15, .dexterity = 15, .intelligence = 15, .weapon_min = 12,
-                     .weapon_max = 14, .seed = want[v].seed};
+                     .weapon_max = 14, .hand = {.weapon_type = FF_WT_MELEE_SWD}, .seed = want[v].seed};
       i32 d = ff_combat_basic(&f, &ff_mob_specs[0]);
       test_check_true(d == want[v].damage && f.flags == want[v].flags && f.seed == want[v].after);
     }
@@ -3883,14 +3884,18 @@ void test_ff_town_buff_pang(void) {
       test_check_true(v.row[i]->id == b->skill[i] && v.remaining_ms[i] == (u32)((u64)(b->start[0] + FT_BUFF_TICKS - shown) * 1000 / 60) &&
                       v.remaining_ms[i] > 3590000u && v.remaining_ms[i] <= 3600000u);
     test_check_true(cstr_equal((CString)v.row[2]->name, "Haste") && cstr_equal((CString)v.row[0]->name, "Patience"));
-    // the character panel from the same snapshot: GetStr..GetInt 22/29/22/22, the attack and defense they give, the
-    // server's 230 of 450
+    // the character panel from the same snapshot over the gear it wears: GetStr..GetInt 22/29/22/22, the attack and
+    // defense they give, the server's 230 of 450
     local_shared FfPlay shown_play, plain_play;
-    const i32 bonus[4] = {0};
+    i32 bonus[4] = {0}, plain_bonus[4] = {0};
     FfBuffs none = {0};
+    FfItems worn;
+    ff_town_items_load(&worn, &view->said.purse, &view->said.bank, &view->said.gear);
     shown_play = (FfPlay){.remote = true}, plain_play = (FfPlay){.remote = true};
+    ff_town_play_gear(&shown_play, bonus, &worn);
+    ff_town_play_gear(&plain_play, plain_bonus, &worn);
     ff_town_play_character(&shown_play, bonus, &view->said.character, &view->said.progress, &view->said.buffs);
-    ff_town_play_character(&plain_play, bonus, &view->said.character, &view->said.progress, &none);
+    ff_town_play_character(&plain_play, plain_bonus, &view->said.character, &view->said.progress, &none);
     test_check_true(ff_play_stat(&shown_play, 0) == 22 && ff_play_stat(&shown_play, 1) == 29 && ff_play_stat(&shown_play, 2) == 22 &&
                     ff_play_stat(&shown_play, 3) == 22 && ff_play_stat(&plain_play, 0) == 15);
     log_info("Flaris buff panel: attack %-% defense % (unbuffed %-% %)", fmt_i32(shown_play.attack_min), fmt_i32(shown_play.attack_max),
@@ -4001,7 +4006,7 @@ void test_ff_town_buff_pang(void) {
   lane_sync();
   ft_run(s, 20);
   if (is_main_thread()) {
-    // the client shows the server's pools as they are, through the bag's own refresh of the maxima (ff_item_ui_stats)
+    // the client shows the server's pools as they are, through the bag's own refresh of the maxima (ff_town_play_gear)
     const FfTownSeen *view = &s->c[0].view;
     test_check_true(view->said.buffs.count == 0 && view->said.purse.penya == FT_SERVER(s, 0, FfPurse)->penya);
     local_shared FfPlay shown_play;
@@ -10615,31 +10620,50 @@ void test_ff_town_babari_berserk(void) {
 
 // ---------- ASA-30: the level-15 Assist job change ----------
 
-// main lane: client k's character sheet from its own replicated copy, as the HUD builds it (ff_town_play_character)
+// main lane: client k's character sheet from its own replicated copy, as the client builds it: the gear first
+// (ff_town_play_gear), then the character (ff_town_play_character)
 hz_internal FfPlay fj_sheet(FtSim *s, u32 k) {
-  const i32 bonus[4] = {0};
+  i32 bonus[4] = {0};
+  FfItems items;
   FfPlay p = {.remote = true};
-  ff_town_play_character(&p, bonus, &s->c[k].view.said.character, &s->c[k].view.said.progress, &s->c[k].view.said.buffs);
+  const FfTownSeen *v = &s->c[k].view;
+  ff_town_items_load(&items, &v->said.purse, &v->said.bank, &v->said.gear);
+  ff_town_play_gear(&p, bonus, &items);
+  ff_town_play_character(&p, bonus, &v->said.character, &v->said.progress, &v->said.buffs);
   return p;
+}
+
+// every lane: client k wears the bag's item, or empties its right hand for 0, and lets the snapshot come back
+hz_internal void fj_hold(FtSim *s, u32 k, u32 item) {
+  if (is_main_thread()) {
+    i32 slot = item ? ft_bag_slot(FT_SERVER(s, k, FfPurse), item) : 0;
+    test_check_true(slot >= 0);
+    if (item) ff_town_ask(&s->c[k].asks, FF_REQ_USE, (u32)slot, 0, 0, 0);
+    else ff_town_ask(&s->c[k].asks, FF_REQ_TAKE_OFF, FF_PARTS_RWEAPON, 0, 0, 0);
+  }
+  lane_sync();
+  ft_run(s, 30);
 }
 
 // BFTRN's ten Small Aibatts at Elic, TRN1's five Forforms from Small Mushpang kills to Maki, TRN2's label from Maki to
 // Goripeg and TRN3's Chaner to Kidmen, whose #questEndComplete (mafl_kidmen_8, NpcScript.cpp:8125-8137) makes a level-15
 // Vagrant an Assist with InitStat's stats and points (propQuest.inc:6752-7170). HP over the Assist's lower maximum
-// stays until a pool write; the sword it holds swings with the job's SWD factor and the sword's constants
-// (GetWeaponATK, MoverAttack.cpp:371-375); its defense takes the Assist's factor; the Assist helmet is worn and the
-// Mercenary's refused; all of it survives a server restart from the roster file
+// stays until a pool write; the hand it holds, not its job, picks GetWeaponATK's formula (MoverAttack.cpp:371-404) for
+// the sheet the client shows and the fighter the server swings and casts with; its defense takes the Assist's factor
+// over the worn armor; the Assist helmet is worn and the Mercenary's refused; all of it survives a server restart from
+// the roster file
 void test_ff_town_assist_job(void) {
   local_shared FtSim *s;
-  local_shared u32 bftrn, trn1, trn2, trn3, forform, label, helmet, other;
+  local_shared u32 bftrn, trn1, trn2, trn3, forform, label, helmet, other, sword, overam, plim;
   local_shared i32 aibatt, mushpang, chaner, points;
   local_shared i32 kept[4];
   local_shared b32 ready;
   const CString path = "out/ff_town_assist_test.hzt";
   if (is_main_thread()) {
     trn3 = ff_quest_id("QUEST_VOCASS_TRN3");
-    aibatt = fj_spec(ff_quest_prop(ff_quest_id("QUEST_VOCASS_BFTRN"))->kill_npc[0]);
-    chaner = fj_spec(ff_quest_prop(trn3)->kill_npc[0]);
+    const FfQuestProp *first = ff_quest_prop(ff_quest_id("QUEST_VOCASS_BFTRN")), *last = ff_quest_prop(trn3);
+    aibatt = first ? fj_spec(first->kill_npc[0]) : -1;
+    chaner = last ? fj_spec(last->kill_npc[0]) : -1;
     mushpang = (i32)ft_spec(96);
     // the private profile must list MI_CHANER and MI_MUSHPANG1
     ready = aibatt >= 0 && chaner >= 0 && mushpang < FF_MOB_SPEC_COUNT;
@@ -10655,8 +10679,12 @@ void test_ff_town_assist_job(void) {
     trn2 = ff_quest_id("QUEST_VOCASS_TRN2");
     forform = ff_item_id("II_GEN_GEM_GEM_FORFORM"), label = ff_item_id("II_SYS_SYS_QUE_NTSKILL");
     helmet = ff_item_id("II_ARM_M_ASS_HELMET0101"), other = ff_item_id("II_ARM_M_MER_HELMET0101");
+    sword = ff_item_id("II_WEA_SWO_WOODEN"), overam = ff_item_id("II_WEA_KNU_OVERAM"), plim = ff_item_id("II_WEA_CHEE_PLIM");
     test_check_true(bftrn == 155 && trn1 == 156 && trn2 == 157 && trn3 == 158 && forform && label && helmet && other);
-    test_check_true(cstr_equal(ff_mob_specs[mushpang].name, "Small Mushpang") && ff_mob_specs[chaner].level == 15);
+    test_check_true(sword && overam && plim);
+    // TRN3's target is MI_CHANER, Chaner (defineObj.h:1527)
+    test_check_true(ff_mob_specs[chaner].id == 750 && ff_mob_specs[chaner].level == 15);
+    test_check_true(cstr_equal(ff_mob_specs[mushpang].name, "Small Mushpang"));
   }
   lane_sync();
   ft_run(s, 60);
@@ -10716,6 +10744,8 @@ void test_ff_town_assist_job(void) {
   fj_kill(s, 0, chaner);
   if (is_main_thread()) {
     test_check_true(ft_kills(ft_log(s, 0), trn3) == 1 && FT_SERVER(s, 0, FfCharacter)->job == FF_JOB_VAGRANT);
+    FfPlay vagrant = fj_sheet(s, 0);
+    test_check_true(ff_play_base_job(&vagrant) && !ff_npc_menu_shown(FF_MMI_ARENA_ENTER, ff_play_base_job(&vagrant)));
     EcsEntity e = ft_avatar(s, 0);
     FfCharacter *c = ecs_component_get_mut(s->sw, e, FfCharacter);
     FfProgress *g = ecs_component_get_mut(s->sw, e, FfProgress);
@@ -10743,16 +10773,39 @@ void test_ff_town_assist_job(void) {
     fj_maxima(s, 0, &hp, &mp, &fp);
     test_check_true(hp == 284 && mp == 236 && fp == 81 && c->max_hp == 284);
     test_check_true(c->hp == 317 && g->mp == 71 && g->fp == 51);
-    // the sword swings with SWD 4.5 and the sword's constants: (15 - 12) x 4.5 + 15 x 1.1 = 30
+    // the Wooden Sword it still holds (3-4) swings with SWD 4.5 and the sword's constants: (15 - 12) x 4.5 + 15 x 1.1 = 30
     FfFighter f = ff_town_gear_fighter(c, g, FT_SERVER(s, 0, FfGear), FT_SERVER(s, 0, FfBuffs));
-    test_check_true(ff_fighter_weapon_atk(&f, 15) == 30);
+    test_check_true(f.hand.weapon_type == FF_WT_MELEE_SWD && f.weapon_min == 3 && f.weapon_max == 4);
+    test_check_true(ff_fighter_weapon_atk(&f) == 30);
   }
   lane_sync();
   ft_run(s, 30);
   if (is_main_thread()) {
     test_check_true(FT_CLIENT(s, 0, FfCharacter)->job == FF_JOB_ASSIST && FT_CLIENT(s, 0, FfCharacter)->hp == 317);
+    // the status window over the gear it wears: 2 x 3-4 + 30 (GetHitMinMax, MoverAttack.cpp:424-438)
     FfPlay sheet = fj_sheet(s, 0);
-    test_check_true(cstr_equal(ff_play_job(&sheet)->symbol, "JOB_ASSIST") && !sheet.assist && sheet.attack_min == 30);
+    test_check_true(cstr_equal(ff_play_job(&sheet)->symbol, "JOB_ASSIST") && !sheet.assist);
+    test_check_true(sheet.weapon_id == sword && sheet.attack_min == 36 && sheet.attack_max == 38);
+    // Ray's Arena entry is for a job past the base one, the promoted Assist's (WndWorld.cpp:6671-6676)
+    i32 ray = ft_npc("MaFl_Ray");
+    b32 arena = false;
+    for (u32 m = 0; ray >= 0 && m < ff_npcs[ray].menu_count; ++m)
+      arena = arena || ff_npc_menus[ff_npcs[ray].first_menu + m].id == FF_MMI_ARENA_ENTER;
+    test_check_true(arena && !ff_play_base_job(&sheet) && ff_npc_menu_shown(FF_MMI_ARENA_ENTER, ff_play_base_job(&sheet)));
+  }
+  lane_sync();
+  // its basic swing starts at the Assist's attack speed 70 with the sword's 0.085, on the wire: A = int(70 + 0.085 x
+  // (4 x 15 + 15 / 8) - 3) = 72, 50 / 128 / 2 + 0.64 (GetAttackSpeed, MoverAttack.cpp:156-189)
+  fj_kill(s, 0, aibatt);
+  if (is_main_thread()) {
+    const FfStride *t = &s->c[0].view.said.stride;
+    test_check_true(t->swings > 0 && t->started_speed[(t->swings - 1) % FF_TOWN_SWINGS] == 50.0f / 128.0f / 2.0f + .64f);
+    // setup: attack mode over and the recovery clock held again, which the swing pushed (Mover.cpp:8384-8405)
+    FfAvatar *a = ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfAvatar);
+    a->atk_cnt = 0, a->recovery_at = 1000000;
+  }
+  lane_sync();
+  if (is_main_thread()) {
     // the Mercenary helmet is refused (IsInteriorityJob), the Assist's worn
     ff_town_ask(&s->c[0].asks, FF_REQ_USE, (u32)ft_bag_slot(FT_SERVER(s, 0, FfPurse), other), 0, 0, 0);
   }
@@ -10770,8 +10823,62 @@ void test_ff_town_assist_job(void) {
     test_check_true(FT_SERVER(s, 0, FfCharacter)->hp == 317 && FT_SERVER(s, 0, FfCharacter)->max_hp == 284);
   }
   lane_sync();
-  // five of the refunded points on STA: HP 338 at most, and the Assist's DEF factor 1.2 gives the sheet
-  // (2 x 15 + 20 / 2) / 2.8 - 4 + 6 x 1.2 = 17 where the Vagrant's 1.0 gives 16 (CalcDefenseCore, MoverAttack.cpp:573)
+  // the same Assist changes only its hand (GetActiveHandItemProp, Mover.cpp:2930-2954; GetWeaponATK,
+  // MoverAttack.cpp:371-404; propJob.inc:6; propItem.txt:218,382,518): an Overam knuckle, 2 x 40-42 + (15 - 10) x 5.0 +
+  // 15 x 1.2 = 123-127; a Plim cheerstick, 2 x 40-42 + (15 - 10) x 3.0 + 15 x 1.3 = 114-118; nothing, II_WEA_HAN_HAND's
+  // 1-2 as a staff, 2 x 1-2 + (15 - 10) x 0.8 + 15 x 1.1 = 22-24; the Wooden Sword again, 36-38
+  if (is_main_thread()) {
+    FfPurse *u = ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfPurse);
+    ff_slots_add(ff_town_bag(u), overam, 1, (i32)ff_item_prop(overam)->endurance);
+    ff_slots_add(ff_town_bag(u), plim, 1, (i32)ff_item_prop(plim)->endurance);
+  }
+  lane_sync();
+  {
+    const struct { u32 item; i32 type, ability_min, lo, hi; } hold[] = {
+      {overam, FF_WT_MELEE_KNUCKLE, 40, 123, 127}, {plim, FF_WT_MELEE_STICK, 40, 114, 118},
+      {0, FF_WT_MELEE_STAFF, 1, 22, 24}, {sword, FF_WT_MELEE_SWD, 3, 36, 38},
+    };
+    for (u32 n = 0; n < ARRAY_SIZE(hold); ++n) {
+      fj_hold(s, 0, hold[n].item);
+      if (is_main_thread()) {
+        const FfGear *gear = FT_SERVER(s, 0, FfGear);
+        FfFighter f = ff_town_gear_fighter(FT_SERVER(s, 0, FfCharacter), FT_SERVER(s, 0, FfProgress), gear, FT_SERVER(s, 0, FfBuffs));
+        FfPlay sheet = fj_sheet(s, 0);
+        test_check_true(gear->item[FF_PARTS_RWEAPON] == hold[n].item && FT_SERVER(s, 0, FfCharacter)->job == FF_JOB_ASSIST);
+        test_check_true(f.hand.weapon_type == hold[n].type && f.weapon_min == hold[n].ability_min);
+        test_check_true(2 * f.weapon_min + ff_fighter_weapon_atk(&f) == hold[n].lo);
+        test_check_true(sheet.weapon_id == hold[n].item && sheet.attack_min == hold[n].lo && sheet.attack_max == hold[n].hi);
+      }
+      lane_sync();
+    }
+  }
+  // the hand's own skill bonus reaches the skill range, an equipped weapon's only (MoverAttack.cpp:1517-1525): a Mile
+  // staff's 6 (propItem.txt II_WEA_STA_MILE) lifts Clean Hit's level-1 floor by (5 x 6 x 17) / 13 against the same
+  // ability held bare. Setup: the staff is a Magician's, set straight into a copy of the gear for the formula only
+  if (is_main_thread()) {
+    const FfItemProp *mile = ff_item_prop(ff_item_id("II_WEA_STA_MILE"));
+    test_check_true(mile && mile->add_skill_min == 6 && mile->add_skill_max == 6);
+    FfGear gear = *FT_SERVER(s, 0, FfGear);
+    gear.item[FF_PARTS_RWEAPON] = mile ? mile->id : 0;
+    FfFighter staff = ff_town_gear_fighter(FT_SERVER(s, 0, FfCharacter), FT_SERVER(s, 0, FfProgress), &gear, FT_SERVER(s, 0, FfBuffs));
+    gear.item[FF_PARTS_RWEAPON] = 0;
+    FfFighter bare = ff_town_gear_fighter(FT_SERVER(s, 0, FfCharacter), FT_SERVER(s, 0, FfProgress), &gear, FT_SERVER(s, 0, FfBuffs));
+    test_check_true(staff.hand.add_skill_min == 6 && staff.hand.add_skill_max == 6 && !bare.hand.add_skill_min);
+    test_check_true(bare.weapon_min == 1 && bare.hand.speed == ff_item_prop(FF_II_WEA_HAN_HAND)->attack_speed);
+    FfSkillSpec clean = ff_combat_skill_at(&ff_skill_specs[0], 1);
+    i32 lo, hi, plain_lo, plain_hi;
+    ff_combat_skill_range(&staff, &clean, &lo, &hi);
+    staff.hand.add_skill_min = staff.hand.add_skill_max = 0;
+    ff_combat_skill_range(&staff, &clean, &plain_lo, &plain_hi);
+    test_check_true(clean.rank == 1 && lo > plain_lo && hi > plain_hi);
+    i32 str = ff_fighter_stat(&staff, 0), ref = (i32)(clean.refer / 10.f * str + str / 50.f);
+    test_check_true(lo == ((mile->ability_min + 5 * (clean.min + 6) + ref - 20) * 17) / 13);
+  }
+  lane_sync();
+  // five of the refunded points on STA: HP 338 at most, and the Assist's DEF factor 1.2 gives the core
+  // (2 x 15 + 20 / 2) / 2.8 - 4 + 6 x 1.2 = 17 where the Vagrant's 1.0 gives 16 (CalcDefenseCore, MoverAttack.cpp:573);
+  // the worn boots, gauntlets, suit and Assist helmet add 4-5, 5-7, 8-10 and 51-53 (propItem.txt:40,241,564,878),
+  // 17 + (68 + (75 - 68) / 2) / 4 = 34 on the sheet (SumEquipDefenseAbility, MoverParam.cpp:1919-1946)
   ft_ask(s, 0, FF_REQ_STATS, 0, 5, 0, 0);
   ft_run(s, 30);
   if (is_main_thread()) {
@@ -10779,7 +10886,10 @@ void test_ff_town_assist_job(void) {
     const FfProgress *g = FT_SERVER(s, 0, FfProgress);
     test_check_true(g->sta == 20 && g->stat_points == 23 && c->max_hp == 338 && c->hp == 317);
     FfPlay sheet = fj_sheet(s, 0);
-    test_check_true(sheet.max_hp == 338 && sheet.defense == 17);
+    test_check_true(sheet.max_hp == 338 && sheet.armor_min == 68 && sheet.armor_max == 75 && sheet.defense == 34);
+    FfPlay core = sheet;
+    core.armor_min = core.armor_max = core.adj_def = 0;
+    test_check_true(ff_play_defense(&core) == 17);
     // setup: the pools full, so no recovery after the restart can move them
     EcsEntity e = ft_avatar(s, 0);
     FfCharacter *cm = ecs_component_get_mut(s->sw, e, FfCharacter);
@@ -10810,7 +10920,8 @@ void test_ff_town_assist_job(void) {
     test_check_true(FT_SERVER(s, 0, FfGear)->item[ff_item_prop(helmet)->parts] == helmet && ft_quest_done(ft_log(s, 0), trn3));
     test_check_true(ft_bag_count(u, ff_item_id("II_CHR_REF_REF_HOLD")) == 1 && ft_bag_count(u, other) == 1);
     FfPlay sheet = fj_sheet(s, 0);
-    test_check_true(cstr_equal(ff_play_job(&sheet)->symbol, "JOB_ASSIST") && sheet.defense == 17);
+    test_check_true(cstr_equal(ff_play_job(&sheet)->symbol, "JOB_ASSIST") && sheet.defense == 34);
+    test_check_true(sheet.weapon_id == sword && sheet.attack_min == 36 && sheet.attack_max == 38);
     ft_destroy(s);
     ft_roster_clear(path);
   }
@@ -10819,47 +10930,104 @@ void test_ff_town_assist_job(void) {
 
 // ---------- ASA-30: Mikyel's Quest Office (2000, 2003-2007) and Ssotta's Doridori Sushi (128) ----------
 
-// every lane: client k kills mobs of that spec as fj_kill does, standing on and picking up each drop of the item a kill
-// leaves, until the bag holds want of it; returns the kills it took, max when it never got there
-hz_internal u32 fo_collect(FtSim *s, u32 k, i32 spec, u32 item, i32 want, u32 max) {
+// main lane: the serial of a drop of the item lying in the world, client k's own if mine, else anyone's; 0 when none
+hz_internal u32 fo_ground_of(FtSim *s, u32 k, u32 item, b32 mine) {
+  u32 serial = 0;
+  EcsEntity avatar = ft_avatar(s, k);
+  ecs_query_foreach(ecs_query(s->sw, EcsIn(FfGround)), it) {
+    const FfGround *g = ecs_iter_get_component(&it, FfGround, 0);
+    for (i32 i = 0; i < it.count; i++)
+      if (g[i].serial && g[i].item == item && (!mine || g[i].owner == avatar)) serial = g[i].serial;
+  }
+  return serial;
+}
+
+// every lane: client k kills one mob of that spec as fj_kill does, its bag count of the item before in *before. Setup:
+// the revival guard held over the collector, so the movers its kills and pickups walk it past never land a hit on it
+// (m_nDead, DPSrvr.cpp:1086); the drops, not its survival, are under test; every one of the spec's spawns killed, it
+// waits out the respawn (rgn_time) for the next
+hz_internal void fo_kill(FtSim *s, u32 k, i32 spec, u32 item, i32 *before) {
+  if (is_main_thread())
+    ecs_component_get_mut(s->sw, ft_avatar(s, k), FfAvatar)->guard_until = (u32)fm_tick(s) + 60u * 60u;
+  lane_sync();
+  for (u32 t = 0; t < 120; ++t) {
+    local_shared b32 alive;
+    if (is_main_thread()) alive = ft_mob(s, (u32)spec, FT_SERVER(s, k, FfBody)->pos) >= 0;
+    lane_sync();
+    if (alive) break;
+    ft_run(s, 60);
+  }
+  if (is_main_thread()) *before = ft_bag_count(FT_SERVER(s, k, FfPurse), item);
+  lane_sync();
+  fj_kill(s, k, spec);
+}
+
+// main lane: the collection reached want exactly, or says which spec and item it never got there with
+hz_internal void fo_reached(FtSim *s, u32 k, i32 spec, u32 item, i32 want, u32 kills) {
+  i32 have = ft_bag_count(FT_SERVER(s, k, FfPurse), item);
+  if (have != want)
+    log_error("Flaris office: % of item % held, % wanted, after % kills of spec %", fmt_i32(have), fmt_u32(item),
+              fmt_i32(want), fmt_u32(kills), fmt_i32(spec));
+  test_check_true(have == want);
+}
+
+// every lane: a DropItem's route (Mover.cpp:7740-7747, 7810-7832). Client k kills mobs of that spec until its bag holds
+// want of the item; a kill leaves the bag as it was, and each of its own drops of the item lying in the world goes
+// into the bag only when it picks that one up, the drop gone and the bag up by its amount. Returns the kills
+hz_internal u32 fo_ground(FtSim *s, u32 k, i32 spec, u32 item, i32 want, u32 max) {
+  local_shared i32 before;
+  local_shared b32 done;
   u32 kills = 0;
   for (; kills < max; ++kills) {
-    local_shared b32 done;
     if (is_main_thread()) done = ft_bag_count(FT_SERVER(s, k, FfPurse), item) >= want;
     lane_sync();
     if (done) break;
-    // setup: the revival guard held over the collector, so the movers its kills and pickups walk it past never land a hit
-    // on it (m_nDead, DPSrvr.cpp:1086); the drops, not its survival, are under test
-    if (is_main_thread())
-      ecs_component_get_mut(s->sw, ft_avatar(s, k), FfAvatar)->guard_until = (u32)fm_tick(s) + 60u * 60u;
+    fo_kill(s, k, spec, item, &before);
+    if (is_main_thread()) test_check_true(ft_bag_count(FT_SERVER(s, k, FfPurse), item) == before);
     lane_sync();
-    // every one of the spec's spawns killed: wait out its respawn (rgn_time) for the next
-    for (u32 t = 0; t < 120; ++t) {
-      local_shared b32 alive;
-      if (is_main_thread()) alive = ft_mob(s, (u32)spec, FT_SERVER(s, k, FfBody)->pos) >= 0;
-      lane_sync();
-      if (alive) break;
-      ft_run(s, 60);
-    }
-    fj_kill(s, k, spec);
     for (u32 n = 0; n < 8; ++n) {
       local_shared u32 serial;
+      local_shared i32 amount;
       if (is_main_thread()) {
-        serial = 0;
-        EcsEntity avatar = ft_avatar(s, k);
-        ecs_query_foreach(ecs_query(s->sw, EcsIn(FfGround)), it) {
-          const FfGround *g = ecs_iter_get_component(&it, FfGround, 0);
-          for (i32 i = 0; i < it.count; i++)
-            if (g[i].serial && g[i].item == item && g[i].owner == avatar) serial = g[i].serial;
-        }
-        if (serial && ft_bag_count(FT_SERVER(s, k, FfPurse), item) < want) fm_place(s, k, ft_ground_mut(s, serial)->pos);
-        else serial = 0;
+        before = ft_bag_count(FT_SERVER(s, k, FfPurse), item);
+        serial = before < want ? fo_ground_of(s, k, item, true) : 0;
+        amount = serial ? ft_ground_mut(s, serial)->amount : 0;
+        if (serial) fm_place(s, k, ft_ground_mut(s, serial)->pos);
       }
       lane_sync();
       if (!serial) break;
       ft_pickup_at(s, k, serial, 5.0);
+      if (is_main_thread())
+        test_check_true(!ft_ground_mut(s, serial) && ft_bag_count(FT_SERVER(s, k, FfPurse), item) == before + amount);
+      lane_sync();
     }
   }
+  if (is_main_thread()) fo_reached(s, k, spec, item, want, kills);
+  lane_sync();
+  return kills;
+}
+
+// every lane: a solo QuestItem's route with room in the bag (Mover.cpp:7499-7529). Client k kills mobs of that spec,
+// picking nothing up, until its bag holds want of the item; each kill puts it straight in the bag and never on the
+// ground. Returns the kills
+hz_internal u32 fo_granted(FtSim *s, u32 k, i32 spec, u32 item, i32 want, u32 max) {
+  local_shared i32 before;
+  local_shared b32 done;
+  u32 kills = 0;
+  for (; kills < max; ++kills) {
+    if (is_main_thread()) done = ft_bag_count(FT_SERVER(s, k, FfPurse), item) >= want;
+    lane_sync();
+    if (done) break;
+    fo_kill(s, k, spec, item, &before);
+    ft_run(s, 10);
+    if (is_main_thread()) {
+      i32 have = ft_bag_count(FT_SERVER(s, k, FfPurse), item);
+      test_check_true(!fo_ground_of(s, k, item, false) && (have == before || have == before + 1));
+    }
+    lane_sync();
+  }
+  if (is_main_thread()) fo_reached(s, k, spec, item, want, kills);
+  lane_sync();
   return kills;
 }
 
@@ -10873,11 +11041,11 @@ hz_internal void fo_level(FtSim *s, u32 k, i32 level) {
 }
 
 // Mikyel's request box (propQuest-RequestBox.inc): each is refused one level under its SetBeginCondLevel floor and,
-// under the Vagrant's cap, one over its ceiling; begun at the floor, refused at one item short, then turned in for its
-// SetEndRewardGold, SetEndRewardExp and SetEndRewardItem with the items removed. Every item is a propMoverEx DropItem
-// row picked up off the ground from real kills of the mover that drops it. 2007 (levels 15-19, any first job) runs as a
-// Mercenary: a level-15 Vagrant's experience is held at 0 (MoverParam.cpp:1171-1177), so only an expert job shows its
-// 1200 EXP
+// where the job's cap reaches it, one over its ceiling; begun at the floor, refused one item short, then turned in for
+// its SetEndRewardGold, SetEndRewardExp and SetEndRewardItem with the items removed. Every item is a propMoverEx DropItem
+// row lying on the ground after real kills of the mover that drops it until it is picked up. 2007 (levels 15-19, any
+// first job; RequestBox.inc:689-698) runs as a level-15 Vagrant, whose experience is held at 0 (MoverParam.cpp:
+// 1171-1177) though the Fouth arrive, and as a Mercenary, refused at 20 and paid its 1200 EXP
 void test_ff_town_office_quests(void) {
   static const struct {
     u32 quest;
@@ -10886,13 +11054,15 @@ void test_ff_town_office_quests(void) {
     i32 want, lo, hi, gold, exp;
     const char *reward;
     i32 reward_count, job;
+    u32 client;
   } office[] = {
-    {2000, "II_GEN_GEM_GEM_CHUPIM", 28, 5, 7, 11, 3500, 70, NULL, 0, FF_JOB_VAGRANT},        // Small Pukepuke, 3e8 of 3e9
-    {2003, "II_GEN_GEM_GEM_PEAKYRIND", 524, 7, 8, 11, 4000, 70, NULL, 0, FF_JOB_VAGRANT},    // Small Peakyturtle, 3e8
-    {2004, "II_GEN_GEM_GEM_MOP", 88, 7, 9, 11, 4500, 202, NULL, 0, FF_JOB_VAGRANT},          // Urchin Demian, 3e8
-    {2005, "II_GEN_GEM_GEM_POPORAM", 32, 10, 11, 13, 5500, 194, NULL, 0, FF_JOB_VAGRANT},    // Small Doridoma, 3e8
-    {2006, "II_GEN_GEM_GEM_SLAIN", 36, 10, 13, 15, 0, 1064, "II_GEN_POT_DRI_VITAL400", 20, FF_JOB_VAGRANT}, // Young Lawolf, 3e8
-    {2007, "II_GEN_GEM_GEM_TARINROOT", 60, 12, 15, 19, 0, 1200, "II_GEN_REF_REF_FOUTH", 20, FF_JOB_MERCENARY}, // 1st Class Fefern, 3e8
+    {2000, "II_GEN_GEM_GEM_CHUPIM", 28, 5, 7, 11, 3500, 70, NULL, 0, FF_JOB_VAGRANT, 0},        // Small Pukepuke, 3e8 of 3e9
+    {2003, "II_GEN_GEM_GEM_PEAKYRIND", 524, 7, 8, 11, 4000, 70, NULL, 0, FF_JOB_VAGRANT, 0},    // Small Peakyturtle, 3e8
+    {2004, "II_GEN_GEM_GEM_MOP", 88, 7, 9, 11, 4500, 202, NULL, 0, FF_JOB_VAGRANT, 0},          // Urchin Demian, 3e8
+    {2005, "II_GEN_GEM_GEM_POPORAM", 32, 10, 11, 13, 5500, 194, NULL, 0, FF_JOB_VAGRANT, 0},    // Small Doridoma, 3e8
+    {2006, "II_GEN_GEM_GEM_SLAIN", 36, 10, 13, 15, 0, 1064, "II_GEN_POT_DRI_VITAL400", 20, FF_JOB_VAGRANT, 0}, // Young Lawolf, 3e8
+    {2007, "II_GEN_GEM_GEM_TARINROOT", 60, 12, 15, 19, 0, 1200, "II_GEN_REF_REF_FOUTH", 20, FF_JOB_MERCENARY, 0}, // 1st Class Fefern, 3e8
+    {2007, "II_GEN_GEM_GEM_TARINROOT", 60, 12, 15, 19, 0, 0, "II_GEN_REF_REF_FOUTH", 20, FF_JOB_VAGRANT, 1},
   };
   local_shared FtSim *s;
   local_shared b32 ready;
@@ -10912,53 +11082,55 @@ void test_ff_town_office_quests(void) {
     if (ready) {
       s = ft_create(NULL);
       ft_client_open(s, 0, 3003u, 0x3003ull);
+      ft_client_open(s, 1, 3005u, 0x3005ull);
     }
   }
   lane_sync();
   if (!ready) return;
   ft_run(s, 60);
   for (u32 i = 0; i < ARRAY_SIZE(office); ++i) {
+    u32 k = office[i].client;
+    i32 cap = office[i].job == FF_JOB_VAGRANT ? 15 : FF_LEVEL_SPEC_COUNT - 1;
     if (is_main_thread()) {
       item = ff_item_id((CString)office[i].item), spec = (i32)ft_spec(office[i].mover);
-      ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfCharacter)->job = office[i].job;
-      fo_level(s, 0, office[i].lo - 1);
+      ecs_component_get_mut(s->sw, ft_avatar(s, k), FfCharacter)->job = office[i].job;
+      fo_level(s, k, office[i].lo - 1);
     }
     lane_sync();
-    test_check_true(fj_quest(s, 0, FF_REQ_QUEST_BEGIN, "MaFl_Mikyel", office[i].quest) == FF_TID_QUEST_CONDITION);
-    if (office[i].hi < 15) {
-      if (is_main_thread()) fo_level(s, 0, office[i].hi + 1);
+    test_check_true(fj_quest(s, k, FF_REQ_QUEST_BEGIN, "MaFl_Mikyel", office[i].quest) == FF_TID_QUEST_CONDITION);
+    if (office[i].hi + 1 <= cap) {
+      if (is_main_thread()) fo_level(s, k, office[i].hi + 1);
       lane_sync();
-      test_check_true(fj_quest(s, 0, FF_REQ_QUEST_BEGIN, "MaFl_Mikyel", office[i].quest) == FF_TID_QUEST_CONDITION);
+      test_check_true(fj_quest(s, k, FF_REQ_QUEST_BEGIN, "MaFl_Mikyel", office[i].quest) == FF_TID_QUEST_CONDITION);
     }
     if (is_main_thread()) {
-      test_check_true(fj_state(ft_log(s, 0), office[i].quest) < 0);
-      fo_level(s, 0, office[i].lo);
+      test_check_true(fj_state(ft_log(s, k), office[i].quest) < 0);
+      fo_level(s, k, office[i].lo);
     }
     lane_sync();
-    test_check_true(fj_quest(s, 0, FF_REQ_QUEST_BEGIN, "MaFl_Mikyel", office[i].quest) == 0);
-    u32 kills = fo_collect(s, 0, spec, item, office[i].want - 1, 400);
-    test_check_true(fj_quest(s, 0, FF_REQ_QUEST_END, "MaFl_Mikyel", office[i].quest) == FF_TID_QUEST_CONDITION);
-    kills += fo_collect(s, 0, spec, item, office[i].want, 400);
+    test_check_true(fj_quest(s, k, FF_REQ_QUEST_BEGIN, "MaFl_Mikyel", office[i].quest) == 0);
+    u32 kills = fo_ground(s, k, spec, item, office[i].want - 1, 400);
+    test_check_true(fj_quest(s, k, FF_REQ_QUEST_END, "MaFl_Mikyel", office[i].quest) == FF_TID_QUEST_CONDITION);
+    kills += fo_ground(s, k, spec, item, office[i].want, 400);
     if (is_main_thread()) {
-      const FfPurse *u = FT_SERVER(s, 0, FfPurse);
-      test_check_true(ft_bag_count(u, item) == office[i].want);
+      const FfPurse *u = FT_SERVER(s, k, FfPurse);
       log_info("Flaris office %: % of % after % kills", fmt_u32(office[i].quest), fmt_i32(office[i].want),
                fmt_cstr(office[i].item), fmt_u32(kills));
       // setup: the turn-in level and no experience, so the reward is the only EXP and never levels
-      EcsEntity e = ft_avatar(s, 0);
+      EcsEntity e = ft_avatar(s, k);
       ecs_component_get_mut(s->sw, e, FfCharacter)->level = office[i].lo;
       ecs_component_get_mut(s->sw, e, FfProgress)->xp = 0;
       penya = u->penya;
       reward_before = office[i].reward ? ft_bag_count(u, ff_item_id((CString)office[i].reward)) : 0;
     }
     lane_sync();
-    test_check_true(fj_quest(s, 0, FF_REQ_QUEST_END, "MaFl_Mikyel", office[i].quest) == 0);
+    test_check_true(fj_quest(s, k, FF_REQ_QUEST_END, "MaFl_Mikyel", office[i].quest) == 0);
     if (is_main_thread()) {
-      const FfPurse *u = FT_SERVER(s, 0, FfPurse);
-      const FfProgress *g = FT_SERVER(s, 0, FfProgress);
-      test_check_true(ft_quest_done(ft_log(s, 0), office[i].quest) && !ft_bag_count(u, item));
+      const FfPurse *u = FT_SERVER(s, k, FfPurse);
+      const FfProgress *g = FT_SERVER(s, k, FfProgress);
+      test_check_true(ft_quest_done(ft_log(s, k), office[i].quest) && !ft_bag_count(u, item));
       test_check_true(u->penya == penya + office[i].gold && g->xp == office[i].exp);
-      test_check_true(FT_SERVER(s, 0, FfCharacter)->level == office[i].lo);
+      test_check_true(FT_SERVER(s, k, FfCharacter)->level == office[i].lo);
       if (office[i].reward)
         test_check_true(ft_bag_count(u, ff_item_id((CString)office[i].reward)) == reward_before + office[i].reward_count);
     }
@@ -10968,9 +11140,17 @@ void test_ff_town_office_quests(void) {
   lane_sync();
 }
 
+// main lane: the quest's kill counter in that slot, -1 when it is not in the log
+hz_internal i32 fo_kills(const FfQuestLog *l, u32 quest, u32 slot) {
+  for (u32 i = 0; i < l->count; ++i)
+    if (l->id[i] == quest) return slot ? l->kills1[i] : l->kills0[i];
+  return -1;
+}
+
 // QUEST_DORIVINIG (propQuest.inc:11940-11953): Ssotta's level-10-to-15 collect, refused at level 9; each Small Doridoma
-// kill drops a Dorirind into the bag at 1e9 of 3e9 and each Captain Mushpang a Liquid Mush at 8.5e8 while it runs, and
-// Ssotta takes 12 and 5 with one kill of each for five Doridori Sushi
+// kill puts a Dorirind straight into the bag at 1e9 of 3e9 and each Captain Mushpang a Liquid Mush at 8.5e8 while it
+// runs (QuestItem, Mover.cpp:7499-7529), and Ssotta takes 12 and 5 only once each mover's own kill counter reached its
+// one, for five Doridori Sushi
 void test_ff_town_dorivinig(void) {
   local_shared FtSim *s;
   local_shared u32 quest, rind, mush, sushi;
@@ -10979,11 +11159,13 @@ void test_ff_town_dorivinig(void) {
   if (is_main_thread()) {
     quest = ff_quest_id("QUEST_DORIVINIG");
     const FfQuestProp *q = quest ? ff_quest_prop(quest) : NULL;
-    doridoma = q ? fj_spec(q->kill_npc[0]) : -1, captain = q ? fj_spec(q->kill_npc[1]) : -1;
+    // MI_DORIDOMA1 and MI_MUSHPANG3 (defineObj.h), which the private profile must list
+    doridoma = fj_spec(32), captain = fj_spec(98);
     rind = ff_item_id("II_SYS_SYS_QUE_DORIRIND"), mush = ff_item_id("II_SYS_SYS_QUE_LIQMUSH");
     sushi = ff_item_id("II_GEN_FOO_COO_DORIVINIG");
-    // the private profile must list MI_DORIDOMA1 and MI_MUSHPANG3
-    ready = quest == 128 && doridoma >= 0 && captain >= 0 && rind && mush && sushi;
+    ready = quest == 128 && q && doridoma >= 0 && captain >= 0 && rind && mush && sushi;
+    test_check_true(ready);
+    ready = ready && q->kill_npc[0] == 32 && q->kill_num[0] == 1 && q->kill_npc[1] == 98 && q->kill_num[1] == 1;
     test_check_true(ready);
     if (ready) {
       s = ft_create(NULL);
@@ -10999,13 +11181,29 @@ void test_ff_town_dorivinig(void) {
   if (is_main_thread()) fo_level(s, 0, 10);
   lane_sync();
   test_check_true(fj_quest(s, 0, FF_REQ_QUEST_BEGIN, "MaFl_SsoTta", quest) == 0);
-  u32 kills = fo_collect(s, 0, doridoma, rind, 12, 400);
+  u32 kills = fo_granted(s, 0, doridoma, rind, 12, 400);
+  if (is_main_thread()) {
+    test_check_true(fo_kills(ft_log(s, 0), quest, 0) == 1 && fo_kills(ft_log(s, 0), quest, 1) == 0);
+    // setup: five mushes set into the bag, so only the Captain Mushpang counter stands short
+    FfPurse *u = ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfPurse);
+    ff_slots_add(ff_town_bag(u), mush, 5, (i32)ff_item_prop(mush)->endurance);
+    test_check_true(ft_bag_count(u, mush) == 5);
+  }
+  lane_sync();
   test_check_true(fj_quest(s, 0, FF_REQ_QUEST_END, "MaFl_SsoTta", quest) == FF_TID_QUEST_CONDITION);
-  kills += fo_collect(s, 0, captain, mush, 5, 400);
+  if (is_main_thread()) {
+    FfPurse *u = ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfPurse);
+    test_check_true(ft_bag_count(u, rind) == 12 && ft_bag_count(u, mush) == 5);
+    // setup: those five taken back out, so the kills below bring every mush
+    ff_slots_take(ff_town_bag(u), (u32)ft_bag_slot(u, mush), 5);
+    test_check_true(!ft_bag_count(u, mush));
+  }
+  lane_sync();
+  kills += fo_granted(s, 0, captain, mush, 5, 400);
   if (is_main_thread()) {
     const FfPurse *u = FT_SERVER(s, 0, FfPurse);
     test_check_true(ft_bag_count(u, rind) == 12 && ft_bag_count(u, mush) == 5);
-    test_check_true(ft_kills(ft_log(s, 0), quest) >= 1);
+    test_check_true(fo_kills(ft_log(s, 0), quest, 0) == 1 && fo_kills(ft_log(s, 0), quest, 1) == 1);
     log_info("Flaris Doridori Sushi: 12 rinds and 5 mushes after % kills", fmt_u32(kills));
   }
   lane_sync();

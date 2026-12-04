@@ -87,20 +87,6 @@ static FfItemsWearer ff_item_ui_wearer(FfItemUi *u, FfPlay *p) {
                          .now = u->time};
 }
 
-// CMover::SetDestParamEquip / ResetDestParamEquip (MoverEquip.cpp:2135, :2216) for the stats the sim reads,
-// SumEquipDefenseAbility (MoverParam.cpp:1919) over armor, and the right hand's ability range
-static void ff_item_ui_stats(FfItemUi *u, FfPlay *p) {
-  FfItemsBonus b = ff_items_bonus(&u->items);
-  i32 *stats[4] = {&p->strength, &p->stamina, &p->dexterity, &p->intelligence};
-  for (i32 k = 0; k < 4; ++k) *stats[k] += b.stat[k] - u->bonus[k], u->bonus[k] = b.stat[k];
-  p->adj_def = b.adj_def;
-  p->armor_min = b.armor_min, p->armor_max = b.armor_max;
-  p->weapon_id = u->items.equip[FF_PARTS_RWEAPON].item;
-  ff_play_weapon(p, b.weapon_min, b.weapon_max);
-  p->defense = ff_play_defense(p);
-  ff_play_pools(p, false);
-}
-
 // the panels before the server's first snapshot: an empty bag; the character arrives from ff_town_join
 static void ff_item_ui_start(FfItemUi *u, FfTownAsks *asks) {
   *u = (FfItemUi){.shop_npc = -1, .buy_entry = -1, .sell_slot = -1, .bank_npc = -1, .click_src = FF_ITEM_SRC_NONE, .asks = asks};
