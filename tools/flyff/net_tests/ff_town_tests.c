@@ -3758,6 +3758,17 @@ void test_ff_town_buff_roster_file(void) {
 }
 
 
+// every lane: ticks until the server's avatar starts a swing past the count it had
+hz_internal void ft_swing_started(FtSim *s, u32 swings) {
+  for (u32 n = 0; n < 90; ++n) {
+    local_shared b32 started;
+    ft_run(s, 1);
+    if (is_main_thread()) started = FT_SERVER(s, 0, FfStride)->swings != swings;
+    lane_sync();
+    if (started) break;
+  }
+}
+
 // spec 01 tests 6 and 11 on the consumers, the nine cast through FfInput: ProcessBuff runs before the mover and the
 // swing clock (Mover.cpp:3786-3807, 3862), so on the check tick a running avatar already runs at its own speed, and a
 // running ATKn advances at its own attack speed from where it stands, cursor, hold and markers kept (:3084-3097), and one
@@ -3768,7 +3779,7 @@ void test_ff_town_buff_clocks(void) {
   local_shared FtWitness *w;
   local_shared i32 npc, mob;
   local_shared u32 serial, expire, granted, resumed, held, agree, swings;
-  local_shared u32 compared[2], straddle, chained_plain;
+  local_shared u32 compared[2], straddle;
   local_shared b32 matched;
   local_shared v3 from, to, ahead, turn, track[4];
   local_shared f32 hasted, plain;
@@ -3886,7 +3897,7 @@ void test_ff_town_buff_clocks(void) {
     test_check_true(held >= 15 && agree == held);
   }
   lane_sync();
-  // Haste on an input-started basic attack, then its removal mid-swing and at a chain
+  // Haste on an input-started basic attack, then its removal mid-swing
   ft_walk(s, 0, ft_at_npc(npc));
   ft_ask(s, 0, FF_REQ_NPC_BUFF, (u32)npc, 0, 0, 0);
   if (is_main_thread()) {
@@ -3910,23 +3921,17 @@ void test_ff_town_buff_clocks(void) {
     ff_town_ask(&s->c[0].asks, FF_REQ_ATTACK, (u32)mob, serial, 0, 0);
   }
   lane_sync();
-  for (u32 n = 0; n < 90; ++n) {
-    local_shared b32 started;
-    ft_run(s, 1);
-    if (is_main_thread()) started = FT_SERVER(s, 0, FfStride)->swings != swings;
-    lane_sync();
-    if (started) break;
-  }
+  ft_swing_started(s, swings);
   if (is_main_thread()) {
     const FfStride *t = FT_SERVER(s, 0, FfStride);
     const FfMotionDef *clip = t->clip ? &ff_motion_defs[t->clip - 1] : NULL;
     test_check_true(t->swings == swings + 1 && clip && (t->flags & FF_STRIDE_SWING) && !(t->flags & FF_STRIDE_SWING_SKILL));
     test_check_true(t->started_speed[swings % FF_TOWN_SWINGS] == hasted && clip && t->step == ff_swing_rate(clip->rate, hasted));
-    // setup: the nine end a few ticks into this chain, on a check of phase 7
+    // setup: the nine end a few ticks into this swing, on a check of phase 7
     expire = ft_check_at(ft_tick(s) + 12u, 7);
     FfBuffs *b = ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfBuffs);
     for (u32 i = 0; i < b->count; ++i) b->total[i] = expire - b->start[i];
-    prev = *t, matched = true, compared[0] = compared[1] = 0, straddle = chained_plain = 0;
+    prev = *t, matched = true, compared[0] = compared[1] = 0, straddle = 0;
   }
   lane_sync();
   for (u32 n = 0; n < 400; ++n) {
@@ -3939,10 +3944,8 @@ void test_ff_town_buff_clocks(void) {
       NetTick tick = ft_tick(s);
       const FfStride *t = FT_SERVER(s, 0, FfStride);
       f32 speed = tick < expire ? hasted : plain;
-      if (tick == last + 1u && t->swings != prev.swings)
-        chained_plain += tick >= expire && t->started_speed[(t->swings - 1) % FF_TOWN_SWINGS] == plain,
-        matched = matched && t->started_speed[(t->swings - 1) % FF_TOWN_SWINGS] == speed;
-      else if (tick == last + 1u && (prev.flags & FF_STRIDE_SWING) && !(prev.flags & FF_STRIDE_SWING_SKILL) && t->releases == prev.releases) {
+      if (tick == last + 1u && (prev.flags & FF_STRIDE_SWING) && !(prev.flags & FF_STRIDE_SWING_SKILL) &&
+          t->releases == prev.releases && t->swings == prev.swings) {
         // the server's tick against the clip advanced at this tick's speed from the last tick's state
         FfSwing shadow = ff_town_swing_of(&prev);
         u32 contacts = prev.contacts;
@@ -3950,20 +3953,90 @@ void test_ff_town_buff_clocks(void) {
         for (u32 k = 0; k < ff_town_steps(tick); ++k) ff_swing_step(&shadow, ft_count, &contacts);
         matched = matched && t->frame == shadow.frame && t->old == shadow.old && t->pause == shadow.pause && t->contacts == contacts;
         ++compared[tick >= expire];
-        if (tick == expire) straddle += prev.swings == t->swings && prev.frame > 0 && shadow.active;
+        if (tick == expire) straddle += prev.frame > 0 && shadow.active;
       }
-      if (!(t->flags & FF_STRIDE_SWING) && !s->c[0].asks.count) ff_town_ask(&s->c[0].asks, FF_REQ_ATTACK, (u32)mob, serial, 0, 0);
       prev = *t;
-      done = tick > expire + 60u && chained_plain > 0;
+      done = tick > expire + 30u;
     }
     lane_sync();
     if (done) break;
   }
   if (is_main_thread()) {
-    log_info("Flaris buff clocks: % hasted and % plain ticks against the clip, % across the check, % chained after it",
-             fmt_u32(compared[0]), fmt_u32(compared[1]), fmt_u32(straddle), fmt_u32(chained_plain));
-    test_check_true(matched && compared[0] > 0 && compared[1] > 0 && straddle == 1 && chained_plain > 0);
+    log_info("Flaris buff clocks: % hasted and % plain ticks against the clip, % across the check", fmt_u32(compared[0]),
+             fmt_u32(compared[1]), fmt_u32(straddle));
+    test_check_true(matched && compared[0] > 0 && compared[1] > 0 && straddle == 1);
     test_check_true(FT_SERVER(s, 0, FfBuffs)->count == 0);
+    s->c[0].keys = 0;
+  }
+  lane_sync();
+  // the removal on the very tick ATK1 lets go with the attack key held: ATK2 chains on it at the unbuffed speed. Nothing
+  // else is asked, so the swing that starts is the chain's
+  ft_run(s, 120);
+  ft_walk(s, 0, ft_at_npc(npc));
+  ft_ask(s, 0, FF_REQ_NPC_BUFF, (u32)npc, 0, 0, 0);
+  if (is_main_thread()) {
+    test_check_true(FT_SERVER(s, 0, FfBuffs)->count == 9);
+    to = ft_mob_get(s->sw, (u32)mob)->pos;
+  }
+  lane_sync();
+  ft_walk(s, 0, v3_add(to, (v3){1.0f, 0.0f, 0.0f}));
+  if (is_main_thread()) {
+    const FfStride *t = FT_SERVER(s, 0, FfStride);
+    test_check_true(!(t->flags & FF_STRIDE_SWING) && !s->c[0].asks.count);
+    s->c[0].keys = FF_KEY_CHAIN;
+    swings = t->swings;
+    ff_town_ask(&s->c[0].asks, FF_REQ_ATTACK, (u32)mob, serial, 0, 0);
+  }
+  lane_sync();
+  ft_swing_started(s, swings);
+  if (is_main_thread()) {
+    const FfStride *t = FT_SERVER(s, 0, FfStride);
+    const FfMotionDef *atk1 = ff_model_motion_def(ff_player_type, ff_player_spec.id, (CString)ff_job_specs[0].attack_motion);
+    test_check_true(t->swings == swings + 1 && atk1 && t->clip == (u32)(atk1 - ff_motion_defs) + 1 && t->combo == 0 &&
+                    t->started_speed[swings % FF_TOWN_SWINGS] == hasted);
+    // the tick its release comes at Haste's speed: the clip run forward from this tick's state
+    FfSwing shadow = ff_town_swing_of(t);
+    u32 contacts = t->contacts;
+    expire = ft_tick(s);
+    for (b32 released = false; !released;) {
+      ++expire;
+      for (u32 k = 0; k < ff_town_steps(expire) && !released; ++k) released = ff_swing_step(&shadow, ft_count, &contacts) == FF_SWING_RELEASED;
+    }
+    // setup: this avatar's ProcessBuff falls on that tick, and the nine end on it
+    EcsEntity e = ft_avatar(s, 0);
+    ecs_component_get_mut(s->sw, e, FfAvatar)->buff_phase = (64u - expire % 64u) % 64u;
+    FfBuffs *b = ecs_component_get_mut(s->sw, e, FfBuffs);
+    for (u32 i = 0; i < b->count; ++i) b->total[i] = expire - b->start[i];
+    prev = *t, straddle = 0;
+  }
+  lane_sync();
+  for (u32 n = 0; n < 400; ++n) {
+    local_shared b32 done;
+    ft_run(s, 1);
+    if (is_main_thread()) {
+      NetTick tick = ft_tick(s);
+      const FfStride *t = FT_SERVER(s, 0, FfStride);
+      if (tick + 1u == expire) {
+        // one tick before: ATK1 still runs at Haste's speed and the nine are held
+        test_check_true(t->swings == swings + 1 && t->combo == 0 && t->clip == prev.clip && FT_SERVER(s, 0, FfBuffs)->count == 9);
+        straddle |= 1;
+      }
+      if (tick == expire) {
+        const FfMotionDef *atk2 = ff_model_motion_def(ff_player_type, ff_player_spec.id, (CString)ff_job_specs[0].attack2_motion);
+        log_info("Flaris buff clocks: ATK1 lets go on %: combo %, swings %, ATK2 at % (Haste %)", fmt_u32(tick), fmt_i32(t->combo),
+                 fmt_u32(t->swings), fmt_f32(t->started_speed[(t->swings - 1) % FF_TOWN_SWINGS]), fmt_f32(hasted));
+        test_check_true(FT_SERVER(s, 0, FfBuffs)->count == 0 && !s->c[0].asks.count && t->releases == prev.releases + 1);
+        test_check_true(t->swings == swings + 2 && t->combo == 1 && atk2 && t->clip == (u32)(atk2 - ff_motion_defs) + 1);
+        test_check_true(t->started_speed[(swings + 1) % FF_TOWN_SWINGS] == plain && t->step == ff_swing_rate(atk2->rate, plain));
+        straddle |= 2;
+      }
+      done = tick >= expire;
+    }
+    lane_sync();
+    if (done) break;
+  }
+  if (is_main_thread()) {
+    test_check_true(straddle == 3);
     s->c[0].keys = 0;
     ft_destroy(s);
   }
