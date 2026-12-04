@@ -2079,8 +2079,19 @@ void test_ff_town_share_range(void) {
   lane_sync();
   ft_walk(s, 0, v3_add(at, (v3){1.0f, 0.0f, 0.0f}));
   ft_walk(s, 1, v3_add(at, (v3){-1.0f, 0.0f, 0.0f}));
-  // the first hit makes the near avatar its target, so it stays put while the other walks off
-  ft_ask(s, 0, FF_REQ_ATTACK, (u32)mob, serial, 0, 0);
+  // the first hit that lands makes the near avatar its target, so it stays put while the other walks off; a miss would
+  // leave the other's hits to make it the target, and the mob would follow it out of the near one's reach
+  for (u32 swing = 0; swing < 40; ++swing) {
+    local_shared b32 landed;
+    if (is_main_thread()) {
+      const FfMobEnemies *e = ecs_component_get(s->sw, ecs_resource_get(s->sw, FfTownMobs)->entity[mob], FfMobEnemies);
+      landed = false;
+      for (u32 j = 0; j < FF_TOWN_ENEMIES; ++j) landed |= e->enemy[j] == ft_avatar(s, 0) && e->hit[j] > 0;
+    }
+    lane_sync();
+    if (landed) break;
+    ft_ask(s, 0, FF_REQ_ATTACK, (u32)mob, serial, 0, 0);
+  }
   for (u32 swing = 0; swing < 200; ++swing) {
     local_shared b32 more;
     if (is_main_thread()) more = ft_mob_get(s->sw, (u32)mob)->hp * 4 > ft_mob_get(s->sw, (u32)mob)->max_hp;
@@ -6721,6 +6732,9 @@ void test_ff_mob_death_credit(void) {
     const FfCharacter *c = FT_SERVER(s, 0, FfCharacter);
     xp_a = g->xp = ff_town_next_xp(c) - 1, level_a = c->level;
     seq_a = FT_SERVER(s, 0, FfFeed)->seq, seq_b = FT_SERVER(s, 1, FfFeed)->seq;
+    // setup: B a metre from the mob wherever its walk back left it, and outliving the blows its swings draw
+    fm_place(s, 1, v3_add(fm_mob(s, slot)->pos, (v3){-1.0f, 0.0f, 0.0f}));
+    ecs_component_get_mut(s->sw, ft_avatar(s, 1), FfCharacter)->hp = 100000;
   }
   lane_sync();
   ft_kill(s, 1, (i32)slot, serial);
@@ -7387,9 +7401,13 @@ void test_ff_mob_departed_share(void) {
   }
   if (is_main_thread()) {
     const FfMobEnemies *e = ecs_component_get(s->sw, ecs_resource_get(s->sw, FfTownMobs)->entity[slot], FfMobEnemies);
-    hit_c = e->hit[0];
-    test_check_true(hit_c > 0 && e->enemy[0] == ft_avatar(s, 2) && e->enemy[1] == ft_avatar(s, 1) && e->hit[1] == 1);
-    test_check_true(e->total == 1 + hit_c && fm_mob(s, slot)->state == FF_TOWN_MOB_ALIVE);
+    test_check_true(e->hit[0] > 0 && e->enemy[0] == ft_avatar(s, 2) && e->enemy[1] == ft_avatar(s, 1) && e->hit[1] == 1);
+    test_check_true(e->total == 1 + e->hit[0] && fm_mob(s, slot)->state == FF_TOWN_MOB_ALIVE);
+    // setup: C's landed hit counted as 2 whatever its roll, so B's 2 of 4, C's 2 of 4 and C's stale 2 of 1004 each give
+    // a different whole EXP (1, 1, 0); a roll of 1 would make C's share and the stale one both 0
+    FfMobEnemies *w = ecs_component_get_mut(s->sw, ecs_resource_get(s->sw, FfTownMobs)->entity[slot], FfMobEnemies);
+    w->total += 2 - w->hit[0], w->hit[0] = 2;
+    hit_c = 2;
     seq_b = FT_SERVER(s, 1, FfFeed)->seq, seq_c = FT_SERVER(s, 2, FfFeed)->seq;
     level_b = FT_SERVER(s, 1, FfCharacter)->level, level_c = FT_SERVER(s, 2, FfCharacter)->level;
     alive = true;
@@ -7415,7 +7433,7 @@ void test_ff_mob_departed_share(void) {
     i64 b = ft_exp_share(m->xp, 2, 2 + hit_c, level_b, m->level, ff_level_specs[level_b].cap);
     i64 c = ft_exp_share(m->xp, hit_c, 2 + hit_c, level_c, m->level, ff_level_specs[level_c].cap);
     i64 stale = ft_exp_share(m->xp, hit_c, 1002 + hit_c, level_c, m->level, ff_level_specs[level_c].cap);
-    test_check_true(c != stale);
+    test_check_true(b == 1 && c == 1 && stale == 0);
     test_check_true(fm_feed_sum(FT_SERVER(s, 1, FfFeed), seq_b, FF_FEED_EXP) == (i32)b);
     test_check_true(fm_feed_sum(FT_SERVER(s, 2, FfFeed), seq_c, FF_FEED_EXP) == (i32)c);
     ft_destroy(s);
