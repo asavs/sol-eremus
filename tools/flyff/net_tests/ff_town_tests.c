@@ -8799,25 +8799,17 @@ void test_ff_party_dead_sharer(void) {
   lane_sync();
 }
 
-// main lane: client k's invite confirm fed every party entry its feed carried since *seen
-hz_internal void fp_confirm_sync(FtSim *s, u32 k, FfPartyConfirm *c, u32 *seen) {
-  const FfFeed *f = &s->c[k].view.said.feed;
-  for (; *seen < f->seq; ++*seen) {
-    u32 at = *seen % FF_TOWN_FEED;
-    ff_party_confirm_said(c, f->kind[at], f->a[at], f->b[at]);
-  }
-}
-
-// the client's confirm opens for each invite the server sends: B declines A, A invites again, and the same leader's
-// second invite is confirmable and accepted (DPClient.cpp:4483-4518, 4531-4541)
+// the client's confirm follows the invite the server's view holds: B declines A, A invites again and the same leader's
+// second invite shows and is accepted (DPClient.cpp:4483-4518, 4531-4541). A key on the frame the confirm arrives in is
+// not an answer; one on a frame that began with it showing is
 void test_ff_party_confirm_reinvite(void) {
   local_shared FtSim *s;
-  local_shared u32 sa, sb, seen, fa;
+  local_shared u32 sa, sb, fa;
   local_shared FfPartyConfirm c;
   if (is_main_thread()) s = fp_create(2, 1, 9560);
   lane_sync();
   ft_run(s, 60);
-  if (is_main_thread()) sa = fp_slot(s, 0), sb = fp_slot(s, 1), seen = s->c[1].view.said.feed.seq, c = (FfPartyConfirm){0};
+  if (is_main_thread()) sa = fp_slot(s, 0), sb = fp_slot(s, 1), c = (FfPartyConfirm){0};
   lane_sync();
   for (u32 round = 0; round < 2; ++round) {
     if (is_main_thread()) fa = fp_feed_of(s, 0)->seq;
@@ -8825,15 +8817,15 @@ void test_ff_party_confirm_reinvite(void) {
     fp_ask(s, 0, FF_REQ_PARTY_INVITE, sb);
     if (is_main_thread()) {
       const FfParty *v = &s->c[1].view.said.party;
-      fp_confirm_sync(s, 1, &c, &seen);
-      test_check_true(ff_party_confirming(&c, v) && c.from == sa);
+      test_check_true(ff_party_confirming(&c, v) && v->invite_from == sa);
+      test_check_true(ff_party_confirm_key(&c, v, false, true, false) == 0 && ff_party_confirm_key(&c, v, false, false, true) == 0);
+      test_check_true(ff_party_confirm_key(&c, v, true, true, false) == 1 && ff_party_confirm_key(&c, v, true, false, true) == 2);
       ff_party_confirm_answer(&c, v, &s->c[1].asks, round == 1);
-      test_check_true(!ff_party_confirming(&c, v));
+      test_check_true(!ff_party_confirming(&c, v) && ff_party_confirm_key(&c, v, true, true, false) == 0);
     }
     lane_sync();
     ft_run(s, 30);
     if (is_main_thread()) {
-      fp_confirm_sync(s, 1, &c, &seen);
       test_check_true(!ff_party_confirming(&c, &s->c[1].view.said.party));
       if (round == 0) test_check_true(FP_TOLD(s, 0, fa, FF_PARTY_DECLINED, sb) == 1 && fp_rows(s) == 0);
       else test_check_true(fp_rows(s) == 1 && FP_SHOWS(s, 1, fp_row(s, 1)) && fp_row(s, 1)->member[1] == sb);
@@ -8841,6 +8833,86 @@ void test_ff_party_confirm_reinvite(void) {
     lane_sync();
   }
   if (is_main_thread()) ft_destroy(s);
+  lane_sync();
+}
+
+// an invite whose notice has left the owner's 16-entry feed, met by a confirm that never saw it (a session's first
+// snapshot), still shows from the view and is answered; until then the leader's other invites stay waiting behind it
+void test_ff_party_confirm_recovers(void) {
+  local_shared FtSim *s;
+  local_shared u32 sa, sb, sc;
+  local_shared FfPartyConfirm c;
+  if (is_main_thread()) s = fp_create(3, 1, 9590);
+  lane_sync();
+  ft_run(s, 60);
+  if (is_main_thread()) sa = fp_slot(s, 0), sb = fp_slot(s, 1), sc = fp_slot(s, 2), c = (FfPartyConfirm){0};
+  lane_sync();
+  fp_ask(s, 0, FF_REQ_PARTY_INVITE, sb);
+  for (u32 i = 0; i < FF_TOWN_FEED + 2; ++i) fp_ask(s, 1, FF_REQ_PARTY_INVITE, 0);  // each refused: TID_INVALID
+  fp_ask(s, 2, FF_REQ_PARTY_INVITE, sb);
+  if (is_main_thread()) {
+    const FfParty *v = &s->c[1].view.said.party;
+    test_check_true(fp_feed(&s->c[1].view.said.feed, 0, FF_FEED_PARTY, FF_PARTY_INVITED, INT32_MIN) == 0);
+    test_check_true(v->invite_from == sa && ff_party_confirming(&c, v));
+    ff_party_confirm_answer(&c, v, &s->c[1].asks, true);
+  }
+  lane_sync();
+  ft_run(s, 30);
+  if (is_main_thread()) {
+    const FfPartyRow *r = fp_row(s, 1);
+    test_check_true(r && r->member[0] == sa && r->member[1] == sb && FP_SHOWS(s, 1, r));
+    test_check_true(!ff_party_confirming(&c, &s->c[1].view.said.party));
+    ft_destroy(s);
+  }
+  lane_sync();
+}
+
+// a held attack's chained ATK2 (ActionMoverState.cpp:802-849) is an attack too: the release that starts it sets attack
+// mode on its own tick, so an invite taken the next tick is refused (spec 04 §7 case 8)
+void test_ff_party_chain_battle(void) {
+  local_shared FtSim *s;
+  local_shared u32 slot, serial, sb, swings;
+  local_shared NetTick release;
+  if (is_main_thread()) s = fp_create(2, 1, 9600);
+  lane_sync();
+  ft_run(s, 720);  // past tick 600, so a battle tick of 0 would read as attack mode long over
+  if (is_main_thread()) {
+    slot = fm_face(s, 1), sb = fp_slot(s, 1);
+    // setup: ATK2 chains from level 2 (ff_town_chain), and the mob outlives the test without striking back
+    ecs_component_get_mut(s->sw, ft_avatar(s, 1), FfCharacter)->level = 2;
+    FfMob *m = fm_mob(s, slot);
+    m->hp = 1000000, serial = m->serial;
+    test_check_true(ff_town_gear_hand(FT_SERVER(s, 1, FfGear)));
+    s->c[1].keys = FF_KEY_CHAIN;
+    swings = FT_SERVER(s, 1, FfStride)->swings;
+    ff_town_ask(&s->c[1].asks, FF_REQ_ATTACK, slot, serial, 0, 0);
+  }
+  lane_sync();
+  ft_swing_started(s, swings);
+  if (is_main_thread()) {
+    // the tick ATK1 lets go: its clip run forward from this tick's state
+    const FfStride *t = FT_SERVER(s, 1, FfStride);
+    test_check_true(t->combo == 0);
+    FfSwing shadow = ff_town_swing_of(t);
+    u32 contacts = t->contacts;
+    release = ft_tick(s);
+    for (b32 released = false; !released;) {
+      ++release;
+      released = ff_swing_step(&shadow, ft_count, &contacts) == FF_SWING_RELEASED;
+    }
+  }
+  lane_sync();
+  {
+    u32 ks[1] = {0}, ops[1] = {FF_REQ_PARTY_INVITE}, as[1] = {sb}, bs[1] = {0};
+    fp_ask_on(s, 1, ks, ops, as, bs, release + 1u);
+  }
+  if (is_main_thread()) {
+    const FfStride *t = FT_SERVER(s, 1, FfStride);
+    test_check_true(t->combo >= 1 && t->swings >= swings + 2);
+    test_check_true(fp_feed_of(s, 0)->refused == FF_TID_BATTLE_NOTPARTY && !fp_view(s, 1)->invite_from);
+    s->c[1].keys = 0;
+    ft_destroy(s);
+  }
   lane_sync();
 }
 
