@@ -830,7 +830,8 @@ def prepare_play(pack, selection):
     at = tokens.index("expParty")
     _need(tokens[at + 1] == "{" and "}" in tokens[at + 2 :], "malformed native party XP table")
     pairs = tokens[at + 2 : tokens.index("}", at + 2)]
-    _need(len(pairs) >= 4 and len(pairs) % 2 == 0, "incomplete native party XP table")
+    # the runtime reads rows 1-9, a regular party's levels below MAX_PARTYLEVEL 10 (ProjectCmn.h:28)
+    _need(len(pairs) >= 2 * 10 and len(pairs) % 2 == 0, "incomplete native party XP table")
     for i in range(0, len(pairs), 2):
         rows["PartyLevel"].append({"exp": _count(int(pairs[i])), "point": _count(int(pairs[i + 1]))})
     return result, _emit(rows, anchors)
