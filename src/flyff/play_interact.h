@@ -154,7 +154,9 @@ static b32 ff_interact_step(FfInteraction *i, FfPlay *p, b32 held, v3 *destinati
   }
   // UseFocusObj refuses a jumping mover, then CMD_SetMeleeAttack an attack in progress (WndWorld.cpp:6197-6205,
   // 6248-6256, 8518-8526; MoverMsg.cpp:427-445)
-  if (!p->jumping && !ff_play_movement_locked(p) && p->cmd < 0) ff_play_command(p,0);
+  // and never over a skill command, the server's queued one included, arrived or not (GetCmd() != OBJACT_USESKILL,
+  // WndWorld.cpp:8513)
+  if (!p->jumping && !ff_play_movement_locked(p) && p->cmd == -1 && !p->bar_running) ff_play_command(p,0);
   return false;
 }
 
@@ -184,7 +186,7 @@ static CString ff_play_pose(const FfPlay *p, const FfMotion *m, b32 landing, b32
     if (!p->fell && die) *seek = die->duration;
     return "MTI_DIE1";
   }
-  if (p->swing.active && p->player_motion) *seek = p->swing.frame / 30.0f;
+  if (p->swing.active && p->player_motion) *seek = (p->remote ? p->shown_frame : p->swing.frame) / 30.0f;
   if (p->remote && !p->swing.active && p->reaction && p->time < p->reaction_end) return p->reaction;
   return p->player_motion ? p->player_motion : (CString)ff_motion_clip(m, landing, loop);
 }
@@ -220,7 +222,7 @@ static b32 ff_play_step(FfPlay *p, FfInteraction *i, FfMotion *m, FfMotionInput 
     // SetDestObj: the process reads the object where it is now before it advances (MoverMove.cpp:400-446); once the
     // command is spent, a ClearDest from the messages (an accepted move key) has dropped the object as well
     v3 to = p->mobs[p->cmd_target].pos;
-    if (arrival == FF_ARRIVE_NONE && p->cmd < 0 && !m->has_dest) p->cmd_target = -1;
+    if (arrival == FF_ARRIVE_NONE && p->cmd == -1 && !m->has_dest) p->cmd_target = -1;
     else if (!m->has_dest || m->dest.x != to.x || m->dest.z != to.z) ff_motion_set_dest(m, to);
   }
   ff_play_face(p, m);
@@ -255,7 +257,7 @@ static b32 ff_play_step(FfPlay *p, FfInteraction *i, FfMotion *m, FfMotionInput 
   } else if (p->request_slot >= 0) {
     // REQ_USESKILL outstanding: the general attack is guarded and ControlPlayer returns at once, so nothing is sent,
     // a jump included (WndWorld.cpp:8515-8536; WndWorldControlPlayer.cpp:76; ActionMoverMsg.cpp:509-518)
-  } else if ((held || i->mode == FF_INTERACT_AUTO) && i->mode != FF_INTERACT_LOOT && p->cmd <= 0) {
+  } else if ((held || i->mode == FF_INTERACT_AUTO) && i->mode != FF_INTERACT_LOOT && p->cmd <= 0 && p->cmd != FF_PLAY_FOLLOW) {
     if (i->mode == FF_INTERACT_AUTO || (i->mode == FF_INTERACT_PRESSED && p->time >= i->hold_at)) {
       ff_interact_step(i, p, held, &to);
       control = i->mode == FF_INTERACT_IDLE;

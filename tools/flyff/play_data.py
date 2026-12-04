@@ -18,13 +18,16 @@ MOTIONS = ("MTI_STAND", "MTI_WALK", "MTI_RUN", "MTI_ATK1", "MTI_DMG1", "MTI_DIE1
 # the avatar also backs with MTI_BACK and jumps through MTI_JUMP1..4 (ActionMoverState.cpp:254-262, 370-409;
 # ActionMoverMsg.cpp:516-519)
 PLAYER_MOTIONS = MOTIONS + ("MTI_BACK", "MTI_JUMP1", "MTI_JUMP2", "MTI_JUMP3", "MTI_JUMP4")
+# a mob flung by a force death flies in MTI_DMGFLY and lies in MTI_DMGDIE (ActionMoverMsg.cpp:953-960;
+# ActionMoverState.cpp:478-497)
+MOB_MOTIONS = MOTIONS + ("MTI_DMGFLY", "MTI_DMGDIE")
 SCHEMA = {
     "Mob": {
         "unsigned": "id item_id",
         "const char *": "model_key name attack3_motion",
         "int": "level hp str sta dex hr er armor atk_min atk_max atk3_min atk3_max reattack_ms xp scan "
         "npc_atk_bp pc_def_bp pc_atk_bp npc_def_bp gold_min gold_max max_item random_opts correction unowned "
-        "kind_once",
+        "kind_once fly_by_attack",
         "float": "speed radius scale attack_range",
     },
     "Spawn": {"int": "spec count rgn_time seconds attack_count", "float": "x y z xmin zmin xmax zmax angle"},
@@ -655,72 +658,15 @@ def prepare_play(pack, selection):
                 "unowned": int(drop["rank"] == "RANK_SUPER" or symbol in ("MI_DEMIAN5", "MI_KEAKOON5", "MI_MUFFRIN5")),
                 # a RANK_SUPER mover stops after its first DropKind drop (Mover.cpp:8068-8072)
                 "kind_once": int(drop["rank"] == "RANK_SUPER"),
+                # CanFlyByAttack: a walking mover outside RANK_SUPER, RANK_MATERIAL and RANK_MIDBOSS (MoverAttack.cpp:141-154)
+                "fly_by_attack": int(m["dwClass"] not in ("RANK_SUPER", "RANK_MATERIAL", "RANK_MIDBOSS")),
             }
         )
-        add_clips(key, (*MOTIONS, attack3_motion))
+        add_clips(key, (*MOB_MOTIONS, attack3_motion))
 
     add_clips(player_key, PLAYER_MOTIONS)
-    for job, slot, kind, offset, skill, region in (
-        ("JOB_VAGRANT", "sword", "IK3_SWD", 200, "SI_VAG_ONE_CLEANHIT", "SRO_DIRECT"),
-        ("JOB_ASSIST", "knuckle", "IK3_KNUCKLEHAMMER", 700, "SI_ASS_KNU_BURSTCRACK", "SRO_REGION"),
-    ):
-        jrow = _one((r for r in job_table["records"] if r[0].get("symbol") == job), job)
-        j = dict(zip(job_table["columns"], jrow, strict=True))
-        weapon, wrefs, wid = _row(item_sheet, "item", cfg[slot])
-        _need(
-            j["job"]["domain"] == "job"
-            and _ref(weapon, wrefs, "dwItemJob", "job") == j["job"]["id"]
-            and weapon["dwItemJob"] == job
-            and weapon["dwItemKind3"] == kind
-            and weapon["dwAttackRange"] == "AR_SHORT"
-            and weapon["eItemType"] == "_NONE"
-            and (slot != "sword" or weapon["dwHanded"] == "HD_ONE"),
-            "incompatible player weapon",
-        )
-        # CMover::SetMotion moves MTI_ATK1..MTI_ATK4 to the weapon's combat slots (Mover.cpp:4864-4898)
-        combo = [
-            _one(
-                (k for k, v in player["motions"].items() if v["id"] == _motion(player, f"MTI_ATK{n}") + offset),
-                f"{job} combat attack {n} slot",
-            )
-            for n in range(1, 5)
-        ]
-        attack = combo[0]
-        rows["Job"].append(
-            {
-                "id": j["job"]["id"],
-                "item_id": wid["id"],
-                "hp": j["hp"],
-                "mp": j["mp"],
-                "fp": j["fp"],
-                "defense": j["defense"],
-                "block": j["block"],
-                "critical": j["critical"],
-                "weapon": j[slot],
-                "reach": 0.0,
-                "atk_min": weapon["dwAbilityMin"],
-                "atk_max": weapon["dwAbilityMax"],
-                "speed": j["attackSpeed"],
-                "weapon_speed": weapon["dwAttackSpeed"],
-                "hp_recovery": j["recoverHP"],
-                "mp_recovery": j["recoverMP"],
-                "fp_recovery": j["recoverFP"],
-                "add_skill_min": _optional_count(weapon["dwAddSkillMin"]),
-                "add_skill_max": _optional_count(weapon["dwAddSkillMax"]),
-                "attack_motion": attack,
-                "attack2_motion": combo[1],
-                "attack3_motion": combo[2],
-                "attack4_motion": combo[3],
-            }
-        )
-        # every weapon of this kind the job wields with the same factor, speed, range and skill bonus resolves as this
-        # row (GetWeaponATK, GetAttackSpeed, GetMeleeSkillPower: MoverAttack.cpp:371-380, 156-189, 1514-1518)
-        same = ("dwItemJob", "dwItemKind3", "dwAttackRange", "eItemType", "dwHanded", "dwAttackSpeed", "dwAddSkillMin",
-                "dwAddSkillMax", "dwWeaponType")
-        for record in item_sheet["records"]:
-            other = dict(zip(item_sheet["columns"], record["values"], strict=True))
-            if all(other[k] == weapon[k] for k in same):
-                rows["Hand"].append({"job": len(rows["Job"]) - 1, "item": _uint(record["key"]["id"])})
+    # one melee skill of a job: its propSkill row, its rank rows and its use motion (MoverAttack.cpp:1459-1539)
+    def add_skill(job, j, slot, kind, weapon, skill, region):
         s, srefs, sid = _row(skill_sheet, "skill", skill)
         _need(
             s["dwItemJob"] == job
@@ -794,7 +740,79 @@ def prepare_play(pack, selection):
             level_row, _, _ = _row(ranks, "skillRank", next_id)
             if level_row["dwName"] != skill or level_row["dwSkillLvl"] != rows["SkillRank"][-1]["rank"] + 1:
                 break
+        # a learned level without its row would fall back to the first (combat.h): every level to ExpertMax is here
+        learned = [r["rank"] for r in rows["SkillRank"] if r["skill"] == sid["id"]]
+        _need(learned == list(range(1, _count(s["ExpertMax"]) + 1)), f"{skill}: rank rows short of ExpertMax")
+        return motion
+
+    vagrant = None
+    for job, slot, kind, offset, skill, region in (
+        ("JOB_VAGRANT", "sword", "IK3_SWD", 200, "SI_VAG_ONE_CLEANHIT", "SRO_DIRECT"),
+        ("JOB_ASSIST", "knuckle", "IK3_KNUCKLEHAMMER", 700, "SI_ASS_KNU_BURSTCRACK", "SRO_REGION"),
+    ):
+        jrow = _one((r for r in job_table["records"] if r[0].get("symbol") == job), job)
+        j = dict(zip(job_table["columns"], jrow, strict=True))
+        weapon, wrefs, wid = _row(item_sheet, "item", cfg[slot])
+        _need(
+            j["job"]["domain"] == "job"
+            and _ref(weapon, wrefs, "dwItemJob", "job") == j["job"]["id"]
+            and weapon["dwItemJob"] == job
+            and weapon["dwItemKind3"] == kind
+            and weapon["dwAttackRange"] == "AR_SHORT"
+            and weapon["eItemType"] == "_NONE"
+            and (slot != "sword" or weapon["dwHanded"] == "HD_ONE"),
+            "incompatible player weapon",
+        )
+        # CMover::SetMotion moves MTI_ATK1..MTI_ATK4 to the weapon's combat slots (Mover.cpp:4864-4898)
+        combo = [
+            _one(
+                (k for k, v in player["motions"].items() if v["id"] == _motion(player, f"MTI_ATK{n}") + offset),
+                f"{job} combat attack {n} slot",
+            )
+            for n in range(1, 5)
+        ]
+        attack = combo[0]
+        rows["Job"].append(
+            {
+                "id": j["job"]["id"],
+                "item_id": wid["id"],
+                "hp": j["hp"],
+                "mp": j["mp"],
+                "fp": j["fp"],
+                "defense": j["defense"],
+                "block": j["block"],
+                "critical": j["critical"],
+                "weapon": j[slot],
+                "reach": 0.0,
+                "atk_min": weapon["dwAbilityMin"],
+                "atk_max": weapon["dwAbilityMax"],
+                "speed": j["attackSpeed"],
+                "weapon_speed": weapon["dwAttackSpeed"],
+                "hp_recovery": j["recoverHP"],
+                "mp_recovery": j["recoverMP"],
+                "fp_recovery": j["recoverFP"],
+                "add_skill_min": _optional_count(weapon["dwAddSkillMin"]),
+                "add_skill_max": _optional_count(weapon["dwAddSkillMax"]),
+                "attack_motion": attack,
+                "attack2_motion": combo[1],
+                "attack3_motion": combo[2],
+                "attack4_motion": combo[3],
+            }
+        )
+        # every weapon of this kind the job wields with the same factor, speed, range and skill bonus resolves as this
+        # row (GetWeaponATK, GetAttackSpeed, GetMeleeSkillPower: MoverAttack.cpp:371-380, 156-189, 1514-1518)
+        same = ("dwItemJob", "dwItemKind3", "dwAttackRange", "eItemType", "dwHanded", "dwAttackSpeed", "dwAddSkillMin",
+                "dwAddSkillMax", "dwWeaponType")
+        for record in item_sheet["records"]:
+            other = dict(zip(item_sheet["columns"], record["values"], strict=True))
+            if all(other[k] == weapon[k] for k in same):
+                rows["Hand"].append({"job": len(rows["Job"]) - 1, "item": _uint(record["key"]["id"])})
+        motion = add_skill(job, j, slot, kind, weapon, skill, region)
         add_clips(player_key, [*combo, motion])
+        vagrant = vagrant or (job, j, slot, kind, weapon)
+    # the Vagrant's other job skills after the jobs' first, so ff_skill_specs keeps its first two rows
+    for skill in ("SI_VAG_ONE_BRANDISH", "SI_VAG_ONE_OVERCUTTER"):
+        add_clips(player_key, [add_skill(*vagrant, skill, "SRO_DIRECT")])
     exp = _table(pack, "expTable.inc", "experience")
     _need(
         exp["levelColumns"] == ["entryExp", "pxp", "statPoints", "limitExp"]

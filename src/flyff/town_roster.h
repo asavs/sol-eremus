@@ -4,7 +4,7 @@
 #include "lib/array.h"
 #include "lib/hzmath.h"
 
-// The v6 file contract: v5 and the buffs after it. These widths and field names belong to the file, not the net components.
+// The v7 file contract: v5, the buffs v6 added and the Action Slot v7 added. These widths and field names belong to the file, not the net components.
 #define FF_TOWN_ROSTER 1024
 
 HZ_REFLECT()
@@ -51,6 +51,10 @@ typedef struct FfRosterEntry {
   f32 maintain_remaining[2];
   FixedArray(FfRosterQuest, 100) quests;
   FixedArray(u16, 300) completed;
+  // v7's fields come before rng and buffs: a non-last character ends at its struct's last field, so a v6 file's
+  // characters, which end at buffs, read one by one
+  u8 action_slot[5]; // CUserTaskBar::m_aSlotQueue as job skill + 1, 0 empty, saved with m_SkillBar (DbManagerFun.cpp:1015)
+  i32 action_point;  // m_nActionPoint, serialized with the task bar (UserTaskBar.cpp:127, 167)
   u64 rng;
   FixedArray(FfRosterBuff, 28) buffs;
 } FfRosterEntry;

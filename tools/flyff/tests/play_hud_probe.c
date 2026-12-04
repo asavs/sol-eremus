@@ -8,10 +8,10 @@ enum { FF_PLACEMENTS_COUNT = 3 };
 typedef struct { struct {u32 count;} model; i32 hp,max_hp,level; v3 pos; u32 serial; CString name; } FfPlayMob;
 typedef struct {
   FfPlayMob *mobs;
-  i32 target,hp,mp,fp,max_hp,max_mp,max_fp,level,next_action,cmd,pending_slot,request_slot;
+  i32 target,hp,mp,fp,max_hp,max_mp,max_fp,level,next_action,cmd,cmd_target,pending_slot,request_slot,queue_slot;
   i64 xp,next_xp;
   u32 count;
-  b32 assist, remote;
+  b32 assist, remote, jumping;
   f32 time;
   struct { b32 active; } swing;
 } FfPlay;
@@ -21,6 +21,10 @@ static i32 uses, last;
 // play_interact probe's to check)
 static b32 ff_play_use(FfPlay *p,i32 slot) { ++uses; last=slot; if (accepted) p->cmd=slot; return accepted; }
 static b32 ff_play_targetable(const FfPlayMob *m) { return m->hp>0 && m->model.count; }
+static i32 stops, room;
+// the request queue: room requests fit before it is full
+static b32 ask_stop(void *ctx) { (void)ctx; if (!room) return false; --room; ++stops; return true; }
+#undef log_info
 #define log_info(...) ((void)0)
 #include "play_hud.h"
 
@@ -112,9 +116,9 @@ int main(int argc, char **argv) {
   assert(hud.count==1 && hud.queue[0]==1 && uses==1);
   in.buttons[MOUSE_LEFT].released_this_frame=false;
   // launching only runs the slot; each step reserves its current skill as the next skill
-  in.buttons[KEY_C].pressed_this_frame=true;
+  in.buttons[KEY_C].released_this_frame=true;
   ff_play_hud_input(&hud,&p,&in,1200,900);
-  in.buttons[KEY_C].pressed_this_frame=false;
+  in.buttons[KEY_C].released_this_frame=false;
   assert(hud.running && hud.next==0 && uses==1);
   ff_play_hud_step(&hud,&p);
   assert(hud.running && p.next_action==1 && hud.sent);
@@ -122,9 +126,9 @@ int main(int argc, char **argv) {
   p.next_action=-1;
   ff_play_hud_step(&hud,&p);
   assert(!hud.running && hud.notice_seq==2 && hud.notices[1].text);
-  in.buttons[KEY_C].pressed_this_frame=true;
+  in.buttons[KEY_C].released_this_frame=true;
   ff_play_hud_input(&hud,&p,&in,1200,900);
-  in.buttons[KEY_C].pressed_this_frame=false;
+  in.buttons[KEY_C].released_this_frame=false;
   ff_play_hud_step(&hud,&p);
   assert(hud.running && p.next_action==1);
   // dispatched as the command, the slot waits through arrival, then moves on once the skill plays
@@ -137,5 +141,110 @@ int main(int argc, char **argv) {
   in.buttons[MOUSE_RIGHT].pressed_this_frame=true;
   ff_play_hud_input(&hud,&p,&in,1200,900);
   assert(hud.count==0);
+  in.buttons[MOUSE_RIGHT].pressed_this_frame=false;
+  // network play: the server holds the bar, so an edit and a launch are asked for and the step reserves nothing
+  p.remote=true;
+  p.swing.active=false;
+  in.mouse_pos=(v2){80,869};
+  in.buttons[MOUSE_LEFT].pressed_this_frame=true;
+  ff_play_hud_input(&hud,&p,&in,1200,900);
+  in.buttons[MOUSE_LEFT].pressed_this_frame=false;
+  in.buttons[MOUSE_LEFT].released_this_frame=true;
+  in.mouse_pos=(v2){419,869};
+  ff_play_hud_input(&hud,&p,&in,1200,900);
+  in.buttons[MOUSE_LEFT].released_this_frame=false;
+  // the edit is a draft until the server holds it: the bar drawn and launched is still the empty one
+  assert(hud.count==0 && hud.draft_count==1 && hud.draft[0]==1 && hud.bar_dirty && hud.drafting);
+  in.buttons[KEY_C].released_this_frame=true;
+  ff_play_hud_input(&hud,&p,&in,1200,900);
+  in.buttons[KEY_C].released_this_frame=false;
+  assert(!hud.launch && !hud.intent && hud.notice_seq==2);
+  // accepted and shown as [Clean Hit]; then Brandish's slot appended: C waits until the server shows the new bar,
+  // so it never runs [Clean Hit, Brandish] while [Clean Hit] is drawn
+  hud.queue[0]=1, hud.count=1, hud.bar_dirty=hud.drafting=false;
+  ff_hud_place(&hud,&p,2);
+  assert(hud.count==1 && hud.draft_count==2 && hud.drafting);
+  in.buttons[KEY_C].released_this_frame=true;
+  ff_play_hud_input(&hud,&p,&in,1200,900);
+  in.buttons[KEY_C].released_this_frame=false;
+  assert(!hud.launch && !hud.intent && hud.notice_seq==2);
+  // the server refused the edit: the bar drawn, [Clean Hit], is the one C runs
+  hud.bar_dirty=hud.drafting=false;
+  // C held does nothing; it runs as it comes up
+  in.buttons[KEY_C].pressed_this_frame=true;
+  ff_play_hud_input(&hud,&p,&in,1200,900);
+  in.buttons[KEY_C].pressed_this_frame=false;
+  assert(!hud.launch && !hud.intent);
+  // an attack in progress refuses it without a word
+  p.swing.active=true;
+  in.buttons[KEY_C].released_this_frame=true;
+  ff_play_hud_input(&hud,&p,&in,1200,900);
+  assert(!hud.launch && !hud.intent && hud.notice_seq==2);
+  p.swing.active=false;
+  ff_play_hud_input(&hud,&p,&in,1200,900);
+  in.buttons[KEY_C].released_this_frame=false;
+  assert(hud.launch && hud.intent && !hud.running && uses==1);
+  ff_play_hud_step(&hud,&p);
+  assert(p.next_action<0 && !hud.sent);
+  // the start is in flight: a second C, a shortcut and an edit are all refused
+  hud.launch=false;
+  in.buttons[KEY_C].released_this_frame=true;
+  in.buttons[KEY_F1].pressed_this_frame=true;
+  ff_play_hud_input(&hud,&p,&in,1200,900);
+  in.buttons[KEY_C].released_this_frame=false;
+  in.buttons[KEY_F1].pressed_this_frame=false;
+  assert(!hud.launch && !hud.approach);
+  ff_hud_place(&hud,&p,1);
+  assert(!hud.bar_dirty && !hud.drafting);
+  // a click before the server shows the bar running still stops it
+  ff_play_hud_interrupt(&hud);
+  assert(hud.stop && !hud.running);
+  // idle again, the skill tree's double-click places a skill after the last one
+  hud.stop=hud.intent=false;
+  ff_hud_place(&hud,&p,2);
+  assert(hud.count==1 && hud.draft_count==2 && hud.draft[1]==2 && hud.bar_dirty);
+  // F4 and F5 are not retail shortcuts for Brandish and Over Cutter
+  p.assist=false;
+  assert(!ff_hud_bound(&hud,&p,3) && !ff_hud_bound(&hud,&p,4));
+  // network play over a delayed snapshot: C, then a click before any snapshot shows the bar running. The approach
+  // was never sent, so the start is dropped and nothing is asked
+  hud=(FfPlayHud){.queue={1},.count=1};
+  p.cmd=p.cmd_target=p.request_slot=-1, p.queue_slot=0, room=8, stops=0;
+  hud.launch=hud.intent=true;
+  hud.launch=false, p.queue_slot=1, p.cmd=1, p.cmd_target=0;
+  ff_hud_remote_intent(&hud,&p,false,false,ask_stop,NULL);
+  assert(hud.intent && p.queue_slot==1);
+  ff_play_hud_interrupt(&hud);
+  ff_hud_remote_intent(&hud,&p,false,false,ask_stop,NULL);
+  assert(!hud.stop && !hud.intent && !p.queue_slot && p.cmd<0 && p.cmd_target<0 && !stops);
+  // its request sent and unanswered, a click with the request queue full: the stop waits for room, then goes
+  hud.intent=true, p.queue_slot=0, room=0;
+  ff_hud_remote_intent(&hud,&p,false,true,ask_stop,NULL);
+  assert(hud.intent);
+  ff_play_hud_interrupt(&hud);
+  ff_hud_remote_intent(&hud,&p,false,true,ask_stop,NULL);
+  assert(hud.stop && !stops);
+  room=1;
+  ff_hud_remote_intent(&hud,&p,false,true,ask_stop,NULL);
+  assert(!hud.stop && !hud.intent && hud.halting && stops==1);
+  ff_hud_remote_intent(&hud,&p,false,false,ask_stop,NULL);
+  assert(!hud.halting && !hud.running && stops==1);
+  // the approach given up by a move: its queue tag goes, and a standalone Clean Hit is not a queue start
+  hud.intent=true, p.queue_slot=1, p.cmd=1;
+  p.cmd=-1;
+  ff_hud_remote_intent(&hud,&p,false,false,ask_stop,NULL);
+  assert(!p.queue_slot && !hud.intent);
+  accepted=true;
+  ff_hud_use(&hud,&p,1);
+  ff_hud_remote_intent(&hud,&p,false,false,ask_stop,NULL);
+  assert(p.cmd==1 && !p.queue_slot);
+  // a running bar shown by the server is stopped through the queue too
+  ff_play_hud_interrupt(&hud);
+  assert(!hud.stop);
+  ff_hud_remote_intent(&hud,&p,true,false,ask_stop,NULL);
+  ff_play_hud_interrupt(&hud);
+  room=1;
+  ff_hud_remote_intent(&hud,&p,true,false,ask_stop,NULL);
+  assert(stops==2 && hud.halting);
   return 0;
 }

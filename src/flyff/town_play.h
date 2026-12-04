@@ -59,7 +59,8 @@ static b32 ff_town_read_avatar(NetcodeClient *cl, u32 id, FfTownSeen *view) {
          netcode_client_snapshot_component(cl, id, &FfQuestLog_net_desc, &view->said.quests, &at) &&
          netcode_client_snapshot_component(cl, id, &FfFeed_net_desc, &view->said.feed, &at) &&
          netcode_client_snapshot_component(cl, id, &FfStride_net_desc, &view->said.stride, &at) &&
-         netcode_client_snapshot_component(cl, id, &FfBuffs_net_desc, &view->said.buffs, &at);
+         netcode_client_snapshot_component(cl, id, &FfBuffs_net_desc, &view->said.buffs, &at) &&
+         netcode_client_snapshot_component(cl, id, &FfSkillBar_net_desc, &view->said.skill_bar, &at);
 }
 
 static void ff_town_client_input(FfTownSeen *view, FfTownAsks *asks, FfInput *in, NetTick tick) {
@@ -89,6 +90,20 @@ static b32 ff_town_client_bank(FfTownSeen *view, FfTownAsks *asks, v3 pos, b32 l
   return moved;
 }
 
+// a shortcut's job skill as FF_REQ_ATTACK names it: its index + 1, 0 for the basic swing or a skill no job holds
+static u32 ff_town_job_of_slot(i32 slot) {
+  for (u32 j = 0; slot > 0 && slot <= FF_SKILL_SPEC_COUNT && j < FF_JOB_SKILL_COUNT; ++j)
+    if (ff_job_skills[j].id == ff_skill_specs[slot - 1].id) return j + 1;
+  return 0;
+}
+
+// the shortcut that holds a job skill (its index + 1), 0 for none
+static i32 ff_town_slot_of_job(i32 job) {
+  for (i32 slot = 1; job > 0 && job <= FF_JOB_SKILL_COUNT && slot <= FF_SKILL_SPEC_COUNT; ++slot)
+    if (ff_skill_specs[slot - 1].id == ff_job_skills[job - 1].id) return slot;
+  return 0;
+}
+
 static void ff_town_client_combat(FfTownSeen *view, FfTownAsks *asks, FfPlay *p, FfInteraction *i) {
   const FfFeed *feed = &view->said.feed;
   const FfStride *t = &view->said.stride;
@@ -103,9 +118,13 @@ static void ff_town_client_combat(FfTownSeen *view, FfTownAsks *asks, FfPlay *p,
     p->request_slot = -1;
   }
   if (p->request_slot >= 0 && !view->attack_request) {
-    view->attack_request = ff_town_ask(asks, FF_REQ_ATTACK, (u32)p->request_target, p->request_serial, (u32)p->request_slot, 0);
+    u32 job = ff_town_job_of_slot(p->request_slot), queue = p->request_slot > 0 && p->queue_slot == p->request_slot;
+    if (!p->request_slot || job)
+      view->attack_request = ff_town_ask(asks, FF_REQ_ATTACK, (u32)p->request_target, p->request_serial, job, queue);
     if (!view->attack_request) p->request_slot = -1;
+    p->queue_slot = 0;
   }
+  b32 fresh = t->swings != view->swings_seen;
   u32 count = MIN(t->swings - view->swings_seen, (u32)FF_TOWN_SWINGS);
   for (u32 n = t->swings - count; n != t->swings; ++n) {
     u32 at = n % FF_TOWN_SWINGS;
@@ -118,8 +137,14 @@ static void ff_town_client_combat(FfTownSeen *view, FfTownAsks *asks, FfPlay *p,
   }
   view->swings_seen = t->swings;
   p->swing = ff_town_swing_of(t);
+  // each melee skill hit the server's swing passed holds the client's pose 4 steps (ff_play_present_swing); the
+  // contact count is the avatar's, so a fresh swing owns only the hits the server counted for it
+  u32 contacts = t->contacts - view->contacts_seen;
+  if (fresh) p->shown_frame = p->swing.frame, p->swing_hold = 0, contacts = MIN(contacts, t->hits);
+  if (p->swing.skill) p->swing_hold += 4 * (i32)contacts;
+  view->contacts_seen = t->contacts;
   p->player_motion = p->swing.active ? ff_motion_defs[t->clip - 1].token : NULL;
-  p->pending_slot = p->swing.active ? (p->swing.skill ? 1 : 0) : -1;
+  p->pending_slot = p->swing.active ? (p->swing.skill ? ff_town_slot_of_job(t->skill) : 0) : -1;
   p->pending_target = (i32)t->target;
   p->pending_serial = t->serial;
   p->combo = t->combo;

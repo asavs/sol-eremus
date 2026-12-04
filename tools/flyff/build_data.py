@@ -13,6 +13,7 @@ from .tutorial_data import _strings
 from .world import _cstring, _integer
 
 KINDS = {"JTYPE_BASE": ("dwVagSP", 0), "JTYPE_EXPERT": ("dwExpertSP", 1), "JTYPE_PRO": ("dwProSP", 2)}
+COMBOS = ("CT_STEP", "CT_CIRCLE", "CT_FINISH", "CT_GENERAL")
 ICONS = {"SI_VAG_ONE_CLEANHIT": "WIDC_CUSTOM2", "SI_VAG_ONE_BRANDISH": "WIDC_CUSTOM3",
          "SI_VAG_ONE_OVERCUTTER": "WIDC_CUSTOM4"}
 DSTS = ["DST_STR", "DST_STA", "DST_DEX", "DST_INT", "DST_HP_MAX", "DST_MP_MAX", "DST_FP_MAX", "DST_SPEED", "DST_ATTACKSPEED",
@@ -77,7 +78,9 @@ def prepare_build(pack):
         "#ifndef FF_BUILD_INC",
         "#define FF_BUILD_INC",
         "typedef struct { u32 id; const char *symbol; i32 kind, points, req_level, expert_max, "
-        "re_skill1, re_level1, re_skill2, re_level2; const char *icon; } FfJobSkill;",
+        "re_skill1, re_level1, re_skill2, re_level2, combo; const char *icon; } FfJobSkill;",
+        # dwComboStyle, the order CWndTaskBar::CheckAddSkill keeps in the Action Slot (WndTaskBar.cpp:1665-1782)
+        "enum { FF_COMBO_NONE, " + ", ".join(f"FF_COMBO_{c[3:]}" for c in COMBOS) + " };",
         "typedef struct { u32 id; const char *symbol; i32 level, min_level, max_level, expert_lv, expert_max; "
         "u32 time_ms; i32 dst[2], adj[2]; const char *dst_symbol[2]; const char *owner; u32 blocked_by; const char *name; } FfNpcBuff;",
         "enum { " + ", ".join(f"FF_B{d}" for d in DSTS) + ", FF_BDST_OTHER };",
@@ -93,6 +96,7 @@ def prepare_build(pack):
         rows.append("{" + ",".join([f"{ident}u", _cstring(symbol), str(KINDS[f["dwItemKind1"]][1]),
                                     str(points[f["dwItemKind1"]]), str(_integer(f["dwReqDisLV"], 1, 200, "level")),
                                     str(_integer(f["ExpertMax"], 1, 20, "ExpertMax")), *map(str, pre),
+                                    str(COMBOS.index(f["dwComboStyle"]) + 1 if f.get("dwComboStyle") in COMBOS else 0),
                                     _cstring(ICONS[symbol])]) + "},")
     buffs = []
     names = _strings(pack, ("server", "propSkill.txt.txt"))
@@ -120,8 +124,12 @@ def prepare_build(pack):
     neuz = _symbols(pack, "client", "defineNeuz.h")
     # OnNPCBuff's AddDefinedText (DPSrvr.cpp:11142-11148, 11172-11177) as CDPClient shows it, %s as str_format's %
     text_ids = _symbols(pack, "client", "defineText.h")
-    said = _text_client(pack, {k: text_ids[k] for k in ("TID_GAME_NPCBUFF_LEVELLIMIT", "TID_GAME_NPCBUFF_FAILED")})
-    texts = [said.get(text_ids[k]) for k in ("TID_GAME_NPCBUFF_LEVELLIMIT", "TID_GAME_NPCBUFF_FAILED")]
+    # DoUseSkill's FP refusal (MoverSkill.cpp:730-735), the arrival's blocked line (MoverMove.cpp:296-300) and
+    # OnDoUseSkillPoint's refusal (DPSrvr.cpp:3282-3296)
+    tids = ("TID_GAME_NPCBUFF_LEVELLIMIT", "TID_GAME_NPCBUFF_FAILED", "TID_GAME_REQFP", "TID_GAME_BLOCKTARGETING",
+            "TID_RESKILLPOINT_ERROR")
+    said = _text_client(pack, {k: text_ids[k] for k in tids})
+    texts = [said.get(text_ids[k]) for k in tids]
     _need(all(texts) and texts[0].count("%s") == 2 and texts[1].count("%s") == 1 and "%%" not in "".join(texts),
           "missing NPC buff texts")
     lines += [
@@ -131,6 +139,9 @@ def prepare_build(pack):
         "static const FfNpcBuff ff_npc_buffs[] = {\n" + "\n".join(buffs) + "\n};",
         "static const char *const ff_npc_buff_level_text = " + _cstring(texts[0].replace("%s", "%")) + ";",
         "static const char *const ff_npc_buff_failed_text = " + _cstring(texts[1].replace("%s", "%")) + ";",
+        "static const char *const ff_skill_reqfp_text = " + _cstring(texts[2]) + ";",
+        "static const char *const ff_skill_block_text = " + _cstring(texts[3]) + ";",
+        "static const char *const ff_skill_points_text = " + _cstring(texts[4]) + ";",
         "#endif",
     ]
     return "\n".join(lines) + "\n"
