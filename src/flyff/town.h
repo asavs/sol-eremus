@@ -1818,8 +1818,17 @@ static u32 ff_town_bind(FfRoster *r, u32 kind, const NetcodeIdentity *who, u64 g
   return 0;
 }
 
+// m_nCount = xRandom(128) as the mover is made (Mover.cpp:232), drawn from the one xRand stream every spawn advances;
+// ProcessBuff runs where (tick + phase) % 64 == 0
+static u32 ff_town_buff_phase(FfTownFight *f) {
+  u64 next = f->dice;
+  u32 phase = ff_town_roll(&next, 128) % FF_TOWN_BUFF_CHECK;
+  f->dice = (u32)next;
+  return phase;
+}
+
 // the avatar a bound session plays: every component of its saved character
-static void ff_town_spawn(EcsWorld *w, NetcodeServer *srv, const FfRoster *roster, u32 slot, u32 applied) {
+static void ff_town_spawn(EcsWorld *w, NetcodeServer *srv, const FfRoster *roster, FfTownFight *fight, u32 slot, u32 applied) {
   const FfTownSave *s = &roster->saves[slot];
   EcsEntity e = ecs_entity_create(w);
   ecs_component_set(w, e, FfBody, s->body);
@@ -1839,9 +1848,8 @@ static void ff_town_spawn(EcsWorld *w, NetcodeServer *srv, const FfRoster *roste
   ff_town_motion_keep(&body, &stride, &m);
   ecs_component_set(w, e, FfStride, stride);
   ecs_component_set(w, e, FfInput, {.seq = applied});
-  u64 phase = s->rng;
   ecs_component_set(w, e, FfAvatar, {.connection = s->connection, .slot = slot, .applied = applied, .rng = s->rng,
-                                     .bank_pin = s->bank_pin, .buff_phase = ff_town_roll(&phase, FF_TOWN_BUFF_CHECK),
+                                     .bank_pin = s->bank_pin, .buff_phase = ff_town_buff_phase(fight),
                                      .dead = s->character.hp <= 0});
   ecs_component_set(w, e, NetGhost, {.type = NET_GHOST_ID(FfAvatarGhost), .owner = NET_OWNER(s->connection)});
   if (srv) netcode_server_set_view(srv, s->connection, s->body.pos, 400.0f);
@@ -1861,7 +1869,7 @@ static void ff_town_session(EcsWorld *w, u32 connection, u32 refused) {
 
 // server: a verified player plays its character at once; anyone else first names a guest key
 ecs_system(ff_town_join, EcsIn(NetConnection), EcsWith(NetConnectionJoined), EcsResInOut(FfRoster), EcsResIn(FfTownSide),
-           EcsResIn(NetSimTime)) {
+           EcsResInOut(FfTownFight), EcsResIn(NetSimTime)) {
   FfRoster *roster = ecs_sys_get_resource_mut(FfRoster);
   NetcodeServer *srv = ecs_sys_get_resource(FfTownSide)->srv;
   f64 now = (f64)net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step) / 60.0;
@@ -1874,13 +1882,13 @@ ecs_system(ff_town_join, EcsIn(NetConnection), EcsWith(NetConnectionJoined), Ecs
     }
     u32 slot = 0, refused = ff_town_bind(roster, FF_TOWN_KEY_PLAYER, &who, 0, c->id, now, &slot);
     if (refused) ff_town_session(it->world, c->id, refused);
-    else ff_town_spawn(it->world, srv, roster, slot, 0);
+    else ff_town_spawn(it->world, srv, roster, ecs_sys_get_resource_mut(FfTownFight), slot, 0);
   }
 }
 
 // server: a waiting session's FF_REQ_GUEST binds the character saved under that key, or a new one
 ecs_system(ff_town_claim, EcsIn(FfInput), EcsIn(FfAvatar), EcsInOut(FfSession), EcsResInOut(FfRoster), EcsResIn(FfTownSide),
-           EcsResIn(NetSimTime)) {
+           EcsResInOut(FfTownFight), EcsResIn(NetSimTime)) {
   FfRoster *roster = ecs_sys_get_resource_mut(FfRoster);
   NetcodeServer *srv = ecs_sys_get_resource(FfTownSide)->srv;
   f64 now = (f64)net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step) / 60.0;
@@ -1896,7 +1904,7 @@ ecs_system(ff_town_claim, EcsIn(FfInput), EcsIn(FfAvatar), EcsInOut(FfSession), 
       log_warn("Flaris: connection % cannot play (reason %)", fmt_u32(connection), fmt_u32(refused));
       continue;
     }
-    ff_town_spawn(it->world, srv, roster, slot, in->seq);
+    ff_town_spawn(it->world, srv, roster, ecs_sys_get_resource_mut(FfTownFight), slot, in->seq);
     ecs_entity_destroy(it->world, it->entities[i]);
   }
 }
