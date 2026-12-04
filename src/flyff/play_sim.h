@@ -65,6 +65,7 @@ typedef struct {
   b32 bar_running;  // network play: the server runs the Action Slot, whose commands auto-attack never replaces
   i32 job, sex; // the character's, as the quest and item rules read them
   b32 remote; // the server owns the mobs, the pools and every hit: the sim only animates what it replicates
+  b32 casting, cast_cancel; // remote: the server's item cast runs; a command was spent on cancelling it
   f32 server_time; // remote: the server's seconds, which a replicated drop's expiry counts in
   u32 weapon_id, motion_seq, kills, impacts;
   v3 position;
@@ -320,6 +321,11 @@ static b32 ff_play_accept(FfPlay *s) {
 // SetDestObj and SetCmd on the selected target: the command runs when a later world update finds it in reach
 // (MoverMsg.cpp:427-445)
 static void ff_play_command(FfPlay *s, i32 slot) {
+  // an attack command while an item's cast runs only cancels the cast (IsAttackAble, Mover.cpp:6480-6489)
+  if (s->casting) {
+    s->cast_cancel = true;
+    return;
+  }
   if (s->target < 0 || (u32)s->target >= s->count) return;
   s->cmd = s->dest_slot = slot;
   s->cmd_target = s->target;
@@ -335,6 +341,11 @@ static void ff_play_command(FfPlay *s, i32 slot) {
 static b32 ff_play_use(FfPlay *s, i32 slot) {
   s->next_action = -1;
   if (!ff_play_known(s,slot)) return false;
+  // CMD_SetUseSkill cancels a running item cast and ends there, before the target is looked at (MoverMsg.cpp:182-208)
+  if (s->casting) {
+    s->cast_cancel = true;
+    return true;
+  }
   if (s->swing.active) {
     s->next_action = slot;
     return true;

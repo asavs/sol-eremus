@@ -7408,180 +7408,59 @@ void test_ff_mob_departed_share(void) {
 
 // ---------- ASA-28: the Town Blinkwing, First Refresher and VitalDrink 100, Tutorial 04-06 ----------
 
-// every lane: client 0 uses the bag slot and the server runs until it takes the request; returns the tick the cast
-// ends at, 0 when no cast started
-hz_internal u32 ft_cast(FtSim *s, i32 slot) {
-  local_shared u32 end, said;
+#define FT_WING_TICKS 600u // the Town Blinkwing's dwSkillReadyType, 10,000 ms, at 60 ticks a second
+
+// the ticks of one USE: the server tick when client 0 queued it, the tick its answer was seen, the cast's end (0: none)
+typedef struct FtCastTimes {
+  u32 input, accept, end;
+} FtCastTimes;
+
+// every lane: client 0 asks to use the bag slot, then the server runs a tick at a time until it answers
+hz_internal FtCastTimes ft_cast(FtSim *s, i32 slot) {
+  local_shared FtCastTimes t;
+  local_shared u32 request;
+  // the walk's last click is done with, and the avatar stands still before the wing is used
+  if (is_main_thread()) s->c[0].going = false;
+  lane_sync();
+  for (u32 i = 0; i < 300; ++i) {
+    local_shared b32 still;
+    if (is_main_thread()) {
+      FfMotion m = ff_town_motion(FT_SERVER(s, 0, FfBody), FT_SERVER(s, 0, FfStride));
+      still = m.move == FF_MOVE_STAND && m.jump == FF_JUMP_NONE && !m.has_dest;
+    }
+    lane_sync();
+    if (still) break;
+    ft_run(s, 1);
+  }
   if (is_main_thread()) {
-    said = FT_SERVER(s, 0, FfFeed)->ack;
-    ff_town_ask(&s->c[0].asks, FF_REQ_USE, (u32)slot, 0, 0, 0);
+    t = (FtCastTimes){.input = (u32)fm_tick(s)};
+    request = ff_town_ask(&s->c[0].asks, FF_REQ_USE, (u32)slot, 0, 0, 0);
   }
   lane_sync();
   for (u32 i = 0; i < 120; ++i) {
     fm_steps(s, 1);
     local_shared b32 taken;
     if (is_main_thread()) {
-      taken = FT_SERVER(s, 0, FfFeed)->ack != said;
-      end = FT_SERVER(s, 0, FfPurse)->cast_slot ? FT_SERVER(s, 0, FfPurse)->cast_end : 0;
+      const FfCast *c = FT_SERVER(s, 0, FfCast);
+      taken = FT_SERVER(s, 0, FfFeed)->ack == request;
+      if (taken) t.accept = (u32)fm_tick(s), t.end = c->slot ? c->end : 0;
     }
     lane_sync();
     if (taken) break;
   }
-  return end;
+  return t;
 }
 
-// oracle §19 (travel.blinkwing.flaris): one of the five starter Town Blinkwings. IsItemRedyTime starts its
-// dwSkillReadyType cast, 10,000 ms; the stack stays whole and the avatar where it stood until the first world process
-// past it, when DoUseItem spends one and REPLACEs the user to the Flaris Lodestar (6968.385, 100, 3328.863). A second
-// use says TID_PK_BLINK_LIMIT; a move, an attack, a mob's swing (a miss too), death or the item leaving the bag ends
-// the cast with nothing spent (Mover.cpp:8577-8622, 5184-5190, 6480-6489; User.cpp:382-411; DPClient.cpp:1810-1818,
-// 12343-12354; WndWorldControlPlayer.cpp:421-560; MoverSkill.cpp:1732-1830)
-void test_ff_town_blinkwing(void) {
-  local_shared FtSim *s;
-  local_shared u32 wing, end, start, said, serial;
-  local_shared i32 slot, mob;
-  local_shared b32 mirrored;
-  local_shared v3 from, lodestar;
-  if (is_main_thread()) {
-    s = ft_create(NULL);
-    ft_client_open(s, 0, 9601u, 0x9601ull);
-    wing = ff_item_id("II_SYS_BLI_TWO_TOWNBLINKWING");
-    const FfItemProp *p = ff_item_prop(wing);
-    test_check_true(p && p->ready_ms == 10000 && p->kind2 == FF_IK2_BLINKWING && p->kind3 == FF_IK3_TOWNBLINKWING);
-  }
-  lane_sync();
-  ft_run(s, 60);
-  if (is_main_thread()) {
-    const FfPurse *u = FT_SERVER(s, 0, FfPurse);
-    slot = ft_bag_slot(u, wing);
-    test_check_true(slot >= 0 && ft_bag_count(u, wing) == 5 && !u->cast_slot);
-    from = FT_SERVER(s, 0, FfBody)->pos;
-    lodestar = ff_town_revival_at(from);
-    test_check_true(m_absf(lodestar.x - 6968.385f) < 0.01f && m_absf(lodestar.y - 100.0f) < 0.01f &&
-                    m_absf(lodestar.z + 3328.863f) < 0.01f);
-  }
-  lane_sync();
-  end = ft_cast(s, slot);
-  if (is_main_thread()) {
-    start = fm_tick(s);
-    const FfPurse *u = FT_SERVER(s, 0, FfPurse);
-    test_check_true(end && u->cast_slot == (u32)slot + 1 && u->cast_item == wing && end - start >= 599 && end - start <= 601);
-  }
-  lane_sync();
-  mirrored = false;
-  for (u32 i = 0; i < 700; ++i) {
-    fm_steps(s, 1);
-    local_shared b32 cast;
-    if (is_main_thread()) {
-      const FfPurse *u = FT_SERVER(s, 0, FfPurse);
-      cast = u->cast_slot != 0;
-      mirrored |= FT_CLIENT(s, 0, FfPurse)->cast_end == end && FT_CLIENT(s, 0, FfPurse)->cast_slot == (u32)slot + 1;
-      if (cast) test_check_true(ft_bag_count(u, wing) == 5 && v3_distancesq(FT_SERVER(s, 0, FfBody)->pos, from) < 1e-4f);
-    }
-    lane_sync();
-    if (!cast) break;
-  }
-  if (is_main_thread()) {
-    u32 done = fm_tick(s);
-    f32 ms = (f32)(done - start) * 1000.0f / 60.0f;
-    test_check_true((i32)(done - end) >= 0 && done - end <= FF_TOWN_PROCESS && ms >= 10000.0f && ms <= 10422.0f);
-    test_check_true(mirrored && ft_bag_count(FT_SERVER(s, 0, FfPurse), wing) == 4);
-    test_check_true(v3_distancesq(FT_SERVER(s, 0, FfBody)->pos, lodestar) < 1e-4f && ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == 0);
-  }
-  lane_sync();
-  ft_run(s, 30);
-  if (is_main_thread()) {
-    test_check_true(ft_bag_count(FT_CLIENT(s, 0, FfPurse), wing) == 4 && !FT_CLIENT(s, 0, FfPurse)->cast_slot);
-    test_check_true(v3_distancesq(FT_CLIENT(s, 0, FfBody)->pos, lodestar) < 1e-2f);
-  }
-  lane_sync();
-  // a second use while it runs: TID_PK_BLINK_LIMIT and the first cast runs on
-  end = ft_cast(s, slot);
-  if (is_main_thread()) said = FT_SERVER(s, 0, FfFeed)->seq;
-  lane_sync();
-  ft_ask(s, 0, FF_REQ_USE, (u32)slot, 0, 0, 0);
-  if (is_main_thread()) {
-    test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_BLINK_LIMIT && FT_SERVER(s, 0, FfFeed)->seq == said + 1);
-    test_check_true(FT_SERVER(s, 0, FfPurse)->cast_end == end && FT_SERVER(s, 0, FfPurse)->cast_slot);
-  }
-  lane_sync();
-  // a step away ends it: nothing spent, no relocation
-  if (is_main_thread()) from = v3_add(lodestar, (v3){4.0f, 0.0f, 0.0f});
-  lane_sync();
-  ft_walk(s, 0, from);
-  fm_steps(s, 700);
-  if (is_main_thread()) {
-    const FfPurse *u = FT_SERVER(s, 0, FfPurse);
-    test_check_true(!u->cast_slot && ft_bag_count(u, wing) == 4 && v3_distancesq(FT_SERVER(s, 0, FfBody)->pos, lodestar) > 4.0f);
-    from = FT_SERVER(s, 0, FfBody)->pos;
-  }
-  lane_sync();
-  // an attack asked while it runs: the cast ends and no swing starts
-  end = ft_cast(s, slot);
-  if (is_main_thread()) {
-    mob = ft_mob(s, 0, from);
-    test_check_true(end && mob >= 0);
-    said = FT_SERVER(s, 0, FfStride)->swings, serial = ft_mob_get(s->sw, (u32)mob)->serial;
-  }
-  lane_sync();
-  ft_ask(s, 0, FF_REQ_ATTACK, (u32)mob, serial, 0, 0);
-  if (is_main_thread()) test_check_true(!FT_SERVER(s, 0, FfPurse)->cast_slot && FT_SERVER(s, 0, FfStride)->swings == said);
-  lane_sync();
-  // a mob's swing that misses: the damage message ends it
-  end = ft_cast(s, slot);
-  if (is_main_thread()) {
-    said = FT_SERVER(s, 0, FfFeed)->seq;
-    FfMob *m = fm_mob(s, (u32)mob);
-    FfMobBrain *b = fm_brain(s, (u32)mob);
-    m->pos = v3_add(FT_SERVER(s, 0, FfBody)->pos, (v3){1.0f, 0.0f, 0.0f});
-    m->act = FF_TOWN_ACT_IDLE, m->moving = false;
-    b->has_dest = b->arrived = b->returning = false, b->tm_move = INT64_MAX / 2, b->damaged = 0, b->target = 0;
-    b->striking = true, b->strike_tick = fm_tick(s) + 2, b->strike_target = ft_avatar(s, 0), b->strike_hit = false;
-    b->strike_method = 1;
-  }
-  lane_sync();
-  fm_steps(s, 4);
-  if (is_main_thread()) {
-    const FfFeed *f = FT_SERVER(s, 0, FfFeed);
-    test_check_true(end && f->seq == said + 1 && f->kind[said % FF_TOWN_FEED] == FF_FEED_STRUCK && !f->b[said % FF_TOWN_FEED]);
-    test_check_true(!FT_SERVER(s, 0, FfPurse)->cast_slot && ft_bag_count(FT_SERVER(s, 0, FfPurse), wing) == 4);
-    ft_skill_calm(s, (u32)mob);
-  }
-  lane_sync();
-  // death ends it
-  end = ft_cast(s, slot);
-  if (is_main_thread()) ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfCharacter)->hp = 0;
-  lane_sync();
-  fm_steps(s, 2);
-  if (is_main_thread()) {
-    test_check_true(end && !FT_SERVER(s, 0, FfPurse)->cast_slot && ft_bag_count(FT_SERVER(s, 0, FfPurse), wing) == 4);
-    ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfCharacter)->hp = 46;
-  }
-  lane_sync();
-  // the stack gone from its slot as the cast completes: TID_PK_BLINK_LIMIT, nothing spent, no relocation
-  end = ft_cast(s, slot);
-  if (is_main_thread()) {
-    FfPurse *u = ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfPurse);
-    u->item[slot] = 0, u->count[slot] = 0;
-    from = FT_SERVER(s, 0, FfBody)->pos;
-  }
-  lane_sync();
-  ft_run_to(s, end + 2 * FF_TOWN_PROCESS);
-  if (is_main_thread()) {
-    test_check_true(end && !FT_SERVER(s, 0, FfPurse)->cast_slot && ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_BLINK_LIMIT);
-    test_check_true(v3_distancesq(FT_SERVER(s, 0, FfBody)->pos, from) < 1e-4f);
-    ft_destroy(s);
-  }
-  lane_sync();
+// main lane: where client 0's newest snapshot puts its avatar
+hz_internal v3 ft_said_pos(FtSim *s) {
+  FfBody b = {0};
+  NetTick at;
+  const NetGhost *g = FT_CLIENT(s, 0, NetGhost);
+  return g && netcode_client_snapshot_component(s->c[0].cl, g->id, &FfBody_net_desc, &b, &at) ? b.pos : (v3){0};
 }
 
-
-// every lane: client 0 uses the bag slot and the clock runs on about 533 ms, the shortest spacing oracle §20 saw accepted
-hz_internal void ft_use(FtSim *s, i32 slot) {
-  if (is_main_thread()) ff_town_ask(&s->c[0].asks, FF_REQ_USE, (u32)slot, 0, 0, 0);
-  lane_sync();
-  ft_run(s, 32);
-}
+// main lane: no cast on the server, nor in client 0's newest snapshot
+hz_internal b32 ft_no_cast(FtSim *s) { return !FT_SERVER(s, 0, FfCast)->slot && !s->c[0].view.said.cast.slot; }
 
 // main lane, setup: a stack of count in the first free bag slot; returns the slot
 hz_internal i32 ft_stack(FtSim *s, u32 item, i32 count) {
@@ -7594,15 +7473,501 @@ hz_internal i32 ft_stack(FtSim *s, u32 item, i32 count) {
   return -1;
 }
 
-// oracle §20 (consumable.mp-fp.use) at Flaris Lui: a First Refresher for 28 Penya and a VitalDrink 100 for 108, nine of
-// each sold back for 63 and 243 (OnBuyItem, OnSellItem: a quarter of dwCost). The §20 Vagrant, level 15 with STR 15,
-// STA 120, DEX 15 and INT 100, holds 301 MP and 261 FP: a Refresher restores 25 MP and a VitalDrink 30 FP, one spent
-// each, at 533 ms spacing as neither has a cooltime group; a VitalDrink at full FP is still spent, and from
-// dwAbilityMin (250) on only 30% lands. A dead character uses nothing, and the pools change only through the server's
-// DoUseItem and DoUseItemFood (MoverSkill.cpp:1275-1520, 3054-3134)
+// main lane: the feed entries of a kind and FF_TID_* since seq
+hz_internal u32 ft_said(const FfFeed *f, u32 since, u32 kind, u32 a) {
+  u32 n = 0;
+  for (u32 i = since; i != f->seq; ++i) n += f->kind[i % FF_TOWN_FEED] == kind && f->a[i % FF_TOWN_FEED] == a;
+  return n;
+}
+
+// oracle §19 (travel.blinkwing.flaris): from the default spawn and from the oracle's own origin by the Small Aibatts
+// (6915, 97, 2965 with Z negated), one starter Town Blinkwing. IsItemRedyTime starts its 10,000 ms cast as the server
+// takes the USE; CUser::Process completes it at the first process past m_nReadyTime, where DoUseItem spends one and
+// REPLACEs the user to the Lodestar (6968.385, 100, 3328.863), debit and move on one tick (Mover.cpp:8577-8622;
+// User.cpp:382-411; MoverSkill.cpp:1732-1830). Input, acceptance, debit and move are timed apart: the server's span
+// is exactly 600 ticks from acceptance to m_nReadyTime and at most one process more to the debit. Against the oracle's
+// samples from the press (5 wings at 10.156 s, 4 at 10.422 s) the harness can only show the client still holding 5 at
+// 10.000 s and 4 by 10.422 s: its transport adds no retail round trip, so the 10.156 s sample is not reproduced and no
+// delay is added for it. A second use says TID_PK_BLINK_LIMIT. A named wing, a firework and a board, timed items too,
+// start no cast: nothing is spent and nobody moves
+void test_ff_town_blinkwing(void) {
+  local_shared FtSim *s;
+  local_shared u32 wing, server_debit, server_moved, client_debit, client_moved;
+  local_shared i32 slot;
+  local_shared v3 lodestar, origin;
+  local_shared FtCastTimes t;
+  local_shared b32 mirrored;
+  if (is_main_thread()) {
+    s = ft_create(NULL);
+    ft_client_open(s, 0, 9601u, 0x9601ull);
+    wing = ff_item_id("II_SYS_BLI_TWO_TOWNBLINKWING");
+    const FfItemProp *p = ff_item_prop(wing);
+    test_check_true(p && p->ready_ms == 10000 && p->kind2 == FF_IK2_BLINKWING && p->kind3 == FF_IK3_TOWNBLINKWING);
+    test_check_true(p->ready_ms * 60 / 1000 == FT_WING_TICKS && !ff_item_prop(ff_item_id("II_GEN_REF_REF_FIRST"))->ready_ms);
+  }
+  lane_sync();
+  ft_run(s, 60);
+  for (u32 round = 0; round < 2; ++round) {
+    if (is_main_thread() && round == 1) {
+      f32 y = 97.0f;
+      v3 at = {6915.0f, 97.0f, -2965.0f};
+      test_check_true(ft_stand(at, &y));
+      at.y = y;
+      ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfBody)->pos = at;
+      ff_town_stand(ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfStride));
+    }
+    lane_sync();
+    ft_run(s, 30);
+    if (is_main_thread()) {
+      const FfPurse *u = FT_SERVER(s, 0, FfPurse);
+      origin = FT_SERVER(s, 0, FfBody)->pos;
+      if (round == 1) test_check_true(m_absf(origin.x - 6915.0f) < 0.5f && m_absf(origin.z + 2965.0f) < 0.5f);
+      lodestar = ff_town_revival_at(origin);
+      test_check_true(m_absf(lodestar.x - 6968.385f) < 0.01f && m_absf(lodestar.y - 100.0f) < 0.01f &&
+                      m_absf(lodestar.z + 3328.863f) < 0.01f);
+      slot = ft_bag_slot(u, wing);
+      test_check_true(slot >= 0 && ft_bag_count(u, wing) == 5 - (i32)round && ft_no_cast(s));
+      server_debit = server_moved = client_debit = client_moved = 0, mirrored = false;
+    }
+    lane_sync();
+    t = ft_cast(s, slot);
+    if (is_main_thread()) {
+      const FfCast *c = FT_SERVER(s, 0, FfCast);
+      test_check_true(t.end && c->slot == (u32)slot + 1 && c->item == wing);
+      test_check_true(t.end - t.accept + 1 >= FT_WING_TICKS && t.end - t.accept <= FT_WING_TICKS + 1);
+      test_check_true(t.accept - t.input < 30);
+    }
+    lane_sync();
+    for (u32 i = 0; i < 720; ++i) {
+      fm_steps(s, 1);
+      local_shared b32 done;
+      if (is_main_thread()) {
+        u32 now = (u32)fm_tick(s);
+        const FfTownSeen *v = &s->c[0].view;
+        mirrored |= v->said.cast.slot == (u32)slot + 1 && v->said.cast.item == wing && v->said.cast.end == t.end;
+        if (!server_debit && ft_bag_count(FT_SERVER(s, 0, FfPurse), wing) == 4 - (i32)round) server_debit = now;
+        if (!server_moved && v3_distancesq(FT_SERVER(s, 0, FfBody)->pos, lodestar) < 1e-4f) server_moved = now;
+        if (!client_debit && ft_bag_count(&v->said.purse, wing) == 4 - (i32)round) client_debit = now;
+        if (!client_moved && v3_distancesq(ft_said_pos(s), lodestar) < 1e-4f) client_moved = now;
+        if (now - t.input <= FT_WING_TICKS) test_check_true(!server_debit && !server_moved && !client_debit && !client_moved);
+        if (!server_debit) test_check_true(v3_distancesq(FT_SERVER(s, 0, FfBody)->pos, origin) < 1e-4f);
+        done = client_debit && client_moved;
+      }
+      lane_sync();
+      if (done) break;
+    }
+    if (is_main_thread()) {
+      log_info("blinkwing round %: input %, accepted +%, ready +%, debit and move +%, client debit +% move + % ticks",
+               fmt_u32(round), fmt_u32(t.input), fmt_u32(t.accept - t.input), fmt_u32(t.end - t.input),
+               fmt_u32(server_debit - t.input), fmt_u32(client_debit - t.input), fmt_u32(client_moved - t.input));
+      test_check_true(mirrored && server_debit && server_debit == server_moved);
+      test_check_true((i32)(server_debit - t.end) >= 0 && server_debit - t.end <= FF_TOWN_PROCESS);
+      // 10.422 s, the oracle's first relocated sample, is 625 ticks
+      test_check_true(client_debit >= server_debit && client_debit - t.input <= 625u && client_moved - t.input <= 625u);
+      test_check_true(ft_no_cast(s) && ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == 0);
+    }
+    lane_sync();
+  }
+  // a second use while it runs: TID_PK_BLINK_LIMIT, the first cast runs on; then a cancel request ends it
+  t = ft_cast(s, slot);
+  if (is_main_thread()) server_debit = FT_SERVER(s, 0, FfFeed)->seq;
+  lane_sync();
+  ft_ask(s, 0, FF_REQ_USE, (u32)slot, 0, 0, 0);
+  if (is_main_thread()) {
+    test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_BLINK_LIMIT && FT_SERVER(s, 0, FfFeed)->seq == server_debit + 1);
+    test_check_true(t.end && FT_SERVER(s, 0, FfCast)->end == t.end && s->c[0].view.said.cast.end == t.end);
+  }
+  lane_sync();
+  ft_ask(s, 0, FF_REQ_CAST_CANCEL, 0, 0, 0, 0);
+  if (is_main_thread()) test_check_true(ft_no_cast(s) && ft_bag_count(FT_SERVER(s, 0, FfPurse), wing) == 3);
+  lane_sync();
+  static const char *const timed[3] = {"II_SYS_BLI_BLI_FLARIS", "II_GEN_MAG_TRI_NEWYEARBOMB", "II_RID_RID_BOR_HOVER"};
+  for (u32 n = 0; n < 3; ++n) {
+    local_shared i32 at;
+    local_shared u32 item, since;
+    if (is_main_thread()) {
+      item = ff_item_id((CString)timed[n]);
+      test_check_true(ff_item_prop(item) && ff_item_prop(item)->ready_ms);
+      at = ft_stack(s, item, 1);
+      origin = FT_SERVER(s, 0, FfBody)->pos, since = FT_SERVER(s, 0, FfFeed)->seq;
+    }
+    lane_sync();
+    ft_ask(s, 0, FF_REQ_USE, (u32)at, 0, 0, 0);
+    ft_run(s, FT_WING_TICKS + 60);
+    if (is_main_thread()) {
+      // the board is equipment: it goes on as before, kept whole; the named wing and the firework are refused
+      const FfPurse *u = FT_SERVER(s, 0, FfPurse);
+      FfGear *gear = ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfGear);
+      i32 worn = 0;
+      for (u32 k = 0; k < FF_TOWN_PARTS; ++k) worn += gear->item[k] == item ? gear->count[k] : 0;
+      test_check_true(ft_bag_count(u, item) + worn == 1 && ft_no_cast(s) && ft_bag_count(u, wing) == 3);
+      test_check_true(n == 2 || ft_said(FT_SERVER(s, 0, FfFeed), since, FF_FEED_REFUSED, FF_TID_CANNOT_EQUIP) == 1);
+      test_check_true(v3_distancesq(FT_SERVER(s, 0, FfBody)->pos, origin) < 1e-4f);
+      for (u32 k = 0; k < FF_TOWN_PARTS; ++k)
+        if (gear->item[k] == item) gear->item[k] = 0, gear->count[k] = 0;
+      ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfPurse)->item[at] = 0;
+    }
+    lane_sync();
+  }
+  if (is_main_thread()) ft_destroy(s);
+  lane_sync();
+}
+
+// every lane: a cast begun with nothing in the way, then the test's interruption; afterwards no cast on either side
+// and the five wings whole
+hz_internal void ft_cast_ends(FtSim *s, i32 slot, u32 wing) {
+  ft_run(s, 30);
+  if (is_main_thread()) {
+    test_check_true(ft_no_cast(s) && ft_bag_count(FT_SERVER(s, 0, FfPurse), wing) == 5);
+    test_check_true(ft_bag_count(&s->c[0].view.said.purse, wing) == 5 && FT_SERVER(s, 0, FfPurse)->count[slot] == 5);
+  }
+  lane_sync();
+}
+
+// a cast ends with nothing spent on each interruption v15 has, every one through the player's inputs or the server's
+// own combat: a step away and a jump (fCastCancel, WndWorldControlPlayer.cpp:330-341, 421-560); an attack request
+// (IsAttackAble, Mover.cpp:6480-6489); a skill shortcut with no target and an attack command on a distant target,
+// which the client spends on the cancel alone, sending no attack and walking nowhere (CMD_SetUseSkill,
+// MoverMsg.cpp:182-208); the avatar's own swing reaching its target, begun before the wing and with no strike back,
+// and the same inside an Action Slot chain (the damage message names it as attacker, DPClient.cpp:1811-1818); a mob's
+// swing that misses, and one that kills (DoDie, Mover.cpp:5184-5190)
+void test_ff_town_blinkwing_cancel(void) {
+  local_shared FtSim *s;
+  local_shared u32 mob, serial, wing, said, swings, contacts;
+  local_shared i32 slot;
+  local_shared v3 at;
+  local_shared FtCastTimes t;
+  local_shared FfPlay p;
+  local_shared FfInteraction i;
+  local_shared FfTownSeen view;
+  local_shared FfPlayMob far;
+  ft_skill_open(&s, &mob, &serial, 9611u);
+  if (is_main_thread()) {
+    wing = ff_item_id("II_SYS_BLI_TWO_TOWNBLINKWING");
+    slot = ft_bag_slot(FT_SERVER(s, 0, FfPurse), wing);
+    at = FT_SERVER(s, 0, FfBody)->pos;
+    test_check_true(slot >= 0);
+  }
+  lane_sync();
+  // a step away, then back
+  t = ft_cast(s, slot);
+  ft_walk(s, 0, v3_add(at, (v3){0.0f, 0.0f, 4.0f}));
+  if (is_main_thread()) test_check_true(t.end && v3_distancesq(FT_SERVER(s, 0, FfBody)->pos, at) > 4.0f);
+  lane_sync();
+  ft_cast_ends(s, slot, wing);
+  ft_walk(s, 0, at);
+  // a jump
+  t = ft_cast(s, slot);
+  if (is_main_thread()) s->c[0].keys = FF_KEY_JUMP;
+  lane_sync();
+  ft_run(s, 6);
+  if (is_main_thread()) s->c[0].keys = 0;
+  lane_sync();
+  ft_run(s, 120);
+  if (is_main_thread()) test_check_true(t.end);
+  lane_sync();
+  ft_cast_ends(s, slot, wing);
+  ft_walk(s, 0, at);
+  // an attack request: no swing starts
+  t = ft_cast(s, slot);
+  if (is_main_thread()) swings = FT_SERVER(s, 0, FfStride)->swings;
+  lane_sync();
+  ft_ask(s, 0, FF_REQ_ATTACK, mob, serial, 0, 0);
+  if (is_main_thread()) test_check_true(t.end && FT_SERVER(s, 0, FfStride)->swings == swings);
+  lane_sync();
+  ft_cast_ends(s, slot, wing);
+  // the client's commands while the snapshot says a cast runs: a known skill with no target, then the basic attack on
+  // a monster far out of reach; each sends only the cancel
+  t = ft_cast(s, slot);
+  ft_run(s, 15);
+  if (is_main_thread()) {
+    test_check_true(t.end);
+    view = (FfTownSeen){0}, i = (FfInteraction){0};
+    test_check_true(ff_town_read_avatar(s->c[0].cl, FT_CLIENT(s, 0, NetGhost)->id, &view) && view.said.cast.slot);
+    p = (FfPlay){.remote = true, .casting = view.said.cast.slot != 0, .level = 15, .clean_hit = true, .hp = 57,
+                 .target = -1, .cmd = -1, .cmd_target = -1, .next_action = -1, .request_slot = -1};
+    test_check_true(ff_play_use(&p, 1) && p.cast_cancel && p.cmd == -1 && p.request_slot < 0);
+    ff_town_client_combat(&view, &s->c[0].asks, &p, &i);
+    test_check_true(!p.cast_cancel && !view.attack_request && s->c[0].asks.count == 1);
+    swings = FT_SERVER(s, 0, FfStride)->swings;
+  }
+  lane_sync();
+  ft_run(s, 30);
+  if (is_main_thread()) test_check_true(FT_SERVER(s, 0, FfStride)->swings == swings && !s->c[0].asks.count);
+  lane_sync();
+  ft_cast_ends(s, slot, wing);
+  t = ft_cast(s, slot);
+  ft_run(s, 15);
+  if (is_main_thread()) {
+    test_check_true(t.end && ff_town_read_avatar(s->c[0].cl, FT_CLIENT(s, 0, NetGhost)->id, &view) && view.said.cast.slot);
+    far = (FfPlayMob){.spec = &ff_mob_specs[0], .hp = 120, .serial = serial, .pos = v3_add(at, (v3){30.0f, 0.0f, 0.0f}),
+                      .model.count = 1};
+    p.casting = true, p.target = 0, p.mobs = &far, p.count = 1;
+    ff_play_command(&p, 0);
+    test_check_true(p.cast_cancel && p.cmd == -1 && p.cmd_target == -1);
+    ff_town_client_combat(&view, &s->c[0].asks, &p, &i);
+    test_check_true(!view.attack_request && s->c[0].asks.count == 1);
+    p.casting = false;
+    test_check_true(ff_play_arrive(&p, at) == FF_ARRIVE_NONE && p.request_slot < 0);
+  }
+  lane_sync();
+  ft_run(s, 30);
+  if (is_main_thread()) test_check_true(v3_distancesq(FT_SERVER(s, 0, FfBody)->pos, at) < 1e-2f);
+  lane_sync();
+  ft_cast_ends(s, slot, wing);
+  // the avatar's own swing, begun first, reaches the calm Aibatt after the wing: its hit or miss ends the cast
+  if (is_main_thread()) {
+    ft_skill_durable(s, mob);
+    said = FT_SERVER(s, 0, FfFeed)->seq, swings = FT_SERVER(s, 0, FfStride)->swings;
+    contacts = FT_SERVER(s, 0, FfStride)->contacts;
+    ff_town_ask(&s->c[0].asks, FF_REQ_ATTACK, mob, serial, 0, 0);
+  }
+  lane_sync();
+  for (u32 n = 0; n < 60; ++n) {
+    local_shared b32 swinging;
+    fm_steps(s, 1);
+    if (is_main_thread()) swinging = FT_SERVER(s, 0, FfStride)->swings != swings;
+    lane_sync();
+    if (swinging) break;
+  }
+  t = ft_cast(s, slot);
+  if (is_main_thread()) {
+    test_check_true(t.end && FT_SERVER(s, 0, FfStride)->swings == swings + 1 && FT_SERVER(s, 0, FfStride)->contacts == contacts);
+    ft_skill_calm(s, mob);
+  }
+  lane_sync();
+  // the tick the cast ends, the swing has reached the Aibatt and nothing has struck the avatar
+  for (u32 n = 0; n < 90; ++n) {
+    local_shared b32 ended;
+    fm_steps(s, 1);
+    if (is_main_thread()) {
+      ended = !FT_SERVER(s, 0, FfCast)->slot;
+      if (ended) test_check_true(FT_SERVER(s, 0, FfStride)->contacts != contacts && !ft_feed_count(FT_SERVER(s, 0, FfFeed), said, FF_FEED_STRUCK));
+    }
+    lane_sync();
+    if (ended) break;
+  }
+  if (is_main_thread()) ft_skill_calm(s, mob);
+  lane_sync();
+  ft_cast_ends(s, slot, wing);
+  // inside an Action Slot chain of Clean Hit and Brandish
+  if (is_main_thread()) ft_skill_vagrant(s, mob, 11, 3, 3, 1, 38, 20);
+  lane_sync();
+  ft_ask(s, 0, FF_REQ_SKILL_BAR, 1u | 2u << 3, 0, 0, 0);
+  if (is_main_thread()) {
+    ft_skill_vagrant(s, mob, 11, 3, 3, 1, 38, 20);
+    ft_skill_durable(s, mob);
+    swings = FT_SERVER(s, 0, FfStride)->swings, contacts = FT_SERVER(s, 0, FfStride)->contacts;
+    ff_town_ask(&s->c[0].asks, FF_REQ_ATTACK, mob, serial, 1, 1);
+  }
+  lane_sync();
+  for (u32 n = 0; n < 60; ++n) {
+    local_shared b32 swinging;
+    fm_steps(s, 1);
+    if (is_main_thread()) swinging = FT_SERVER(s, 0, FfStride)->swings != swings;
+    lane_sync();
+    if (swinging) break;
+  }
+  t = ft_cast(s, slot);
+  if (is_main_thread()) {
+    test_check_true(t.end && FT_SERVER(s, 0, FfSkillBar)->queue >= 0 && FT_SERVER(s, 0, FfStride)->contacts == contacts);
+    ft_skill_calm(s, mob);
+  }
+  lane_sync();
+  ft_run(s, 240);
+  if (is_main_thread()) {
+    test_check_true(FT_SERVER(s, 0, FfStride)->contacts != contacts);
+    ft_skill_calm(s, mob);
+  }
+  lane_sync();
+  ft_cast_ends(s, slot, wing);
+  ft_run(s, 240);
+  // a mob's swing that misses, then one that kills
+  for (u32 n = 0; n < 2; ++n) {
+    t = ft_cast(s, slot);
+    if (is_main_thread()) {
+      said = FT_SERVER(s, 0, FfFeed)->seq;
+      if (n == 1) ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfCharacter)->hp = 1;
+      FfMob *m = fm_mob(s, mob);
+      FfMobBrain *b = fm_brain(s, mob);
+      m->pos = v3_add(FT_SERVER(s, 0, FfBody)->pos, (v3){1.0f, 0.0f, 0.0f});
+      m->act = FF_TOWN_ACT_IDLE, m->moving = false;
+      b->has_dest = b->arrived = b->returning = false, b->tm_move = INT64_MAX / 2, b->damaged = 0, b->target = 0;
+      b->striking = true, b->strike_tick = fm_tick(s) + 2, b->strike_target = ft_avatar(s, 0), b->strike_hit = n == 1;
+      b->strike_method = 1;
+    }
+    lane_sync();
+    fm_steps(s, 4);
+    if (is_main_thread()) {
+      const FfFeed *f = FT_SERVER(s, 0, FfFeed);
+      test_check_true(t.end && f->kind[said % FF_TOWN_FEED] == FF_FEED_STRUCK && (n == 1) == (f->b[said % FF_TOWN_FEED] > 0));
+      test_check_true((n == 1) == (FT_SERVER(s, 0, FfCharacter)->hp <= 0));
+      ft_skill_calm(s, mob);
+    }
+    lane_sync();
+    ft_cast_ends(s, slot, wing);
+  }
+  if (is_main_thread()) ft_destroy(s);
+  lane_sync();
+}
+
+// the cast keeps the stack it was begun on (m_dwUseItemId, GetAtId at completion, User.cpp:389-398): the whole stack
+// banked and then taken back into the same slot is a new object, so the cast completes with TID_PK_BLINK_LIMIT, nothing
+// spent and nobody moved; part of the stack banked or sold leaves the rest, which pays; a second USE while it runs says
+// TID_PK_BLINK_LIMIT; the whole stack sold leaves nothing to pay with
+void test_ff_town_blinkwing_stack(void) {
+  local_shared FtSim *s;
+  local_shared u32 wing;
+  local_shared i32 slot, banker, lui;
+  local_shared v3 at, lodestar;
+  local_shared FtCastTimes t;
+  if (is_main_thread()) {
+    s = ft_create(NULL);
+    ft_client_open(s, 0, 9621u, 0x9621ull);
+    wing = ff_item_id("II_SYS_BLI_TWO_TOWNBLINKWING");
+    banker = ft_banker(), lui = ft_npc("MaFl_Lui");
+    test_check_true(banker >= 0 && lui >= 0);
+  }
+  lane_sync();
+  ft_run(s, 60);
+  ft_walk(s, 0, ft_at_npc(banker));
+  ft_ask(s, 0, FF_REQ_BANK_OPEN, (u32)banker, 0, 0, 0);
+  if (is_main_thread()) {
+    test_check_true(FT_SERVER(s, 0, FfBank)->open == (u32)banker + 1);
+    slot = ft_bag_slot(FT_SERVER(s, 0, FfPurse), wing);
+    at = FT_SERVER(s, 0, FfBody)->pos, lodestar = ff_town_revival_at(at);
+  }
+  lane_sync();
+  // all five banked and taken back into the slot they left
+  t = ft_cast(s, slot);
+  ft_ask(s, 0, FF_REQ_BANK_PUT, (u32)banker, 0, (u32)slot, 5);
+  if (is_main_thread()) {
+    test_check_true(t.end && !FT_SERVER(s, 0, FfPurse)->item[slot] && FT_SERVER(s, 0, FfCast)->slot == FF_TOWN_CAST_LOST);
+    test_check_true(FT_SERVER(s, 0, FfBank)->item[0] == wing && FT_SERVER(s, 0, FfBank)->count[0] == 5);
+  }
+  lane_sync();
+  ft_ask(s, 0, FF_REQ_BANK_GET, (u32)banker, 0, 0, 5);
+  if (is_main_thread()) test_check_true(FT_SERVER(s, 0, FfPurse)->item[slot] == wing && FT_SERVER(s, 0, FfPurse)->count[slot] == 5);
+  lane_sync();
+  ft_run_to(s, t.end + 30);
+  if (is_main_thread()) {
+    test_check_true(ft_no_cast(s) && ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_BLINK_LIMIT);
+    test_check_true(FT_SERVER(s, 0, FfPurse)->count[slot] == 5 && s->c[0].view.said.purse.count[slot] == 5);
+    test_check_true(v3_distancesq(FT_SERVER(s, 0, FfBody)->pos, at) < 1e-4f);
+  }
+  lane_sync();
+  // one banked: the four left pay
+  t = ft_cast(s, slot);
+  ft_ask(s, 0, FF_REQ_BANK_PUT, (u32)banker, 0, (u32)slot, 1);
+  ft_run_to(s, t.end + 30);
+  if (is_main_thread()) {
+    test_check_true(t.end && ft_no_cast(s) && FT_SERVER(s, 0, FfPurse)->count[slot] == 3 && FT_SERVER(s, 0, FfBank)->count[0] == 1);
+    test_check_true(v3_distancesq(FT_SERVER(s, 0, FfBody)->pos, lodestar) < 1e-4f && s->c[0].view.said.purse.count[slot] == 3);
+  }
+  lane_sync();
+  // at Lui: one sold, a second USE refused, the two left pay one
+  ft_walk(s, 0, ft_at_npc(lui));
+  if (is_main_thread()) at = FT_SERVER(s, 0, FfBody)->pos;
+  lane_sync();
+  t = ft_cast(s, slot);
+  ft_ask(s, 0, FF_REQ_SELL, (u32)lui, (u32)slot, 1, 0);
+  ft_ask(s, 0, FF_REQ_USE, (u32)slot, 0, 0, 0);
+  if (is_main_thread()) {
+    test_check_true(t.end && FT_SERVER(s, 0, FfPurse)->count[slot] == 2 && FT_SERVER(s, 0, FfCast)->slot == (u32)slot + 1);
+    test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_BLINK_LIMIT && FT_SERVER(s, 0, FfCast)->end == t.end);
+  }
+  lane_sync();
+  ft_run_to(s, t.end + 30);
+  if (is_main_thread()) {
+    test_check_true(ft_no_cast(s) && FT_SERVER(s, 0, FfPurse)->count[slot] == 1);
+    test_check_true(v3_distancesq(FT_SERVER(s, 0, FfBody)->pos, lodestar) < 1e-4f);
+  }
+  lane_sync();
+  // the last one sold
+  ft_walk(s, 0, ft_at_npc(lui));
+  t = ft_cast(s, slot);
+  if (is_main_thread()) at = FT_SERVER(s, 0, FfBody)->pos;
+  lane_sync();
+  ft_ask(s, 0, FF_REQ_SELL, (u32)lui, (u32)slot, 1, 0);
+  ft_run_to(s, t.end + 30);
+  if (is_main_thread()) {
+    test_check_true(t.end && ft_no_cast(s) && !ft_bag_count(FT_SERVER(s, 0, FfPurse), wing));
+    test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_BLINK_LIMIT && v3_distancesq(FT_SERVER(s, 0, FfBody)->pos, at) < 1e-4f);
+    ft_destroy(s);
+  }
+  lane_sync();
+}
+
+// the cast is the session's, never the character's: a new avatar starts with none (Mover.cpp:471-472). Leaving
+// mid-cast and rejoining the same live server on the same key, before its end and after it, or after a cast already
+// cancelled, shows no cast on either peer, spends nothing and moves nobody
+void test_ff_town_blinkwing_rejoin(void) {
+  local_shared FtSim *s;
+  local_shared u32 wing;
+  local_shared i32 slot;
+  local_shared v3 at;
+  local_shared FtCastTimes t;
+  const u64 guest = 0x9631963196319631ull;
+  if (is_main_thread()) {
+    s = ft_create(NULL);
+    ft_client_open(s, 0, 9631u, guest);
+    wing = ff_item_id("II_SYS_BLI_TWO_TOWNBLINKWING");
+  }
+  lane_sync();
+  ft_run(s, 60);
+  if (is_main_thread()) slot = ft_bag_slot(FT_SERVER(s, 0, FfPurse), wing), at = FT_SERVER(s, 0, FfBody)->pos;
+  lane_sync();
+  for (u32 n = 0; n < 3; ++n) {
+    t = ft_cast(s, slot);
+    if (n == 2) ft_ask(s, 0, FF_REQ_CAST_CANCEL, 0, 0, 0, 0);
+    ft_run(s, 30);
+    ft_leave(s, 0);
+    if (n == 1) ft_run_to(s, t.end + 60);
+    if (is_main_thread()) ft_client_open(s, 0, 9632u + n, guest);
+    lane_sync();
+    ft_rejoined(s, 0);
+    ft_run(s, 30);
+    if (is_main_thread()) test_check_true(t.end && ft_no_cast(s));
+    lane_sync();
+    ft_run_to(s, t.end + 60);
+    if (is_main_thread()) {
+      const FfPurse *u = FT_SERVER(s, 0, FfPurse);
+      test_check_true(ft_no_cast(s) && u->count[slot] == 5 && s->c[0].view.said.purse.count[slot] == 5);
+      test_check_true(v3_distancesq(FT_SERVER(s, 0, FfBody)->pos, at) < 1e-2f && ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == 0);
+    }
+    lane_sync();
+  }
+  if (is_main_thread()) ft_destroy(s);
+  lane_sync();
+}
+
+// every lane: client 0 uses the bag slot and the clock runs on about 533 ms, the shortest spacing oracle §20 saw accepted
+hz_internal void ft_use(FtSim *s, i32 slot) {
+  if (is_main_thread()) ff_town_ask(&s->c[0].asks, FF_REQ_USE, (u32)slot, 0, 0, 0);
+  lane_sync();
+  ft_run(s, 32);
+}
+
+// every lane: one sale at Lui and the Penya it paid
+hz_internal void ft_sale(FtSim *s, i32 lui, i32 slot, i32 count, i32 paid) {
+  local_shared i32 penya;
+  if (is_main_thread()) penya = FT_SERVER(s, 0, FfPurse)->penya;
+  lane_sync();
+  ft_ask(s, 0, FF_REQ_SELL, (u32)lui, (u32)slot, (u32)count, 0);
+  if (is_main_thread()) test_check_true(FT_SERVER(s, 0, FfPurse)->penya == penya + paid && s->c[0].view.said.purse.penya == penya + paid);
+  lane_sync();
+}
+
+// oracle §20 (consumable.mp-fp.use) at Flaris Lui: a First Refresher for 28 Penya and a VitalDrink 100 for 108; one of
+// each sold back for 7 and 27 and nine for 63 and 243 (OnBuyItem; OnSellItem, a quarter of dwCost). The §20 Vagrant,
+// level 15 with STR 15, STA 120, DEX 15 and INT 100, holds 301 MP and 261 FP: a Refresher restores 25 MP and a
+// VitalDrink 30 FP, one spent each, at 533 ms spacing as neither has a cooltime group (CooltimeMgr.cpp:19-42); a
+// VitalDrink at full FP is still spent. From dwAbilityMin (250) on only 30% lands, with TID_GAME_LIMITMP or LIMITFP,
+// unless that 30% would reach the maximum, which then fills with no word (MoverSkill.cpp:3091-3111). A dead character's
+// use is dropped without a word (MoverSkill.cpp:1275-1279); the pools change only through the server
 void test_ff_town_mp_fp_consumables(void) {
   local_shared FtSim *s;
-  local_shared u32 refresher, vital;
+  local_shared u32 refresher, vital, said;
   local_shared i32 lui, ref_slot, vit_slot;
   if (is_main_thread()) {
     s = ft_create(NULL);
@@ -7612,6 +7977,7 @@ void test_ff_town_mp_fp_consumables(void) {
     test_check_true(r && r->kind2 == FF_IK2_REFRESHER && r->dst[0] == FF_DST_MP && r->adj[0] == 25 && r->cost == 28);
     test_check_true(v && v->kind2 == FF_IK2_POTION && v->dst[0] == FF_DST_FP && v->adj[0] == 30 && v->cost == 108);
     test_check_true(!r->cool_ms && !v->cool_ms && r->circle_time == -1 && v->circle_time == -1 && !r->ready_ms && !v->ready_ms);
+    test_check_true(r->ability_min == 250 && v->ability_min == 250);
     lui = ft_npc("MaFl_Lui");
     test_check_true(lui >= 0 && ft_stock("MaFl_Lui", "II_GEN_REF_REF_FIRST") >= 0 && ft_stock("MaFl_Lui", "II_GEN_POT_DRI_VITAL100") >= 0);
   }
@@ -7621,19 +7987,22 @@ void test_ff_town_mp_fp_consumables(void) {
   lane_sync();
   ft_walk(s, 0, ft_at_npc(lui));
   ft_ask(s, 0, FF_REQ_BUY, (u32)lui, (u32)ft_stock("MaFl_Lui", "II_GEN_REF_REF_FIRST"), 0, 1);
+  if (is_main_thread()) test_check_true(FT_SERVER(s, 0, FfPurse)->penya == 2000 - 28 && ft_bag_count(FT_SERVER(s, 0, FfPurse), refresher) == 1);
+  lane_sync();
   ft_ask(s, 0, FF_REQ_BUY, (u32)lui, (u32)ft_stock("MaFl_Lui", "II_GEN_POT_DRI_VITAL100"), 0, 1);
   if (is_main_thread()) {
     FfPurse *u = ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfPurse);
-    test_check_true(u->penya == 2000 - 28 - 108 && ft_bag_count(u, refresher) == 1 && ft_bag_count(u, vital) == 1);
+    test_check_true(u->penya == 2000 - 28 - 108 && ft_bag_count(u, vital) == 1 && s->c[0].view.said.purse.penya == u->penya);
     ref_slot = ft_bag_slot(u, refresher), vit_slot = ft_bag_slot(u, vital);
-    u->count[ref_slot] = u->count[vit_slot] = 9;
+    u->count[ref_slot] = u->count[vit_slot] = 10;
   }
   lane_sync();
-  ft_ask(s, 0, FF_REQ_SELL, (u32)lui, (u32)ref_slot, 9, 0);
-  ft_ask(s, 0, FF_REQ_SELL, (u32)lui, (u32)vit_slot, 9, 0);
+  ft_sale(s, lui, ref_slot, 1, 7);
+  ft_sale(s, lui, vit_slot, 1, 27);
+  ft_sale(s, lui, ref_slot, 9, 63);
+  ft_sale(s, lui, vit_slot, 9, 243);
   if (is_main_thread()) {
-    const FfPurse *u = FT_SERVER(s, 0, FfPurse);
-    test_check_true(u->penya == 2000 - 28 - 108 + 63 + 243 && !ft_bag_count(u, refresher) && !ft_bag_count(u, vital));
+    test_check_true(!ft_bag_count(FT_SERVER(s, 0, FfPurse), refresher) && !ft_bag_count(FT_SERVER(s, 0, FfPurse), vital));
     // the §20 fixture, its standing recovery held off so only the items move the pools
     EcsEntity e = ft_avatar(s, 0);
     FfCharacter *c = ecs_component_get_mut(s->sw, e, FfCharacter);
@@ -7647,6 +8016,7 @@ void test_ff_town_mp_fp_consumables(void) {
     ecs_component_get_mut(s->sw, e, FfAvatar)->recovery_at = 1e9;
     g->mp = 73, g->fp = 129;
     ref_slot = ft_stack(s, refresher, 8), vit_slot = ft_stack(s, vital, 8);
+    said = FT_SERVER(s, 0, FfFeed)->seq;
   }
   lane_sync();
   // 73 -> 98 -> 123 MP and 129 -> 159 FP, at 533 ms each
@@ -7666,29 +8036,51 @@ void test_ff_town_mp_fp_consumables(void) {
   ft_use(s, vit_slot);
   if (is_main_thread()) {
     test_check_true(FT_SERVER(s, 0, FfProgress)->fp == 261 && FT_SERVER(s, 0, FfPurse)->count[vit_slot] == 6);
-    // at or past dwAbilityMin (250) only 30% lands: 260 -> 267 MP and 250 -> 259 FP (MoverSkill.cpp:3091-3111)
+    const FfFeed *f = FT_SERVER(s, 0, FfFeed);
+    test_check_true(!ft_said(f, said, FF_FEED_NOTICE, FF_TID_LIMITMP) && !ft_said(f, said, FF_FEED_NOTICE, FF_TID_LIMITFP));
     FfProgress *g = ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfProgress);
-    g->mp = 260, g->fp = 250;
+    g->mp = 260, g->fp = 250, said = f->seq;
   }
   lane_sync();
+  // 260 -> 267 MP and 250 -> 259 FP, each with its notice
   ft_use(s, ref_slot);
   ft_use(s, vit_slot);
   if (is_main_thread()) {
+    const FfFeed *f = FT_SERVER(s, 0, FfFeed);
     test_check_true(FT_SERVER(s, 0, FfProgress)->mp == 267 && FT_SERVER(s, 0, FfProgress)->fp == 259);
     test_check_true(FT_SERVER(s, 0, FfPurse)->count[ref_slot] == 5 && FT_SERVER(s, 0, FfPurse)->count[vit_slot] == 5);
-    ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfCharacter)->hp = 0;
+    test_check_true(ft_said(f, said, FF_FEED_NOTICE, FF_TID_LIMITMP) == 1 && ft_said(f, said, FF_FEED_NOTICE, FF_TID_LIMITFP) == 1);
+    test_check_true(ft_said(&s->c[0].view.said.feed, said, FF_FEED_NOTICE, FF_TID_LIMITFP) == 1);
+    FfProgress *g = ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfProgress);
+    g->mp = 295, g->fp = 255, said = f->seq;
   }
   lane_sync();
+  // 295 + 7 and 255 + 9 reach the maxima: 301 and 261, no notice
+  ft_use(s, ref_slot);
+  ft_use(s, vit_slot);
+  if (is_main_thread()) {
+    const FfFeed *f = FT_SERVER(s, 0, FfFeed);
+    test_check_true(FT_SERVER(s, 0, FfProgress)->mp == 301 && FT_SERVER(s, 0, FfProgress)->fp == 261);
+    test_check_true(FT_SERVER(s, 0, FfPurse)->count[ref_slot] == 4 && FT_SERVER(s, 0, FfPurse)->count[vit_slot] == 4);
+    test_check_true(!ft_said(f, said, FF_FEED_NOTICE, FF_TID_LIMITMP) && !ft_said(f, said, FF_FEED_NOTICE, FF_TID_LIMITFP));
+    FfProgress *g = ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfProgress);
+    g->mp = 100;
+    ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfCharacter)->hp = 0;
+    said = f->seq;
+  }
+  lane_sync();
+  // dead: nothing used, nothing said
   ft_use(s, ref_slot);
   if (is_main_thread()) {
-    test_check_true(FT_SERVER(s, 0, FfProgress)->mp == 267 && FT_SERVER(s, 0, FfPurse)->count[ref_slot] == 5);
-    test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_CANNOT_EQUIP);
+    test_check_true(FT_SERVER(s, 0, FfProgress)->mp == 100 && FT_SERVER(s, 0, FfPurse)->count[ref_slot] == 4);
+    test_check_true(FT_SERVER(s, 0, FfFeed)->seq == said);
   }
   lane_sync();
   ft_run(s, 30);
   if (is_main_thread()) {
-    test_check_true(FT_CLIENT(s, 0, FfProgress)->mp == 267 && FT_CLIENT(s, 0, FfProgress)->fp == 259);
-    test_check_true(FT_CLIENT(s, 0, FfPurse)->count[ref_slot] == 5 && FT_CLIENT(s, 0, FfPurse)->count[vit_slot] == 5);
+    const FfTownSeen *v = &s->c[0].view;
+    test_check_true(v->said.progress.mp == 100 && v->said.progress.fp == 261 && v->said.feed.seq == said);
+    test_check_true(v->said.purse.count[ref_slot] == 4 && v->said.purse.count[vit_slot] == 4);
     ft_destroy(s);
   }
   lane_sync();
@@ -7702,53 +8094,140 @@ hz_internal i64 ft_total_xp(FtSim *s, u32 k) {
   return n;
 }
 
-// main lane, setup: the quest's two kill counters
-hz_internal void ft_set_kills(FtSim *s, u32 quest, i32 kills0, i32 kills1) {
-  FfQuestLog *l = ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfQuestLog);
+// main lane: one of the quest's two kill counters, -1 when it is not in the log
+hz_internal i32 ft_counter(const FfQuestLog *l, u32 quest, u32 which) {
   for (u32 i = 0; i < l->count; ++i)
-    if (l->id[i] == quest) l->kills0[i] = (u16)kills0, l->kills1[i] = (u16)kills1;
+    if (l->id[i] == quest) return which ? l->kills1[i] : l->kills0[i];
+  return -1;
 }
 
-hz_internal b32 ft_quest_active(const FfQuestLog *l, u32 quest) {
-  for (u32 i = 0; i < l->count; ++i)
-    if (l->id[i] == quest) return true;
-  return false;
+hz_internal b32 ft_quest_active(const FfQuestLog *l, u32 quest) { return ft_counter(l, quest, 0) >= 0; }
+
+// the spec index of a mover id
+hz_internal u32 ft_spec(u32 id) {
+  for (u32 i = 0; i < FF_MOB_SPEC_COUNT; ++i)
+    if (ff_mob_specs[i].id == id) return i;
+  return FF_MOB_SPEC_COUNT;
 }
 
-// every lane: client 0 kills the nearest live mob of the spec to near, brought to one hit point and calm
-hz_internal void ft_kill_one(FtSim *s, u32 spec, v3 near) {
-  local_shared i32 mob;
-  local_shared u32 serial;
+// main lane: the live mob of the spec nearest the avatar, leaving out those it could not reach
+hz_internal i32 ft_mob_near(FtSim *s, u32 spec, const i32 *skip, u32 skips) {
+  v3 from = FT_SERVER(s, 0, FfBody)->pos;
+  i32 best = -1;
+  f32 dist = 0;
+  ecs_query_foreach(ecs_query(s->sw, EcsIn(FfMob)), it) {
+    const FfMob *m = ecs_iter_get_component(&it, FfMob, 0);
+    for (i32 i = 0; i < it.count; i++) {
+      b32 skipped = false;
+      for (u32 k = 0; k < skips; ++k) skipped |= skip[k] == (i32)m[i].slot;
+      f32 d = v3_distancesq(m[i].pos, from);
+      if (!skipped && m[i].spec == spec && m[i].state == FF_TOWN_MOB_ALIVE && (best < 0 || d < dist)) best = (i32)m[i].slot, dist = d;
+    }
+  }
+  return best;
+}
+
+// every lane: client 0 walks up to the nearest live mob of the spec it can reach and swings until it dies; the mob is
+// calmed and left one hit point so the kill is one landed swing, but the walk, the swings, the kill and its credit are
+// the server's
+hz_internal void ft_kill_one(FtSim *s, u32 spec) {
+  local_shared i32 mob, skip[8];
+  local_shared u32 serial, skips;
   local_shared v3 at;
+  local_shared b32 close, dead;
+  if (is_main_thread()) skips = 0, dead = false;
+  lane_sync();
+  for (u32 attempt = 0; attempt < 8 && !dead; ++attempt) {
+    for (u32 wait = 0; wait < 120; ++wait) {
+      if (is_main_thread()) mob = ft_mob_near(s, spec, skip, skips);
+      lane_sync();
+      if (mob >= 0) break;
+      ft_run(s, 30);
+    }
+    if (is_main_thread()) {
+      test_check_true(mob >= 0);
+      ft_skill_calm(s, (u32)mob);
+      serial = fm_mob(s, (u32)mob)->serial, at = fm_mob(s, (u32)mob)->pos;
+    }
+    lane_sync();
+    for (u32 leg = 0; leg < 4; ++leg) {
+      ft_walk(s, 0, v3_add(at, (v3){1.0f, 0.0f, 0.0f}));
+      if (is_main_thread()) close = v3_distancesq(FT_SERVER(s, 0, FfBody)->pos, at) < 1.6f * 1.6f;
+      lane_sync();
+      if (close) break;
+    }
+    if (is_main_thread() && close) ft_skill_calm(s, (u32)mob), fm_mob(s, (u32)mob)->hp = 1;
+    lane_sync();
+    if (close) ft_kill(s, 0, mob, serial);
+    if (is_main_thread()) {
+      dead = close && fm_mob(s, (u32)mob)->state != FF_TOWN_MOB_ALIVE;
+      if (!dead) skip[skips++ % 8] = mob;
+    }
+    lane_sync();
+  }
+  if (is_main_thread()) test_check_true(dead);
+  lane_sync();
+}
+
+// every lane: client 0 walks to the point, again from where it stopped when a long route fell short
+hz_internal void ft_go(FtSim *s, v3 at) {
+  for (u32 leg = 0; leg < 4; ++leg) {
+    local_shared b32 there;
+    ft_walk(s, 0, at);
+    if (is_main_thread()) there = ff_town_xz(FT_SERVER(s, 0, FfBody)->pos, at) < 1.0f;
+    lane_sync();
+    if (there) break;
+  }
+}
+
+// every lane: client 0 hands the quest in at the npc; checks it was refused, still active and paid nothing on both peers
+hz_internal void ft_turn_in_refused(FtSim *s, i32 npc, u32 quest) {
+  local_shared i32 penya;
+  local_shared i64 xp;
+  if (is_main_thread()) penya = FT_SERVER(s, 0, FfPurse)->penya, xp = ft_total_xp(s, 0);
+  lane_sync();
+  ft_ask(s, 0, FF_REQ_QUEST_END, (u32)npc, quest, 0, 0);
   if (is_main_thread()) {
-    mob = ft_mob(s, spec, near);
-    test_check_true(mob >= 0);
-    ft_skill_calm(s, (u32)mob);
-    FfMob *m = fm_mob(s, (u32)mob);
-    m->hp = 1, serial = m->serial, at = m->pos;
+    test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_QUEST_CONDITION && ft_quest_active(ft_log(s, 0), quest));
+    test_check_true(FT_SERVER(s, 0, FfPurse)->penya == penya && ft_total_xp(s, 0) == xp);
+    test_check_true(s->c[0].view.said.purse.penya == penya && ft_quest_active(&s->c[0].view.said.quests, quest));
   }
   lane_sync();
-  ft_walk(s, 0, v3_add(at, (v3){1.0f, 0.0f, 0.0f}));
-  ft_kill(s, 0, mob, serial);
-  if (is_main_thread()) test_check_true(fm_mob(s, (u32)mob)->state != FF_TOWN_MOB_ALIVE);
+}
+
+// every lane: client 0 hands the quest in at the npc; checks it closed and paid exp and penya on both peers
+hz_internal void ft_turn_in(FtSim *s, i32 npc, u32 quest, i64 exp, i32 paid) {
+  local_shared i32 penya;
+  local_shared i64 xp;
+  if (is_main_thread()) penya = FT_SERVER(s, 0, FfPurse)->penya, xp = ft_total_xp(s, 0);
+  lane_sync();
+  ft_ask(s, 0, FF_REQ_QUEST_END, (u32)npc, quest, 0, 0);
+  if (is_main_thread()) {
+    test_check_true(ft_quest_done(ft_log(s, 0), quest) && ft_quest_done(&s->c[0].view.said.quests, quest));
+    test_check_true(FT_SERVER(s, 0, FfPurse)->penya == penya + paid && s->c[0].view.said.purse.penya == penya + paid);
+    test_check_true(ft_total_xp(s, 0) == xp + exp);
+  }
   lane_sync();
 }
 
-// oracle §16 (quest.quest_tutorial04-06), one character from TUTORIAL01-03 on. TUTORIAL04, Luda to Losha with the Long
-// Sword carried, pays 6 EXP, 1,200 Penya and a Green Shield and leaves the sword; TUTORIAL05, Losha to Luda, counts
-// real Small Aibatt kills and pays 20 EXP and 1,500 Penya only at 15; TUTORIAL06 at Luda pays 22 EXP and 10,000 Penya
-// only with both counters at 15 (Small Mushpang, Mushpang), 15/14 and 14/15 leaving it active and unpaid
+// oracle §16 (quest.quest_tutorial04-06), one character from TUTORIAL01 on, every objective earned by its own requests
+// and kills (propQuest.inc:19423-19430, 19509-19516, 19595-19603). TUTORIAL04, Luda to Losha with the Long Sword
+// carried: 6 EXP, 1,200 Penya and a Green Shield, the sword kept. TUTORIAL05, Losha to Luda, accepted at L1-5: 15
+// Small Aibatts, refused at 14, then 20 EXP and 1,500 Penya. TUTORIAL06 at Luda, accepted at L1-5: 15 Small Mushpangs
+// and 15 Mushpangs on separate counters, refused at 15/14, then 22 EXP and 10,000 Penya whatever level the kills left
 void test_ff_town_tutorial_04_06(void) {
   local_shared FtSim *s;
-  local_shared u32 q[3], shield, sword;
-  local_shared i32 luda, losha, penya;
-  local_shared i64 xp;
+  local_shared u32 q[3], shield, sword, aibatt, small, mushpang;
+  local_shared i32 luda, losha;
   if (is_main_thread()) {
     s = ft_create(NULL);
     ft_client_open(s, 0, 9603u, 0x9603ull);
     q[0] = ff_quest_id("QUEST_TUTORIAL04"), q[1] = ff_quest_id("QUEST_TUTORIAL05"), q[2] = ff_quest_id("QUEST_TUTORIAL06");
     shield = ff_item_id("II_ARM_ARM_SHI_GREEN"), sword = ff_item_id("II_WEA_SWO_LONG");
     luda = ft_npc("MaFl_Luda"), losha = ft_npc("MaFl_Losha");
+    aibatt = ft_spec(20), small = ft_spec(96), mushpang = ft_spec(97);
+    test_check_true(aibatt < FF_MOB_SPEC_COUNT && small < FF_MOB_SPEC_COUNT && mushpang < FF_MOB_SPEC_COUNT);
+    test_check_true(cstr_equal(ff_mob_specs[small].name, "Small Mushpang") && cstr_equal(ff_mob_specs[mushpang].name, "Mushpang"));
     test_check_true(ft_giver(q[0]) == luda && ft_npc(ff_quest_prop(q[0])->end_character) == losha);
     test_check_true(ft_giver(q[1]) == losha && ft_npc(ff_quest_prop(q[1])->end_character) == luda);
     test_check_true(ft_giver(q[2]) == luda && ft_npc(ff_quest_prop(q[2])->end_character) == luda);
@@ -7758,90 +8237,84 @@ void test_ff_town_tutorial_04_06(void) {
   ft_tutorial_quests(s, 0);
   ft_buy_sword(s, 0);
   // TUTORIAL04
-  ft_walk(s, 0, ft_at_npc(luda));
+  ft_go(s, ft_at_npc(luda));
   ft_ask(s, 0, FF_REQ_QUEST_BEGIN, (u32)luda, q[0], 0, 0);
-  ft_walk(s, 0, ft_at_npc(losha));
-  if (is_main_thread()) {
-    test_check_true(ft_quest_active(ft_log(s, 0), q[0]));
-    penya = FT_SERVER(s, 0, FfPurse)->penya, xp = ft_total_xp(s, 0);
-  }
-  lane_sync();
-  ft_ask(s, 0, FF_REQ_QUEST_END, (u32)losha, q[0], 0, 0);
+  ft_go(s, ft_at_npc(losha));
+  ft_turn_in(s, losha, q[0], 6, 1200);
   if (is_main_thread()) {
     const FfPurse *u = FT_SERVER(s, 0, FfPurse);
-    test_check_true(ft_quest_done(ft_log(s, 0), q[0]) && u->penya == penya + 1200 && ft_total_xp(s, 0) == xp + 6);
     test_check_true(ft_bag_count(u, shield) == 1 && ft_bag_count(u, sword) == 1);
+    test_check_true(ft_bag_count(&s->c[0].view.said.purse, shield) == 1 && ft_bag_count(&s->c[0].view.said.purse, sword) == 1);
   }
   lane_sync();
-  // TUTORIAL05: a real kill counts; 14 is one short
+  // TUTORIAL05: fourteen Small Aibatts are one short
+  if (is_main_thread()) test_check_true(FT_SERVER(s, 0, FfCharacter)->level <= 5);
+  lane_sync();
   ft_ask(s, 0, FF_REQ_QUEST_BEGIN, (u32)losha, q[1], 0, 0);
-  if (is_main_thread()) test_check_true(ft_quest_active(ft_log(s, 0), q[1]) && FT_SERVER(s, 0, FfCharacter)->level <= 5);
+  if (is_main_thread()) test_check_true(ft_quest_active(ft_log(s, 0), q[1]));
   lane_sync();
-  ft_kill_one(s, 0, ft_at_npc(losha));
-  if (is_main_thread()) {
-    test_check_true(ft_kills(ft_log(s, 0), q[1]) == 1);
-    ft_set_kills(s, q[1], 14, 0);
-  }
+  for (u32 n = 0; n < 14; ++n) ft_kill_one(s, aibatt);
+  if (is_main_thread()) test_check_true(ft_counter(ft_log(s, 0), q[1], 0) == 14);
   lane_sync();
-  ft_walk(s, 0, ft_at_npc(luda));
-  if (is_main_thread()) penya = FT_SERVER(s, 0, FfPurse)->penya, xp = ft_total_xp(s, 0);
+  ft_go(s, ft_at_npc(luda));
+  ft_turn_in_refused(s, luda, q[1]);
+  ft_kill_one(s, aibatt);
+  if (is_main_thread()) test_check_true(ft_counter(ft_log(s, 0), q[1], 0) == 15);
   lane_sync();
-  ft_ask(s, 0, FF_REQ_QUEST_END, (u32)luda, q[1], 0, 0);
-  if (is_main_thread()) {
-    test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_QUEST_CONDITION && ft_quest_active(ft_log(s, 0), q[1]));
-    test_check_true(FT_SERVER(s, 0, FfPurse)->penya == penya && ft_total_xp(s, 0) == xp);
-  }
+  ft_go(s, ft_at_npc(luda));
+  ft_turn_in(s, luda, q[1], 20, 1500);
+  // TUTORIAL06: fifteen Small Mushpangs and fourteen Mushpangs are one short
+  if (is_main_thread()) test_check_true(FT_SERVER(s, 0, FfCharacter)->level <= 5);
   lane_sync();
-  ft_kill_one(s, 0, ft_at_npc(luda));
-  ft_walk(s, 0, ft_at_npc(luda));
-  if (is_main_thread()) {
-    test_check_true(ft_kills(ft_log(s, 0), q[1]) == 15);
-    penya = FT_SERVER(s, 0, FfPurse)->penya, xp = ft_total_xp(s, 0);
-  }
-  lane_sync();
-  ft_ask(s, 0, FF_REQ_QUEST_END, (u32)luda, q[1], 0, 0);
-  if (is_main_thread()) {
-    test_check_true(ft_quest_done(ft_log(s, 0), q[1]) && FT_SERVER(s, 0, FfPurse)->penya == penya + 1500);
-    test_check_true(ft_total_xp(s, 0) == xp + 20 && FT_SERVER(s, 0, FfCharacter)->level <= 5);
-  }
-  lane_sync();
-  // TUTORIAL06: each counter one short refuses; a real Small Mushpang kill completes the first
   ft_ask(s, 0, FF_REQ_QUEST_BEGIN, (u32)luda, q[2], 0, 0);
-  static const i32 short_kills[2][2] = {{15, 14}, {14, 15}};
-  for (u32 n = 0; n < 2; ++n) {
-    if (is_main_thread()) {
-      test_check_true(ft_quest_active(ft_log(s, 0), q[2]));
-      ft_set_kills(s, q[2], short_kills[n][0], short_kills[n][1]);
-      penya = FT_SERVER(s, 0, FfPurse)->penya, xp = ft_total_xp(s, 0);
-    }
-    lane_sync();
-    ft_ask(s, 0, FF_REQ_QUEST_END, (u32)luda, q[2], 0, 0);
-    if (is_main_thread()) {
-      test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_QUEST_CONDITION && ft_quest_active(ft_log(s, 0), q[2]));
-      test_check_true(FT_SERVER(s, 0, FfPurse)->penya == penya && ft_total_xp(s, 0) == xp);
-      test_check_true(FT_CLIENT(s, 0, FfPurse)->penya == penya && ft_quest_active(FT_CLIENT(s, 0, FfQuestLog), q[2]));
-    }
-    lane_sync();
-  }
-  local_shared u32 small;
+  if (is_main_thread()) test_check_true(ft_quest_active(ft_log(s, 0), q[2]));
+  lane_sync();
+  for (u32 n = 0; n < 15; ++n) ft_kill_one(s, small);
+  for (u32 n = 0; n < 14; ++n) ft_kill_one(s, mushpang);
+  if (is_main_thread()) test_check_true(ft_counter(ft_log(s, 0), q[2], 0) == 15 && ft_counter(ft_log(s, 0), q[2], 1) == 14);
+  lane_sync();
+  ft_go(s, ft_at_npc(luda));
+  ft_turn_in_refused(s, luda, q[2]);
+  ft_kill_one(s, mushpang);
+  ft_go(s, ft_at_npc(luda));
   if (is_main_thread()) {
-    small = FF_MOB_SPEC_COUNT;
-    for (u32 i = 0; i < FF_MOB_SPEC_COUNT; ++i) small = ff_mob_specs[i].id == 96u ? i : small;
-    test_check_true(small < FF_MOB_SPEC_COUNT && cstr_equal(ff_mob_specs[small].name, "Small Mushpang"));
+    test_check_true(ft_counter(ft_log(s, 0), q[2], 0) == 15 && ft_counter(ft_log(s, 0), q[2], 1) == 15);
+    log_info("tutorial 06 handed in at level %", fmt_i32(FT_SERVER(s, 0, FfCharacter)->level));
   }
   lane_sync();
-  ft_kill_one(s, small, ft_at_npc(luda));
-  ft_walk(s, 0, ft_at_npc(luda));
+  ft_turn_in(s, luda, q[2], 22, 10000);
   if (is_main_thread()) {
-    test_check_true(ft_kills(ft_log(s, 0), q[2]) == 30);
-    penya = FT_SERVER(s, 0, FfPurse)->penya, xp = ft_total_xp(s, 0);
-  }
-  lane_sync();
-  ft_ask(s, 0, FF_REQ_QUEST_END, (u32)luda, q[2], 0, 0);
-  if (is_main_thread()) {
-    test_check_true(ft_quest_done(ft_log(s, 0), q[2]) && FT_SERVER(s, 0, FfPurse)->penya == penya + 10000);
-    test_check_true(ft_total_xp(s, 0) == xp + 22 && ft_bag_count(FT_SERVER(s, 0, FfPurse), shield) == 1);
+    test_check_true(ft_bag_count(FT_SERVER(s, 0, FfPurse), shield) == 1);
     ft_destroy(s);
   }
+  lane_sync();
+}
+
+// oracle §16's control for the other counter: TUTORIAL06 seeded at 14 Small Mushpangs and 15 Mushpangs stays active
+// and unpaid on both peers; one Small Mushpang killed then completes it
+void test_ff_town_tutorial_06_short(void) {
+  local_shared FtSim *s;
+  local_shared u32 quest;
+  local_shared i32 luda;
+  if (is_main_thread()) {
+    s = ft_create(NULL);
+    ft_client_open(s, 0, 9604u, 0x9604ull);
+    quest = ff_quest_id("QUEST_TUTORIAL06"), luda = ft_npc("MaFl_Luda");
+  }
+  lane_sync();
+  ft_run(s, 60);
+  if (is_main_thread()) {
+    ft_give_quest(s, 0, quest, 0);
+    FfQuestLog *l = ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfQuestLog);
+    for (u32 i = 0; i < l->count; ++i)
+      if (l->id[i] == quest) l->kills0[i] = 14, l->kills1[i] = 15;
+  }
+  lane_sync();
+  ft_go(s, ft_at_npc(luda));
+  ft_turn_in_refused(s, luda, quest);
+  ft_kill_one(s, ft_spec(96));
+  ft_go(s, ft_at_npc(luda));
+  ft_turn_in(s, luda, quest, 22, 10000);
+  if (is_main_thread()) ft_destroy(s);
   lane_sync();
 }

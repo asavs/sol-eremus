@@ -52,6 +52,7 @@ static b32 ff_town_read_session(EcsWorld *w, EcsEntity e, NetcodeClient *cl, FfS
 static b32 ff_town_read_avatar(NetcodeClient *cl, u32 id, FfTownSeen *view) {
   NetTick at;
   return netcode_client_snapshot_component(cl, id, &FfPurse_net_desc, &view->said.purse, &at) &&
+         netcode_client_snapshot_component(cl, id, &FfCast_net_desc, &view->said.cast, &at) &&
          netcode_client_snapshot_component(cl, id, &FfBank_net_desc, &view->said.bank, &at) &&
          netcode_client_snapshot_component(cl, id, &FfGear_net_desc, &view->said.gear, &at) &&
          netcode_client_snapshot_component(cl, id, &FfCharacter_net_desc, &view->said.character, &at) &&
@@ -116,6 +117,10 @@ static void ff_town_client_combat(FfTownSeen *view, FfTownAsks *asks, FfPlay *p,
     }
     view->attack_request = 0;
     p->request_slot = -1;
+  }
+  if (p->cast_cancel) {
+    ff_town_ask(asks, FF_REQ_CAST_CANCEL, 0, 0, 0, 0);
+    p->cast_cancel = false;
   }
   if (p->request_slot >= 0 && !view->attack_request) {
     u32 job = ff_town_job_of_slot(p->request_slot), queue = p->request_slot > 0 && p->queue_slot == p->request_slot;

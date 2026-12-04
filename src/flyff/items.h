@@ -76,6 +76,7 @@ typedef struct {
   u32 locked_parts;
   i32 *points[3], max_points[3];
   f32 now;
+  u32 *limited; // DoUseItemFood: bit k set for each pool (HP, MP, FP) that took only 30%, short of its maximum
 } FfItemsWearer;
 
 // propItem row by id (prj.GetItemProp); NULL for an unknown id
@@ -349,7 +350,11 @@ static b32 ff_items_food(const FfItemProp *p, FfItemsWearer w) {
     i32 at = p->dst[i] == FF_DST_HP ? 0 : p->dst[i] == FF_DST_MP ? 1 : p->dst[i] == FF_DST_FP ? 2 : -1;
     if (at < 0 || !w.points[at] || p->adj[i] == -1) continue;
     i32 now = *w.points[at], top = w.max_points[at], add = p->adj[i];
-    if (now >= p->ability_min) add = now + add * 0.3f >= top ? top - now : (i32)(add * 0.3f);
+    if (now >= p->ability_min && now + add * 0.3f >= top) add = top - now;
+    else if (now >= p->ability_min) {
+      add = (i32)(add * 0.3f);
+      if (w.limited) *w.limited |= 1u << at;
+    }
     *w.points[at] = MIN(top, now + add);
   }
   return true;

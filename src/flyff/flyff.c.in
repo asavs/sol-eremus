@@ -560,6 +560,13 @@ HZ_APP_API void app_update_and_render(AppMemory *memory) {
     ff_media_draw(&s->media, &s->input, 0);
 #endif
 #if FF_PLAYABLE
+    s->hud.cast_shown = false;
+    if (s->hud.cast > 0 && v3_dot(v3_sub(s->focus, s->camera.pos), camera_forward(&s->camera)) > 0) {
+      FfAppletRect b = ff_npc_screen_bounds(s->ecs, s->renderer, &s->player, &s->camera, (f32)memory->canvas_width,
+                                            (f32)memory->canvas_height);
+      s->hud.cast_shown = b.w > 0;
+      s->hud.cast_x = (f32)b.x + (f32)b.w / 2, s->hud.cast_y = (f32)b.y;
+    }
     ff_play_hud_draw(&s->hud, &s->media, &s->play, s->focus, s->yaw);
     FfAppletView view = ff_applet_view(s);
     ff_applets_draw(&s->applets, &s->media, &view, (f32)memory->canvas_width,

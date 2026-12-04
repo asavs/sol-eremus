@@ -90,10 +90,9 @@ static void ff_town_mobs_client(FlyffRuntime *s) {
   tctx_temp_allocator_end(ta);
 }
 
-// the server's answer to a request it turned down, as the v15 client shows it
-static void ff_town_refused(FlyffRuntime *s, u32 tid, i32 op) {
-  log_info("Flaris: server refused request % (reason %)", fmt_i32(op), fmt_u32(tid));
-  CString text = tid == FF_TID_LACKMONEY       ? "You do not have enough Penya."
+// what the v15 client shows for a FF_TID_*, NULL when it shows nothing
+static CString ff_town_tid_text(u32 tid) {
+  return tid == FF_TID_LACKMONEY       ? "You do not have enough Penya."
                  : tid == FF_TID_LACKSPACE     ? "There is no room in your inventory."
                  : tid == FF_TID_QUEST_NOSPACE ? ff_quest_text.no_space
                  : tid == FF_TID_SLOTFULL      ? "Your inventory is full."
@@ -105,7 +104,16 @@ static void ff_town_refused(FlyffRuntime *s, u32 tid, i32 op) {
                  : tid == FF_TID_BLINK_LIMIT   ? (CString)ff_blink_limit_text
                  // DoUseSkill's AddText of a raw string, never looked up in textClient (MoverSkill.cpp:638-646)
                  : tid == FF_TID_SKILLLEVEL1   ? "SkillLevel1 "
+                 : tid == FF_TID_LIMITHP       ? (CString)ff_limit_hp_text
+                 : tid == FF_TID_LIMITMP       ? (CString)ff_limit_mp_text
+                 : tid == FF_TID_LIMITFP       ? (CString)ff_limit_fp_text
                                                : NULL;
+}
+
+// the server's answer to a request it turned down, as the v15 client shows it
+static void ff_town_refused(FlyffRuntime *s, u32 tid, i32 op) {
+  log_info("Flaris: server refused request % (reason %)", fmt_i32(op), fmt_u32(tid));
+  CString text = ff_town_tid_text(tid);
   if (text) ff_hud_message(&s->hud, &s->play, text);
 }
 
@@ -244,6 +252,8 @@ static void ff_town_client(FlyffRuntime *s) {
   s->play.picked_count = 0;
   // a request the full queue declined is not waiting for any answer: the player is told and may ask again
   if (s->asks.declined) ff_hud_message(&s->hud, &s->play, "Too many requests are waiting. Try again."), s->asks.declined = false;
+  // the cast shows only while the owned avatar's newest snapshot says it runs
+  s->hud.cast = 0, s->play.casting = false;
   EcsEntity own = 0, waiting = 0;
   ecs_query_foreach(ecs_query(s->ecs, EcsIn(NetGhost), EcsWith(FfInput)), it) {
     const NetGhost *g = ecs_iter_get_component(&it, NetGhost, 0);
@@ -291,10 +301,12 @@ static void ff_town_client(FlyffRuntime *s) {
   ff_town_client_input(&s->seen, &s->asks, in, netcode_client_input_tick(netcode_client(s->net)));
   f32 fraction = 0;
   s->play.server_time = (f32)netcode_client_server_tick(netcode_client(s->net), &fraction) / 60.0f;
-  // the server's item cast as its gauge shows it (MoverRender.cpp:1962-2010)
-  const FfItemProp *cast = purse->cast_slot ? ff_item_prop(purse->cast_item) : NULL;
-  s->hud.cast = cast && cast->ready_ms
-                    ? m_clampf(1.0f - ((f32)purse->cast_end / 60.0f - s->play.server_time) * 1000.0f / (f32)cast->ready_ms, .01f, 1)
+  // the server's item cast as its gauge fills: the time since it began over dwSkillReadyType (MoverRender.cpp:1997-2003)
+  const FfCast *cast = &s->seen.said.cast;
+  const FfItemProp *casting = cast->slot ? ff_item_prop(cast->item) : NULL;
+  s->play.casting = cast->slot != 0;
+  s->hud.cast = casting && casting->ready_ms
+                    ? m_clampf(1.0f - ((f32)cast->end / 60.0f - s->play.server_time) * 1000.0f / (f32)casting->ready_ms, .01f, 1)
                     : 0;
   ff_town_client_ground(s->ecs, &s->play, feed);
   ff_town_mobs_client(s);
@@ -336,6 +348,8 @@ static void ff_town_client(FlyffRuntime *s) {
       refused = true;
       ff_town_refused(s, feed->a[at], feed->b[at]);
     }
+    if (feed->kind[at] == FF_FEED_NOTICE && ff_town_tid_text(feed->a[at]))
+      ff_hud_message(&s->hud, &s->play, ff_town_tid_text(feed->a[at]));
     ff_item_ui_bank_said(&s->items, &s->applets, feed->kind[at], feed->a[at], feed->b[at], feed->req[at]);
     if (feed->kind[at] == FF_FEED_QUEST)
       log_info("Flaris: server quest % state %", fmt_u32(feed->a[at]), fmt_i32(feed->b[at]));

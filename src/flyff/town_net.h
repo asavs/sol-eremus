@@ -49,6 +49,7 @@ enum {
   FF_REQ_BANK_PIN,    // a the old PIN, b the new one, each four digits as a number (OnChangeBankPass)
   FF_REQ_SKILL_BAR,   // a the Action Slot's five slots, three bits each: a job skill + 1, 0 empty (OnSkillTaskBar)
   FF_REQ_SKILL_STOP,  // the Action Slot stops (OnEndSkillQueue)
+  FF_REQ_CAST_CANCEL, // a command given while an item's cast runs, which only cancels it (MoverMsg.cpp:182-208)
   FF_REQ_COUNT,
 };
 
@@ -69,6 +70,7 @@ enum {
   FF_FEED_BANK_PIN,    // AddChangeBankPass(1): the server keeps the new bank PIN
   FF_FEED_STRUCK,      // a mob's strike: a its spawn slot | FF_AF_* << 16, b the HP it took (0 on a miss)
   FF_FEED_DEATH,       // a the spawn slot of the mob whose strike killed the character
+  FF_FEED_NOTICE,      // a FF_TID_* the server told the player of a request that went ahead, b the request
 };
 
 // the refusals the server reports (the TID a v15 client shows)
@@ -96,6 +98,9 @@ enum {
   FF_TID_RESKILLPOINT,      // TID_RESKILLPOINT_ERROR: a rank past ExpertMax, below the current one, or short of points
   FF_TID_SKILLLEVEL1,       // DoUseSkill's AddText("SkillLevel1 "): the prerequisite skill's rank is short
   FF_TID_BLINK_LIMIT,       // TID_PK_BLINK_LIMIT: a cast already runs, or its item left the bag before it completed
+  FF_TID_LIMITHP,           // TID_GAME_LIMITHP: food past dwAbilityMin heals only 30% (DoUseItemFood)
+  FF_TID_LIMITMP,           // TID_GAME_LIMITMP: the same for MP
+  FF_TID_LIMITFP,           // TID_GAME_LIMITFP: the same for FP
 };
 
 // a connection before it plays: it names its key, the server binds it to a character or says why not
@@ -119,10 +124,18 @@ typedef struct FfPurse {
   i32 hitpoint[FF_TOWN_BAG];
   f32 cool_until[4];
   f32 maintain_until[2];
-  // an item's ready time (STATE_BASEMOTION_MODE): m_dwUseItemId as the bag slot + 1 and the item it held, 0 for none,
-  // and m_nReadyTime as the tick the cast completes
-  u32 cast_slot, cast_item, cast_end;
 } FfPurse;
+
+// an item's ready time (STATE_BASEMOTION_MODE), its owner only, never saved: a new mover starts with none
+// (Mover.cpp:471-472). slot is m_dwUseItemId as the bag slot + 1, FF_TOWN_CAST_LOST once that stack left the bag
+// (GetAtId then fails, User.cpp:389-398); item the item it held; end m_nReadyTime as the tick the cast completes
+#define FF_TOWN_CAST_LOST (FF_TOWN_BAG + 1)
+ECS_COMPONENT_TYPEDEF(FfCast);
+HZ_REFLECT()
+NET_COMPONENT(.owner = NET_OWNER_ONLY)
+typedef struct FfCast {
+  u32 slot, item, end;
+} FfCast;
 
 // the three bank slots of CMover::m_Bank and their Penya, its owner only
 ECS_COMPONENT_TYPEDEF(FfBank);
@@ -251,7 +264,7 @@ typedef struct FfInput {
   u32 click;
   NET_F(.max = 1) NetInputEvent action;
   u32 seq; // the request's sequence number; the server takes each one once
-  NET_F(.max = 23) u32 op; // overflow clamps to FF_REQ_COUNT, never a valid operation
+  NET_F(.max = 24) u32 op; // overflow clamps to FF_REQ_COUNT, never a valid operation
   u32 a, b, c, d;
 } FfInput;
 
@@ -381,6 +394,7 @@ typedef struct FfAvatarGhost {
   FfCharacter character;
   FfProgress progress;
   FfPurse purse;
+  FfCast cast;
   FfBank bank;
   FfQuestLog quests;
   FfFeed feed;

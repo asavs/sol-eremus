@@ -125,9 +125,10 @@ def prepare_build(pack):
     # OnNPCBuff's AddDefinedText (DPSrvr.cpp:11142-11148, 11172-11177) as CDPClient shows it, %s as str_format's %
     text_ids = _symbols(pack, "client", "defineText.h")
     # DoUseSkill's FP refusal (MoverSkill.cpp:730-735), the arrival's blocked line (MoverMove.cpp:296-300) and
-    # OnDoUseSkillPoint's refusal (DPSrvr.cpp:3282-3296) and a second cast while one runs (Mover.cpp:8596-8598)
+    # OnDoUseSkillPoint's refusal (DPSrvr.cpp:3282-3296), a second cast while one runs (Mover.cpp:8596-8598) and
+    # DoUseItemFood's reduced heal (MoverSkill.cpp:3096-3108)
     tids = ("TID_GAME_NPCBUFF_LEVELLIMIT", "TID_GAME_NPCBUFF_FAILED", "TID_GAME_REQFP", "TID_GAME_BLOCKTARGETING",
-            "TID_RESKILLPOINT_ERROR", "TID_PK_BLINK_LIMIT")
+            "TID_RESKILLPOINT_ERROR", "TID_PK_BLINK_LIMIT", "TID_GAME_LIMITHP", "TID_GAME_LIMITMP", "TID_GAME_LIMITFP")
     said = _text_client(pack, {k: text_ids[k] for k in tids})
     texts = [said.get(text_ids[k]) for k in tids]
     _need(all(texts) and texts[0].count("%s") == 2 and texts[1].count("%s") == 1 and "%%" not in "".join(texts),
@@ -143,6 +144,9 @@ def prepare_build(pack):
         "static const char *const ff_skill_block_text = " + _cstring(texts[3]) + ";",
         "static const char *const ff_skill_points_text = " + _cstring(texts[4]) + ";",
         "static const char *const ff_blink_limit_text = " + _cstring(texts[5]) + ";",
+        "static const char *const ff_limit_hp_text = " + _cstring(texts[6]) + ";",
+        "static const char *const ff_limit_mp_text = " + _cstring(texts[7]) + ";",
+        "static const char *const ff_limit_fp_text = " + _cstring(texts[8]) + ";",
         "#endif",
     ]
     return "\n".join(lines) + "\n"

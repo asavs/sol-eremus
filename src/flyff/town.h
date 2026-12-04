@@ -514,7 +514,7 @@ typedef struct FfTownAsks {
 // the next request sequence: one past the last, never 0, which means no request
 static u32 ff_town_next_seq(u32 seq) { return seq + 1 ? seq + 1 : 1; }
 
-_Static_assert(FF_REQ_COUNT == 23 && (FF_KEY_DEST << 1) == 1024, "FfInput wire bounds");
+_Static_assert(FF_REQ_COUNT == 24 && (FF_KEY_DEST << 1) == 1024, "FfInput wire bounds");
 
 static b32 ff_town_requested(const FfInput *in, u32 applied) {
   return in->action.count == 1 && in->seq == ff_town_next_seq(applied);
@@ -534,6 +534,7 @@ static b32 ff_town_valid_payload(const FfInput *in) {
   case FF_REQ_ATTACK: return a < FF_SPAWN_POPULATION && b && c <= FF_JOB_SKILL_COUNT && d <= (c ? 1u : 0u);
   case FF_REQ_SKILL_BAR: return a < (1u << (3 * FF_TOWN_ACTION_SLOTS)) && !b && !c && !d;
   case FF_REQ_SKILL_STOP: return !a && !b && !c && !d;
+  case FF_REQ_CAST_CANCEL: return !a && !b && !c && !d;
   case FF_REQ_PICKUP: return a && !b && !c && !d;
   case FF_REQ_STATS: return (a | b | c | d) <= INT32_MAX;
   case FF_REQ_SKILLS:
@@ -639,6 +640,7 @@ typedef struct FfTownSeen {
   u32 bank_close;    // that close request's sequence, 0 until it is queued
   struct {           // the newest snapshot's word on the avatar: its predicted entity is rewritten only on a rollback
     FfPurse purse;
+    FfCast cast;
     FfBank bank;
     FfGear gear;
     FfCharacter character;
@@ -940,6 +942,7 @@ typedef struct {
   FfCharacter *character;
   FfProgress *progress;
   FfPurse *purse;
+  FfCast *cast;
   FfBank *bank;
   FfQuestLog *log;
   FfFeed *feed;
@@ -1363,7 +1366,13 @@ static const FfSkillSpec *ff_town_skill_spec(u32 id) {
 }
 
 // STATE_BASEMOTION_MODE ends: no cast runs (SetStateNotMode, m_nReadyTime = 0, m_dwUseItemId = 0)
-static void ff_town_cast_cancel(FfPurse *u) { u->cast_slot = u->cast_item = u->cast_end = 0; }
+static void ff_town_cast_cancel(FfCast *c) { *c = (FfCast){0}; }
+
+// the one cast this server completes: a Town Blinkwing's (DoUseItemBlinkWing, MoverSkill.cpp:1511-1512, 1790-1837);
+// a board or a named wing keeps the earlier refusal until its own effect is ported
+static b32 ff_town_town_wing(const FfItemProp *p) {
+  return p && p->parts < 0 && p->kind2 == FF_IK2_BLINKWING && p->kind3 == FF_IK3_TOWNBLINKWING && p->ready_ms;
+}
 
 enum { FF_SKILL_USE_NORMAL, FF_SKILL_USE_QUEUESTART, FF_SKILL_USE_QUEUEING }; // SUT_* (Mover.h:133-136)
 
@@ -1479,6 +1488,12 @@ static void ff_town_next_skill(FfTownCtx *x) {
 static void ff_town_arrive(FfTownCtx *x) {
   FfSkillBar *bar = x->p.bar;
   if (bar->queue < 0 || !bar->approach) return;
+  // the queue's next CMD_SetUseSkill while an item's cast runs only cancels it (MoverMsg.cpp:182-208)
+  if (x->p.cast->slot) {
+    ff_town_cast_cancel(x->p.cast);
+    ff_town_end_queue(bar);
+    return;
+  }
   const FfMob *m = ff_town_live(x, bar->target, bar->serial);
   const FfSkillSpec *k = ff_town_skill_spec(ff_job_skills[bar->slot[bar->queue] - 1].id);
   if (!m || !k || x->p.character->hp <= 0) {
@@ -1515,6 +1530,9 @@ static void ff_town_contacts(FfTownCtx *x) {
   FfStride *t = x->stride;
   for (FfAvatar *a = x->p.avatar; a->contacts != t->contacts; ++a->contacts) {
     if (!ff_town_live(x, t->target, t->serial) || x->fight->count == FF_TOWN_FIGHT) continue;
+    // the damage message names the caster as attacker, which cancels its cast as it would the victim's
+    // (DPClient.cpp:1811-1818)
+    ff_town_cast_cancel(x->p.cast);
     // each hit marker of a melee skill's clip is an OnMeleeSkill with its own damage (ActionMoverState.cpp:632-657,
     // MoverActEvent.cpp:139-156): Brandish's three, Clean Hit's and Over Cutter's one
     x->fight->hits[x->fight->count++] =
@@ -1776,10 +1794,9 @@ static u32 ff_town_quest_request(FfTownCtx *x, const FfInput *in) {
 
 // IsItemRedyTime (Mover.cpp:8577-8622) for an item with dwSkillReadyType: a second one while a cast runs says
 // TID_PK_BLINK_LIMIT, else the cast starts and the item waits for it (DoUseItem, MoverSkill.cpp:1328-1331)
-static u32 ff_town_cast_begin(FfTownCtx *x, u32 slot, const FfItemProp *p) {
-  FfPurse *u = x->p.purse;
-  if (u->cast_slot) return FF_TID_BLINK_LIMIT;
-  u->cast_slot = slot + 1, u->cast_item = p->id, u->cast_end = x->tick + p->ready_ms * 60 / 1000;
+static u32 ff_town_cast_begin(FfCast *c, u32 slot, const FfItemProp *p, NetTick tick) {
+  if (c->slot) return FF_TID_BLINK_LIMIT;
+  *c = (FfCast){.slot = slot + 1, .item = p->id, .end = tick + p->ready_ms * 60 / 1000};
   return 0;
 }
 
@@ -1801,11 +1818,17 @@ static u32 ff_town_request(FfTownCtx *x, const FfInput *in) {
   case FF_REQ_USE: {
     u32 item = in->a < FF_TOWN_BAG ? x->p.purse->item[in->a] : 0;
     const FfItemProp *p = ff_item_prop(item);
-    // DoUseItem refuses a dead mover first (MoverSkill.cpp:1278-1279)
-    if (p && p->parts < 0 && p->ready_ms) return x->p.character->hp > 0 ? ff_town_cast_begin(x, in->a, p) : FF_TID_CANNOT_EQUIP;
+    // DoUseItem returns for a dead mover before anything else, and says nothing (MoverSkill.cpp:1275-1279)
+    if (x->p.character->hp <= 0) return FF_TOWN_IGNORED;
+    u32 limited = 0;
+    FfItemsWearer w = ff_town_wearer(x);
+    w.limited = &limited;
     if (!p || !ff_slots_use(ff_town_bag(x->p.purse), ff_town_worn(x->p.gear), x->p.purse->cool_until,
-                            x->p.purse->maintain_until, in->a, ff_town_wearer(x))) return FF_TID_CANNOT_EQUIP;
+                            x->p.purse->maintain_until, in->a, w)) return FF_TID_CANNOT_EQUIP;
     if (p->parts >= 0) ff_town_pools(x->p.character, x->p.progress, x->p.gear, x->p.buffs, false);
+    // DoUseItemFood's AddDefinedText of the reduced heal (MoverSkill.cpp:3096-3108)
+    for (u32 k = 0; k < 3; ++k)
+      if (limited & (1u << k)) ff_town_feed(x->p.feed, FF_FEED_NOTICE, FF_TID_LIMITHP + k, FF_REQ_USE);
     ff_town_feed(x->p.feed, p->parts >= 0 ? FF_FEED_EQUIP : FF_FEED_USED, item, p->parts);
     return 0;
   }
@@ -1831,12 +1854,6 @@ static u32 ff_town_request(FfTownCtx *x, const FfInput *in) {
   case FF_REQ_QUEST_BEGIN: case FF_REQ_QUEST_END:
     return ff_town_quest_request(x, in);
   case FF_REQ_ATTACK: {
-    // while an item's cast runs the client cancels it instead of attacking or using a skill, and sends nothing more
-    // (IsAttackAble, Mover.cpp:6480-6489; CMD_SetUseSkill, MoverMsg.cpp:195-201)
-    if (x->p.purse->cast_slot) {
-      ff_town_cast_cancel(x->p.purse);
-      return FF_TOWN_IGNORED;
-    }
     u32 refused = ff_town_attack(x, in->a, in->b, in->c, in->d ? FF_SKILL_USE_QUEUESTART : FF_SKILL_USE_NORMAL);
     if (!refused) x->p.feed->accepted_attack = in->seq;
     return refused;
@@ -2003,7 +2020,8 @@ ecs_system(ff_town_arrival, EcsIn(FfBody), EcsInOut(FfAvatar), EcsInOut(FfBank),
 }
 
 ecs_system(ff_town_markers, EcsInOut(FfAvatar), EcsInOut(FfStride), EcsInOut(FfCharacter), EcsInOut(FfProgress),
-           EcsInOut(FfGear), EcsInOut(FfBuffs), EcsInOut(FfBody), EcsInOut(FfFeed), EcsInOut(FfSkillBar), EcsResIn(FfTownMobs),
+           EcsInOut(FfGear), EcsInOut(FfBuffs), EcsInOut(FfBody), EcsInOut(FfFeed), EcsInOut(FfSkillBar), EcsInOut(FfCast),
+           EcsResIn(FfTownMobs),
            EcsResInOut(FfTownFight), EcsResIn(NetSimTime), ecs_deps(EcsExternIn(FfMob))) {
   NetTick tick = net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step);
   f32 now = (f32)tick / 60.0f;
@@ -2019,7 +2037,8 @@ ecs_system(ff_town_markers, EcsInOut(FfAvatar), EcsInOut(FfStride), EcsInOut(FfC
                    .p = {.avatar = ecs_sys_get_component_mut(FfAvatar, i), .character = ecs_sys_get_component_mut(FfCharacter, i),
                          .progress = ecs_sys_get_component_mut(FfProgress, i), .gear = ecs_sys_get_component_mut(FfGear, i),
                          .buffs = ecs_sys_get_component_mut(FfBuffs, i), .body = ecs_sys_get_component_mut(FfBody, i),
-                         .feed = ecs_sys_get_component_mut(FfFeed, i), .bar = ecs_sys_get_component_mut(FfSkillBar, i)}};
+                         .feed = ecs_sys_get_component_mut(FfFeed, i), .bar = ecs_sys_get_component_mut(FfSkillBar, i),
+                         .cast = ecs_sys_get_component_mut(FfCast, i)}};
     ff_town_contacts(&x);
     if (approach) ff_town_arrive(&x);
   }
@@ -2063,6 +2082,31 @@ ecs_system(ff_town_requests, EcsIn(FfInput), EcsInOut(FfAvatar), EcsInOut(FfBody
     u32 from = x.p.feed->seq;
     ff_town_ack(x.p.avatar, x.p.feed, in, ff_town_request(&x, in));
     for (u32 n = from; n != x.p.feed->seq; ++n) x.p.feed->req[n % FF_TOWN_FEED] = in->seq;
+  }
+}
+
+// server: the requests an item's cast answers before the request system sees them, acknowledged here: a Town
+// Blinkwing's USE starts the cast (IsItemRedyTime), and a cancel or an attack while one runs only cancels it, as the
+// client's command does (IsAttackAble, Mover.cpp:6480-6489; CMD_SetUseSkill, MoverMsg.cpp:182-208)
+ecs_system(ff_town_cast_requests, EcsIn(FfInput), EcsInOut(FfAvatar), EcsInOut(FfFeed), EcsInOut(FfCast), EcsIn(FfPurse),
+           EcsIn(FfCharacter), EcsResIn(NetSimTime)) {
+  NetTick tick = net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step);
+  for (i32 i = 0; i < it->count; ++i) {
+    const FfInput *in = ecs_sys_get_component(FfInput, i);
+    FfAvatar *a = ecs_sys_get_component_mut(FfAvatar, i);
+    if (!ff_town_requested(in, a->applied) || !ff_town_valid_payload(in)) continue;
+    FfCast *c = ecs_sys_get_component_mut(FfCast, i);
+    const FfItemProp *p = in->op == FF_REQ_USE ? ff_item_prop(ecs_sys_get_component(FfPurse, i)->item[in->a]) : NULL;
+    u32 answer = FF_TOWN_IGNORED;
+    if (ff_town_town_wing(p)) {
+      // DoUseItem returns for a dead mover before anything else, and says nothing (MoverSkill.cpp:1275-1279)
+      if (ecs_sys_get_component(FfCharacter, i)->hp > 0) answer = ff_town_cast_begin(c, in->a, p, tick);
+    } else if (in->op == FF_REQ_CAST_CANCEL || (in->op == FF_REQ_ATTACK && c->slot)) ff_town_cast_cancel(c);
+    else continue;
+    FfFeed *feed = ecs_sys_get_component_mut(FfFeed, i);
+    u32 from = feed->seq;
+    ff_town_ack(a, feed, in, answer);
+    for (u32 n = from; n != feed->seq; ++n) feed->req[n % FF_TOWN_FEED] = in->seq;
   }
 }
 
@@ -2492,7 +2536,7 @@ static void ff_town_died(FfAvatar *a, FfFeed *f, FfStride *t, FfCharacter *c, co
 // least 1 and at most the HP left, stops a run or walk where it is (OBJMSG_STAND, AttackArbiter.cpp:220-227;
 // ActionMoverMsg.cpp:108-125) and turns attack mode on (OnDamaged, :753) unless it kills (OnDied, :764)
 ecs_system(ff_town_struck, EcsInOut(FfCharacter), EcsInOut(FfFeed), EcsInOut(FfAvatar), EcsInOut(FfStride),
-           EcsInOut(FfBuffs), EcsInOut(FfPurse), EcsIn(FfProgress), EcsIn(FfGear), EcsResIn(FfTownMobs), EcsResIn(NetSimTime), ecs_deps(EcsExternIn(FfMobBrain))) {
+           EcsInOut(FfBuffs), EcsInOut(FfCast), EcsIn(FfProgress), EcsIn(FfGear), EcsResIn(FfTownMobs), EcsResIn(NetSimTime), ecs_deps(EcsExternIn(FfMobBrain))) {
   const FfTownMobs *ms = ecs_sys_get_resource(FfTownMobs);
   NetTick tick = net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step);
   for (i32 i = 0; i < it->count; ++i) {
@@ -2507,7 +2551,7 @@ ecs_system(ff_town_struck, EcsInOut(FfCharacter), EcsInOut(FfFeed), EcsInOut(FfA
       i32 damage = b->landed_flags & FF_AF_MISS ? 0 : MIN(MAX(b->landed_damage, 1), c->hp);
       ff_town_feed(feed, FF_FEED_STRUCK, k | (b->landed_flags & 0xffffu) << 16, damage);
       // a damage message to the casting player cancels its cast, a miss included (DPClient.cpp:1810-1818)
-      ff_town_cast_cancel(ecs_sys_get_component_mut(FfPurse, i));
+      ff_town_cast_cancel(ecs_sys_get_component_mut(FfCast, i));
       if (!damage) continue;
       if (t->move == FF_MOVE_FORWARD || t->move == FF_MOVE_BACK) t->move = FF_MOVE_STAND;
       c->hp -= damage;
@@ -2524,24 +2568,28 @@ ecs_system(ff_town_struck, EcsInOut(FfCharacter), EcsInOut(FfFeed), EcsInOut(FfA
 // and a cast begun on the move, DPClient.cpp:12343-12354). Otherwise CUser::Process completes it at the first process
 // past m_nReadyTime and DoUseItem runs again on the same item: a Town Blinkwing is spent and REPLACEs the user to the
 // world's revival place (User.cpp:382-411; DoUseItemBlinkWing, MoverSkill.cpp:1732-1830)
-ecs_system(ff_town_casts, EcsInOut(FfPurse), EcsInOut(FfBody), EcsInOut(FfStride), EcsInOut(FfFeed), EcsInOut(FfAvatar),
-           EcsIn(FfCharacter), EcsResIn(NetSimTime)) {
+ecs_system(ff_town_casts, EcsInOut(FfCast), EcsInOut(FfPurse), EcsInOut(FfBody), EcsInOut(FfStride), EcsInOut(FfFeed),
+           EcsInOut(FfAvatar), EcsIn(FfCharacter), EcsResIn(NetSimTime)) {
   NetTick tick = net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step);
   for (i32 i = 0; i < it->count; ++i) {
+    FfCast *c = ecs_sys_get_component_mut(FfCast, i);
+    if (!c->slot) continue;
     FfPurse *u = ecs_sys_get_component_mut(FfPurse, i);
-    if (!u->cast_slot) continue;
+    // the cast holds its stack's object id: a stack that left the bag (sold, banked) is gone for good, even when the
+    // same item later fills that slot; a stack only made smaller stays (GetAtId, User.cpp:389-398)
+    if (c->slot != FF_TOWN_CAST_LOST && (u->item[c->slot - 1] != c->item || u->count[c->slot - 1] < 1)) c->slot = FF_TOWN_CAST_LOST;
     FfBody *b = ecs_sys_get_component_mut(FfBody, i);
     FfStride *t = ecs_sys_get_component_mut(FfStride, i);
     FfMotion m = ff_town_motion(b, t);
     if (ecs_sys_get_component(FfCharacter, i)->hp <= 0 || m.move != FF_MOVE_STAND || m.jump != FF_JUMP_NONE || m.has_dest) {
-      ff_town_cast_cancel(u);
+      ff_town_cast_cancel(c);
       continue;
     }
-    if (tick % FF_TOWN_PROCESS || (i32)(tick - u->cast_end) < 0) continue;
-    u32 slot = u->cast_slot - 1, item = u->cast_item;
+    if (tick % FF_TOWN_PROCESS || (i32)(tick - c->end) < 0) continue;
     FfFeed *feed = ecs_sys_get_component_mut(FfFeed, i);
-    ff_town_cast_cancel(u);
-    if (u->item[slot] != item || u->count[slot] < 1) {
+    u32 slot = c->slot - 1, item = c->item;
+    ff_town_cast_cancel(c);
+    if (slot >= FF_TOWN_BAG || u->item[slot] != item || u->count[slot] < 1 || !ff_town_town_wing(ff_item_prop(item))) {
       ff_town_feed(feed, FF_FEED_REFUSED, FF_TID_BLINK_LIMIT, FF_REQ_USE);
       continue;
     }
@@ -2682,6 +2730,7 @@ static void ff_town_spawn(EcsWorld *w, NetcodeServer *srv, const FfRoster *roste
   ecs_component_set(w, e, FfCharacter, s->character);
   ecs_component_set(w, e, FfProgress, s->progress);
   ecs_component_set(w, e, FfPurse, s->purse);
+  ecs_component_set(w, e, FfCast, {0});
   FfBank bank = s->bank;
   bank.open = 0, bank.locked = s->bank_pin != 0;
   ecs_component_set(w, e, FfBank, bank);
@@ -2805,6 +2854,7 @@ static void ff_town_schedule(EcsWorld *w, b32 server) {
   if (!server) return;
   ecs_schedule(w, ff_town_arrival);
   ecs_schedule_single(w, ff_town_markers); // append reached markers in order before a request can change its target
+  ecs_schedule(w, ff_town_cast_requests); // before the request system, which skips what it acknowledged
   ecs_schedule(w, ff_town_requests);
   ecs_schedule_single(w, ff_town_pickups); // award each ground entity to only one claimant
   ecs_schedule(w, ff_town_recover);
