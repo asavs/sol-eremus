@@ -1932,6 +1932,20 @@ ecs_system(ff_town_recover, EcsInOut(FfAvatar), EcsInOut(FfCharacter), EcsInOut(
   }
 }
 
+static b32 ff_town_living(EcsWorld *w, EcsEntity e) {
+  const FfCharacter *c = e && ecs_entity_is_alive(w, e) ? ecs_component_get(w, e, FfCharacter) : NULL;
+  return c && c->hp > 0;
+}
+
+// RemoveAllEnemies on one ledger: a dead or departed avatar's damage leaves its entry and the total, a hole for the next
+static void ff_mob_prune(EcsWorld *w, FfMobEnemies *e) {
+  for (u32 j = 0; j < FF_TOWN_ENEMIES; ++j) {
+    if (!e->hit[j] || ff_town_living(w, e->enemy[j])) continue;
+    e->total -= e->hit[j];
+    e->hit[j] = 0, e->enemy[j] = 0;
+  }
+}
+
 // one swing's damage, its dice drawn from the fight's one stream: Clean Hit at its learned level, or a basic hit
 static i32 ff_town_swing(FfTownFight *f, FfTownHit *h, const FfMobSpec *spec) {
   h->fighter.seed = f->dice;
@@ -1944,7 +1958,7 @@ static i32 ff_town_swing(FfTownFight *f, FfTownHit *h, const FfMobSpec *spec) {
 // ff_play_strike on the server: this tick's swings against each mob in request order, every one drawing from the one
 // advancing stream; each landed hit joins the mob's enemies, and a death records who it rewards
 ecs_system(ff_town_resolve, EcsInOut(FfMob), EcsInOut(FfMobEnemies), EcsInOut(FfMobBrain), EcsResInOut(FfTownFight),
-           EcsResIn(NetSimTime)) {
+           EcsResIn(NetSimTime), ecs_deps(EcsExternIn(FfCharacter))) {
   FfTownFight *f = ecs_sys_get_resource_mut(FfTownFight);
   if (!f->count) return;
   NetTick tick = net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step);
@@ -1983,6 +1997,8 @@ ecs_system(ff_town_resolve, EcsInOut(FfMob), EcsInOut(FfMobEnemies), EcsInOut(Ff
       m->moving = false, m->target = 0;
       b->died_tick = tick, b->striking = false, b->target = 0;
       if (f->kill_count == FF_TOWN_FIGHT) continue;
+      // one who left since the last tick's RemoveAllEnemies shares nothing (User.cpp:4072)
+      ff_mob_prune(it->world, e);
       // GetMaxEnemyHitID (Mover.cpp:4994-5005) walks m_idEnemies, a map by OBJID, keeping a strictly larger share: of
       // equal shares the lowest OBJID wins, here the lowest avatar entity
       FfTownKill *kill = &f->kills[f->kill_count++];
@@ -2074,13 +2090,15 @@ static void ff_mob_attack(const FfMobCtx *x, FfMob *m, FfMobBrain *b, const FfMo
   b->tm_attack_delay = x->now + spec->reattack_ms - 1000 + ff_xrandom(&b->dice, 2000);
 }
 
-// the swing's hit frame (OnAttackMelee, MoverActEvent.cpp:1503-1572, 1648-1657): a target still alive and inside 10 m
-// takes a miss or ff_mob_hit with ATK1's item, or ATK3's for the deathblow; ff_town_struck delivers it this tick
+// the swing's hit frame: ATK1 reaches a live target only inside 10 m (OnAttackMelee, MoverActEvent.cpp:1503-1572,
+// 1648-1657); the deathblow's OnAttackSP asks only that its target still live (:1868-1898). It takes a miss or
+// ff_mob_hit with ATK1's item, or ATK3's for the deathblow; ff_town_struck delivers it this tick
 static void ff_mob_strike(const FfMobCtx *x, FfMob *m, FfMobBrain *b, const FfMobSpec *spec) {
   b->striking = false;
   EcsEntity e = b->strike_target;
   const FfBody *q = ff_mob_quarry(x, e);
-  if (!q || !ff_combat_reach(q->pos, m->pos, 10.0f, ff_player_spec.radius, spec->radius)) return;
+  if (!q) return;
+  if (b->strike_method != 3 && !ff_combat_reach(q->pos, m->pos, 10.0f, ff_player_spec.radius, spec->radius)) return;
   b->landed_tick = x->tick, b->landed_on = e, b->landed_damage = 0, b->landed_flags = FF_AF_MISS;
   if (!b->strike_hit) return;
   FfFighter d = ff_mob_defender(x, e);
@@ -2137,18 +2155,24 @@ static void ff_mob_think(const FfMobCtx *x, FfMob *m, FfMobBrain *b, FfMobEnemie
     else if (ff_town_xz(m->pos, b->anchor) > FF_TOWN_RANGE_MOVE * FF_TOWN_RANGE_MOVE) ff_mob_go_home(x, m, b);
     return;
   }
+  if (hurt) {
+    // DAMAGE in rage: a moving mob not yet committed to its target turns on the attacker at 1 in 2, and MoveToDst's
+    // SetTarget is the target this process chases; m_nRunawayHP is 0 and there is no helper AI (AIMonster.cpp:156-171,
+    // 2103-2140)
+    if (m->moving && !b->go_target) {
+      if (ff_xrandom(dice, 2) == 0 && hurt != b->target && ecs_entity_is_alive(x->world, hurt)) {
+        const FfAvatar *a = ecs_component_get(x->world, hurt, FfAvatar);
+        b->target = hurt, m->target = a ? a->slot + 1 : 0, m->speed = FF_TOWN_CHASE;
+      }
+      b->go_target = true;
+    }
+    b->hit_at = m->pos;
+  }
   const FfBody *quarry = ff_mob_quarry(x, b->target);
   if (!quarry) {
     // ScanTargetNext(15) looks only at the lost target's party, which this port has none of
     ff_mob_idle(x, m, b);
     return;
-  }
-  if (hurt) {
-    // DAMAGE in rage: a moving mob not yet committed to its target draws whether to step toward the new attacker, which
-    // the MoveToDst(target) of this same process supersedes; m_nRunawayHP is 0 and there is no helper AI
-    // (AIMonster.cpp:2103-2140)
-    if (m->moving && !b->go_target) ff_xrandom(dice, 2), b->go_target = true;
-    b->hit_at = m->pos;
   }
   if (ff_town_safe(quarry->pos)) {
     ff_mob_go_home(x, m, b);
@@ -2270,23 +2294,18 @@ ecs_system(ff_town_struck, EcsInOut(FfCharacter), EcsInOut(FfFeed), EcsInOut(FfA
   }
 }
 
-static b32 ff_town_living(EcsWorld *w, EcsEntity e) {
-  const FfCharacter *c = e && ecs_entity_is_alive(w, e) ? ecs_component_get(w, e, FfCharacter) : NULL;
-  return c && c->hp > 0;
-}
-
-// server: RemoveAllEnemies for each avatar that died or left: its damage leaves every ledger and total, so it neither
-// wins nor shares a later death, and no mob answers its last hit (Mover.cpp:5052-5103, 5270-5284; User.cpp:4072)
-ecs_system(ff_town_forget, EcsInOut(FfMobEnemies), EcsInOut(FfMobBrain), ecs_deps(EcsExternIn(FfCharacter))) {
+// server: RemoveAllEnemies for each avatar that died or left, on the tick it did: its damage leaves every ledger and
+// total, so it neither wins nor shares a later death, and no mob answers its last hit; RemoveEnemy clears the hit
+// object of a swing in flight and the chase, and AIMSG_DSTDIE drops the target, so no later life inherits them
+// (Mover.cpp:5052-5103, 5270-5284; AIMonster.cpp:2156-2172, 2344-2350; User.cpp:4072)
+ecs_system(ff_town_forget, EcsInOut(FfMob), EcsInOut(FfMobEnemies), EcsInOut(FfMobBrain), ecs_deps(EcsExternIn(FfCharacter))) {
   for (i32 i = 0; i < it->count; ++i) {
-    FfMobEnemies *e = ecs_sys_get_component_mut(FfMobEnemies, i);
+    FfMob *m = ecs_sys_get_component_mut(FfMob, i);
     FfMobBrain *b = ecs_sys_get_component_mut(FfMobBrain, i);
-    for (u32 j = 0; j < FF_TOWN_ENEMIES; ++j) {
-      if (!e->hit[j] || ff_town_living(it->world, e->enemy[j])) continue;
-      e->total -= e->hit[j];
-      e->hit[j] = 0, e->enemy[j] = 0;
-    }
+    ff_mob_prune(it->world, ecs_sys_get_component_mut(FfMobEnemies, i));
     if (b->damaged && !ff_town_living(it->world, b->damaged)) b->damaged = 0;
+    if (b->strike_target && !ff_town_living(it->world, b->strike_target)) b->strike_target = 0;
+    if (b->target && !ff_town_living(it->world, b->target)) b->target = 0, m->target = 0, m->speed = 1, m->moving = false;
   }
 }
 

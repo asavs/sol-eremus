@@ -74,4 +74,7 @@ void test_app_register(void) {
   REGISTER_TEST_MULTICORE(test_ff_mob_edges);
   REGISTER_TEST_MULTICORE(test_ff_mob_singleton);
   REGISTER_TEST_MULTICORE(test_ff_mob_death_buffs);
+  REGISTER_TEST_MULTICORE(test_ff_mob_redirect);
+  REGISTER_TEST_MULTICORE(test_ff_mob_death_cleanup);
+  REGISTER_TEST_MULTICORE(test_ff_mob_departed_share);
 }

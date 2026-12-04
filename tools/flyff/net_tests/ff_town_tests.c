@@ -5965,14 +5965,16 @@ void test_ff_mob_impact(void) {
   lane_sync();
 }
 
-// review r1 finding 5: the hit frame rechecks 10 m (MoverActEvent.cpp:1648-1657), so an avatar 12 m off by then takes
-// nothing; one struck in reach while it walks stops where it is (OBJMSG_STAND, AttackArbiter.cpp:220-227;
-// ActionMoverMsg.cpp:108-125)
+// review r1 finding 5: ATK1's hit frame rechecks 10 m (MoverActEvent.cpp:1648-1657), so an avatar 12 m off by then
+// takes nothing; one struck in reach while it walks stops where it is (OBJMSG_STAND, AttackArbiter.cpp:220-227;
+// ActionMoverMsg.cpp:108-125). Review r2: the deathblow's OnAttackSP has no such test (:1868-1898), so the same escape
+// from a single-target ATK3 still takes the blow. The struck walker holds where the hit found it for that tick only
 void test_ff_mob_reach(void) {
   local_shared FtSim *s;
   local_shared u32 slot, seq, swings;
   local_shared NetTick due;
   local_shared i32 hp;
+  local_shared v3 stood;
   if (is_main_thread()) {
     s = fm_create(NULL, 1);
     ft_client_open(s, 0, 8501u, 0x8501ull);
@@ -5982,12 +5984,16 @@ void test_ff_mob_reach(void) {
   if (is_main_thread()) slot = fm_face(s, 0);
   lane_sync();
   fm_anger(s, 0, slot);
-  for (u32 pass = 0; pass < 2; ++pass) {
+  for (u32 pass = 0; pass < 3; ++pass) {
     if (is_main_thread()) {
       ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfCharacter)->hp = 100000;
       ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfAvatar)->atk_cnt = 1;
       fm_place(s, 0, v3_add(fm_mob(s, slot)->pos, (v3){1.0f, 0.0f, 0.0f}));
       swings = fm_mob(s, slot)->swing_seq, due = 0;
+      // setup: HP whose deathblow odds are 1 in 1, so its next swing is ATK3
+      FfMob *m = fm_mob(s, slot);
+      for (i32 h = 1; pass == 2 && h <= m->max_hp; ++h)
+        if (ff_mob_deathblow_odds(h, m->max_hp) == 1) m->hp = h, h = m->max_hp;
     }
     lane_sync();
     for (u32 t = 0; t < 1200 && !due; ++t) {
@@ -5996,12 +6002,12 @@ void test_ff_mob_reach(void) {
       lane_sync();
     }
     if (is_main_thread()) {
-      test_check_true(due > fm_tick(s));
+      test_check_true(due > fm_tick(s) && (fm_mob(s, slot)->swing_method == 3) == (pass == 2));
       FfMobBrain *b = fm_brain(s, slot);
       b->strike_hit = true;
       hp = FT_SERVER(s, 0, FfCharacter)->hp, seq = FT_SERVER(s, 0, FfFeed)->seq;
       v3 at = fm_mob(s, slot)->pos;
-      if (pass == 0) fm_place(s, 0, v3_add(at, (v3){12.0f, 0.0f, 0.0f}));
+      if (pass != 1) fm_place(s, 0, v3_add(at, (v3){12.0f, 0.0f, 0.0f}));
       // the client walks its avatar 30 m off from 1 m, which the wind-up leaves it inside 10 m for
       else s->c[0].goal = v3_add(at, (v3){31.0f, 0.0f, 0.0f}), s->c[0].going = true, ++s->c[0].click;
     }
@@ -6016,12 +6022,26 @@ void test_ff_mob_reach(void) {
       if (pass == 0) {
         test_check_true(fm_feed_count(f, seq, FF_FEED_STRUCK) == 0 && FT_SERVER(s, 0, FfCharacter)->hp == hp);
         test_check_true(fm_brain(s, slot)->landed_tick != due);
+      } else if (pass == 2) {
+        test_check_true(fm_feed_count(f, seq, FF_FEED_STRUCK) == 1 && fm_feed_sum(f, seq, FF_FEED_STRUCK) > 0);
+        test_check_true(fm_brain(s, slot)->landed_tick == due && FT_SERVER(s, 0, FfCharacter)->hp < hp);
+        test_check_true(fm_xz(body->pos, fm_mob(s, slot)->pos) > 10.0f);
       } else {
         test_check_true(fm_feed_count(f, seq, FF_FEED_STRUCK) == 1 && fm_feed_sum(f, seq, FF_FEED_STRUCK) > 0);
         test_check_true(FT_SERVER(s, 0, FfStride)->move == FF_MOVE_STAND && fm_xz(body->pos, fm_mob(s, slot)->pos) < 10.0f);
+        stood = body->pos;
       }
     }
     lane_sync();
+    // STAND keeps the click's destination, which ProcessMove turns toward again on the next frame (MoverMove.cpp:344-449)
+    if (pass == 1) {
+      fm_step(s);
+      if (is_main_thread()) {
+        f32 moved = fm_xz(FT_SERVER(s, 0, FfBody)->pos, stood);
+        test_check_true(FT_SERVER(s, 0, FfStride)->move == FF_MOVE_FORWARD && moved > 0.0f && moved < 0.5f);
+      }
+      lane_sync();
+    }
   }
   if (is_main_thread()) ft_destroy(s);
   lane_sync();
@@ -6279,6 +6299,217 @@ void test_ff_mob_death_buffs(void) {
   ft_run(s, 30);
   if (is_main_thread()) {
     test_check_true(FT_CLIENT(s, 0, FfBuffs)->count == 0 && FT_CLIENT(s, 0, FfCharacter)->max_hp == 230);
+    ft_destroy(s);
+  }
+  lane_sync();
+}
+
+// main lane: a dice cursor whose next xRandom(2) is want
+hz_internal u32 fm_dice_for(u32 want) {
+  for (u32 d = 1;; ++d) {
+    u32 t = d;
+    if (ff_xrandom(&t, 2) == want) return d;
+  }
+}
+
+// review r2: AIMSG_DAMAGE in rage (AIMonster.cpp:2103-2112): a moving mob not yet committed draws xRandom(2), and a 0 is
+// MoveToDst(attacker), whose SetTarget is the target the same process chases (:156-171, 1571-1772). A 1, or a committed
+// mob, keeps its quarry. A stands 6 m east, B 6 m west and hurts it; the mob must walk toward the one it chases
+void test_ff_mob_redirect(void) {
+  local_shared FtSim *s;
+  local_shared u32 slot, dice;
+  local_shared v3 home;
+  if (is_main_thread()) {
+    s = fm_create(NULL, 1);
+    ft_client_open(s, 0, 9001u, 0x9001ull);
+    ft_client_open(s, 1, 9002u, 0x9002ull);
+  }
+  lane_sync();
+  ft_run(s, 120);
+  if (is_main_thread()) slot = fm_face(s, 0), home = fm_mob(s, slot)->pos;
+  lane_sync();
+  fm_anger(s, 0, slot);
+  for (u32 pass = 0; pass < 3; ++pass) {
+    for (u32 t = fm_to_process(s); t > 0; --t) {
+      if (is_main_thread()) fm_mob(s, slot)->pos = home, fm_brain(s, slot)->striking = false;
+      lane_sync();
+      fm_step(s);
+    }
+    if (is_main_thread()) {
+      // setup: chasing A and moving, hurt by B, committed only in pass 2; its next draw 0 except in pass 1
+      for (u32 k = 0; k < 2; ++k) {
+        ecs_component_get_mut(s->sw, ft_avatar(s, k), FfCharacter)->hp = 100000;
+        fm_place(s, k, v3_add(home, (v3){k ? -6.0f : 6.0f, 0.0f, 0.0f}));
+      }
+      FfMob *m = fm_mob(s, slot);
+      FfMobBrain *b = fm_brain(s, slot);
+      m->pos = b->hit_at = b->stuck_at = home, m->moving = true, m->act = FF_TOWN_ACT_RAGE;
+      m->target = FT_SERVER(s, 0, FfAvatar)->slot + 1;
+      b->target = ft_avatar(s, 0), b->damaged = ft_avatar(s, 1), b->go_target = pass == 2;
+      b->striking = b->arrived = false, b->tm_attack = b->tm_attack_delay = INT64_MAX / 2;
+      dice = b->dice = fm_dice_for(pass == 1 ? 1u : 0u);
+      if (pass < 2) ff_xrandom(&dice, 2);
+    }
+    lane_sync();
+    fm_step(s);
+    if (is_main_thread()) {
+      u32 chased = pass == 0 ? 1u : 0u;
+      const FfMob *m = fm_mob(s, slot);
+      const FfMobBrain *b = fm_brain(s, slot);
+      test_check_true(b->dice == dice && b->go_target && m->act == FF_TOWN_ACT_RAGE);
+      test_check_true(b->target == ft_avatar(s, chased) && m->target == FT_SERVER(s, chased, FfAvatar)->slot + 1);
+    }
+    lane_sync();
+    fm_steps(s, FF_TOWN_PROCESS - 1);
+    if (is_main_thread()) {
+      u32 chased = pass == 0 ? 1u : 0u;
+      v3 at = fm_mob(s, slot)->pos;
+      test_check_true(fm_xz(at, FT_SERVER(s, chased, FfBody)->pos) < 5.95f && fm_xz(at, FT_SERVER(s, 1 - chased, FfBody)->pos) > 6.05f);
+    }
+    lane_sync();
+  }
+  if (is_main_thread()) ft_destroy(s);
+  lane_sync();
+}
+
+// review r2: RemoveEnemy on the tick a character dies clears the chase and the hit object of a swing in flight
+// (Mover.cpp:5052-5103; AIMonster.cpp:2156-2172), so neither the mob that killed it nor one mid-swing at it carries
+// the dead life into a revival, however soon; the swing plays out and lands on no one
+void test_ff_mob_death_cleanup(void) {
+  local_shared FtSim *s;
+  local_shared u32 slot, other, seq;
+  local_shared NetTick died, revived;
+  if (is_main_thread()) {
+    s = fm_create(NULL, 2);
+    ft_client_open(s, 0, 9101u, 0x9101ull);
+  }
+  lane_sync();
+  ft_run(s, 120);
+  if (is_main_thread()) {
+    slot = fm_face(s, 0);
+    other = 2;
+    for (u32 k = 0; k < 2; ++k) other = k != slot && fm_mob(s, k)->state == FF_TOWN_MOB_ALIVE ? k : other;
+    test_check_true(other < 2);
+  }
+  lane_sync();
+  fm_anger(s, 0, slot);
+  if (is_main_thread()) {
+    // setup: the second mob at its anchor, raging at A with a swing in flight that is not due
+    FfMob *m = fm_mob(s, other);
+    FfMobBrain *b = fm_brain(s, other);
+    m->pos = b->hit_at = b->stuck_at = b->anchor, m->act = FF_TOWN_ACT_RAGE, m->speed = FF_TOWN_CHASE;
+    m->target = FT_SERVER(s, 0, FfAvatar)->slot + 1;
+    b->target = b->strike_target = ft_avatar(s, 0), b->striking = b->strike_hit = true, b->strike_method = 1;
+    b->strike_tick = fm_tick(s) + 100000, b->tm_attack = b->tm_attack_delay = INT64_MAX / 2, b->returning = false;
+    ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfCharacter)->hp = 1;
+  }
+  lane_sync();
+  died = fm_until_dead(s, 0, 2400);
+  if (is_main_thread()) {
+    test_check_true(died && fm_tick(s) == died);
+    for (u32 k = 0; k < 2; ++k) {
+      u32 mob = k ? other : slot;
+      test_check_true(fm_brain(s, mob)->target == 0 && fm_mob(s, mob)->target == 0 && fm_brain(s, mob)->strike_target == 0);
+    }
+    test_check_true(fm_brain(s, other)->striking);
+    fm_brain(s, other)->strike_tick = fm_tick(s) + 1;
+    seq = FT_SERVER(s, 0, FfFeed)->seq;
+    ff_town_ask(&s->c[0].asks, FF_REQ_REVIVE, 0, 0, 0, 0);
+  }
+  lane_sync();
+  fm_step(s);
+  if (is_main_thread()) test_check_true(!fm_brain(s, other)->striking && fm_brain(s, other)->landed_on != ft_avatar(s, 0));
+  lane_sync();
+  if (is_main_thread()) revived = 0;
+  lane_sync();
+  for (u32 t = 0; t < 240 && !revived; ++t) {
+    fm_step(s);
+    if (is_main_thread() && FT_SERVER(s, 0, FfCharacter)->hp > 0) revived = fm_tick(s);
+    lane_sync();
+  }
+  fm_steps(s, FF_TOWN_PROCESS);
+  if (is_main_thread()) {
+    test_check_true(revived && fm_feed_count(FT_SERVER(s, 0, FfFeed), seq, FF_FEED_STRUCK) == 0);
+    for (u32 k = 0; k < 2; ++k) test_check_true(fm_brain(s, k ? other : slot)->target != ft_avatar(s, 0));
+    ft_destroy(s);
+  }
+  lane_sync();
+}
+
+// review r2: B's killing blow lands on the first tick after a departure, before that tick's RemoveAllEnemies, so the
+// kill itself drops the departed share (User.cpp:4072) and the EXP divides only what the living dealt
+// (AddExperienceKillMember, Mover.cpp:6085-6164); before it, a departure's hole is the next newcomer's entry
+void test_ff_mob_departed_share(void) {
+  local_shared FtSim *s;
+  local_shared u32 slot, serial, seq_b, seq_c;
+  local_shared EcsEntity gone;
+  local_shared i32 hit_c, level_b, level_c;
+  local_shared b32 alive;
+  if (is_main_thread()) {
+    s = fm_create(NULL, 1);
+    for (u32 k = 0; k < 3; ++k) ft_client_open(s, k, 9201u + k, 0x9201ull + k);
+  }
+  lane_sync();
+  ft_run(s, 120);
+  if (is_main_thread()) {
+    slot = fm_face(s, 1);
+    v3 at = fm_mob(s, slot)->pos;
+    fm_place(s, 0, v3_add(at, (v3){0.0f, 0.0f, 1.0f}));
+    fm_place(s, 2, v3_add(at, (v3){-1.0f, 0.0f, 0.0f}));
+    for (u32 k = 1; k < 3; ++k) ecs_component_get_mut(s->sw, ft_avatar(s, k), FfCharacter)->hp = 100000;
+    serial = fm_mob(s, slot)->serial, gone = ft_avatar(s, 0);
+    // setup: A dealt 100 and B 1, and enough HP is left that C's swings do not kill it
+    ft_ledger(s, (i32)slot, gone, 100, ft_avatar(s, 1), 1);
+    fm_mob(s, slot)->hp = fm_mob(s, slot)->max_hp;
+  }
+  lane_sync();
+  ft_leave(s, 0);
+  if (is_main_thread()) {
+    const FfMobEnemies *e = ecs_component_get(s->sw, ecs_resource_get(s->sw, FfTownMobs)->entity[slot], FfMobEnemies);
+    test_check_true(!e->enemy[0] && !e->hit[0] && e->enemy[1] == ft_avatar(s, 1) && e->hit[1] == 1 && e->total == 1);
+  }
+  lane_sync();
+  for (u32 swing = 0; swing < 40; ++swing) {
+    local_shared b32 landed;
+    if (is_main_thread())
+      landed = ecs_component_get(s->sw, ecs_resource_get(s->sw, FfTownMobs)->entity[slot], FfMobEnemies)->hit[0] > 0;
+    lane_sync();
+    if (landed) break;
+    ft_ask(s, 2, FF_REQ_ATTACK, slot, serial, 0, 0);
+  }
+  if (is_main_thread()) {
+    const FfMobEnemies *e = ecs_component_get(s->sw, ecs_resource_get(s->sw, FfTownMobs)->entity[slot], FfMobEnemies);
+    hit_c = e->hit[0];
+    test_check_true(hit_c > 0 && e->enemy[0] == ft_avatar(s, 2) && e->enemy[1] == ft_avatar(s, 1) && e->hit[1] == 1);
+    test_check_true(e->total == 1 + hit_c && fm_mob(s, slot)->state == FF_TOWN_MOB_ALIVE);
+    seq_b = FT_SERVER(s, 1, FfFeed)->seq, seq_c = FT_SERVER(s, 2, FfFeed)->seq;
+    level_b = FT_SERVER(s, 1, FfCharacter)->level, level_c = FT_SERVER(s, 2, FfCharacter)->level;
+    alive = true;
+  }
+  lane_sync();
+  for (u32 t = 0; t < 2400 && alive; ++t) {
+    if (is_main_thread()) {
+      // setup each tick: one HP left, and the departed avatar's 1000 back in the ledger as if it left since the last tick
+      FfMobEnemies *e = ecs_component_get_mut(s->sw, ecs_resource_get(s->sw, FfTownMobs)->entity[slot], FfMobEnemies);
+      fm_mob(s, slot)->hp = 1;
+      if (!e->hit[2]) e->enemy[2] = gone, e->hit[2] = 1000, e->total += 1000;
+      if (t % 30 == 0) ff_town_ask(&s->c[1].asks, FF_REQ_ATTACK, slot, serial, 0, 0);
+    }
+    lane_sync();
+    fm_step(s);
+    if (is_main_thread()) alive = fm_mob(s, slot)->state == FF_TOWN_MOB_ALIVE;
+    lane_sync();
+  }
+  ft_run(s, 30);
+  if (is_main_thread()) {
+    const FfMobSpec *m = &ff_mob_specs[0];
+    test_check_true(!alive);
+    i64 b = ff_town_exp_share(m->xp, 2, 2 + hit_c, level_b, m->level, ff_level_specs[level_b].cap);
+    i64 c = ff_town_exp_share(m->xp, hit_c, 2 + hit_c, level_c, m->level, ff_level_specs[level_c].cap);
+    i64 stale = ff_town_exp_share(m->xp, hit_c, 1002 + hit_c, level_c, m->level, ff_level_specs[level_c].cap);
+    test_check_true(c != stale);
+    test_check_true(fm_feed_sum(FT_SERVER(s, 1, FfFeed), seq_b, FF_FEED_EXP) == (i32)b);
+    test_check_true(fm_feed_sum(FT_SERVER(s, 2, FfFeed), seq_c, FF_FEED_EXP) == (i32)c);
     ft_destroy(s);
   }
   lane_sync();
