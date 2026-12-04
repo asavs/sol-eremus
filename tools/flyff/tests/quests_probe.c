@@ -24,7 +24,7 @@ static void h_remove(void *c, u32 item, i32 n) { P(c)->bag[item] -= n < P(c)->ba
 static b32 h_gold_add(void *c, i32 n) { P(c)->penya += n; return true; }
 static void h_exp(void *c, i64 n) { P(c)->exp += n; }
 static void h_sp(void *c, i32 n) { P(c)->skill_points += n; }
-static u32 h_rand(void *c, u32 b) { (void)c; return b ? 0 : 0; }
+static u32 h_rand(void *c, u32 b) { (void)c; return b == 4 ? 3 : 0; }
 static u32 pack_max(u32 item) { (void)item; return 1; }
 
 int main(void) {
@@ -48,6 +48,8 @@ int main(void) {
   assert(ff_quest_begin_condition(&q, 11));
   ff_quest_run(&q, 11);
   assert(!ff_quest_end_condition(&q, 11));
+  ff_quests_on_kill_items(&q, 57);
+  assert(pr.bag[701] == 4 && ff_quest_get(&q, 11)->kills[0] == 0);
   ff_quests_on_kill_items(&q, 55);
   ff_quests_on_kill(&q, 55);
   ff_quests_on_kill_items(&q, 56);

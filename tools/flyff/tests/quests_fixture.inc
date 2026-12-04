@@ -1,4 +1,4 @@
-enum { FF_QUEST_PROP_COUNT = 3, FF_QUEST_SOURCE_COUNT = 2, FF_QUEST_DROP_COUNT = 1 };
+enum { FF_QUEST_PROP_COUNT = 3, FF_QUEST_SOURCE_COUNT = 2, FF_QUEST_DROP_COUNT = 2 };
 static const FfQuestItem ff_quest_items[] = {
   {-1, 0, -1, 700u, 3},
   {-1, 0, -1, 800u, 1},
@@ -16,5 +16,8 @@ static const FfQuestProp ff_quest_props[] = {
 };
 static const FfQuestSource ff_quest_sources[] = {{"MaFl_End", 0u, 3u}, {"MaFl_Other", 3u, 0u}};
 static const u16 ff_quest_source_ids[] = {10u, 11u, 12u};
-static const FfQuestDrop ff_quest_drops[] = {{11u, 0, 55u, 700u, 3000000000u, 1}};
+static const FfQuestDrop ff_quest_drops[] = {
+  {11u, 0, 55u, 700u, 3000000000u, 1},
+  {11u, 0, 57u, 701u, 3000000000u, 4},
+};
 static const FfQuestText ff_quest_text = {"New Quest", "Quests in Progress", "No New Quests", "No Quests in Progress", "No space"};
