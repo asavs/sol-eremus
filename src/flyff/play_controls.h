@@ -120,34 +120,16 @@ static void ff_town_refused(FlyffRuntime *s, u32 tid, i32 op) {
   if (text) ff_hud_message(&s->hud, &s->play, text);
 }
 
-// the server's character over the client's combat state: level, job, sex, experience, stats, points, job skills and
-// what its buffs add; the hit points and their maximum are the server's, above it until their next write included
+// the server's character over the client's combat state, then its job skills
 static void ff_town_character(FlyffRuntime *s, const FfCharacter *c, const FfProgress *g, const FfBuffs *buffs) {
   FfPlay *p = &s->play;
-  p->level = c->level;
-  p->job = c->job, p->sex = c->sex, p->assist = c->job == FF_JOB_ASSIST;
-  p->xp = g->xp;
-  p->next_xp = p->level < ff_play_cap(p) ? ff_level_specs[p->level + 1].xp : 0;
-  i32 *const stat[FF_STAT_COUNT] = {&p->strength, &p->stamina, &p->dexterity, &p->intelligence};
-  const i32 base[FF_STAT_COUNT] = {g->str, g->sta, g->dex, g->intl};
-  for (i32 k = 0; k < FF_STAT_COUNT; ++k) *stat[k] = base[k] + s->items.bonus[k];
-  p->stat_points = g->stat_points;
-  p->skill_points = g->skill_points;
-  p->hp = c->hp, p->mp = g->mp, p->fp = g->fp;
+  ff_town_play_character(p, s->items.bonus, c, g, buffs);
   FfSkills *sk = &s->build.skills;
   for (i32 i = 0; i < FF_JOB_SKILL_COUNT; ++i) {
     sk->level[i] = g->skill[i];
     if (ff_job_skills[i].id == ff_skill_specs[0].id) p->clean_hit = sk->level[i] > 0;
   }
   if (!sk->warning) ff_skills_open(sk, p);
-  FfFighter f = {0};
-  ff_town_buff_params(&f, buffs);
-  p->adj_str = f.adj_str, p->adj_sta = f.adj_sta, p->adj_dex = f.adj_dex, p->adj_int = f.adj_int;
-  p->adj_hp_max = f.adj_hp_max, p->adj_mp_max = f.adj_mp_max, p->adj_fp_max = f.adj_fp_max;
-  p->fighter.adj_speed = f.adj_speed, p->fighter.adj_attack_speed = f.adj_attack_speed;
-  p->fighter.adj_block_melee = f.adj_block_melee, p->fighter.adj_hitrate = f.adj_hitrate;
-  ff_play_pools(p, false);
-  p->hp = c->hp, p->max_hp = c->max_hp;
 }
 
 // what the buff window shows: the server's rows at its tick in network play, the solo list otherwise

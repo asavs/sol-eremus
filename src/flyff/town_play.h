@@ -1,5 +1,29 @@
 #pragma once
 
+// the server's character over a network client's play state: level, job, experience, stats with the bag's bonus,
+// points, and what its buffs add to the maxima, the attack and the defense; the pools are the server's as they are
+static void ff_town_play_character(FfPlay *p, const i32 bonus[4], const FfCharacter *c, const FfProgress *g, const FfBuffs *buffs) {
+  p->level = c->level;
+  p->job = c->job, p->sex = c->sex, p->assist = c->job == FF_JOB_ASSIST;
+  p->xp = g->xp;
+  p->next_xp = p->level < ff_play_cap(p) ? ff_level_specs[p->level + 1].xp : 0;
+  i32 *const stat[4] = {&p->strength, &p->stamina, &p->dexterity, &p->intelligence};
+  const i32 base[4] = {g->str, g->sta, g->dex, g->intl};
+  for (i32 k = 0; k < 4; ++k) *stat[k] = base[k] + bonus[k];
+  p->stat_points = g->stat_points;
+  p->skill_points = g->skill_points;
+  FfFighter f = {0};
+  ff_town_buff_params(&f, buffs);
+  p->adj_str = f.adj_str, p->adj_sta = f.adj_sta, p->adj_dex = f.adj_dex, p->adj_int = f.adj_int;
+  p->adj_hp_max = f.adj_hp_max, p->adj_mp_max = f.adj_mp_max, p->adj_fp_max = f.adj_fp_max;
+  p->fighter.adj_speed = f.adj_speed, p->fighter.adj_attack_speed = f.adj_attack_speed;
+  p->fighter.adj_block_melee = f.adj_block_melee, p->fighter.adj_hitrate = f.adj_hitrate;
+  ff_play_weapon(p, p->weapon_min, p->weapon_max);
+  p->defense = ff_play_defense(p);
+  ff_play_pools(p, false);
+  p->hp = c->hp, p->mp = g->mp, p->fp = g->fp, p->max_hp = c->max_hp;
+}
+
 static void ff_town_client_ground(EcsWorld *w, FfPlay *p, const FfFeed *feed) {
   for (FfPlayCoin *c = p->coins; c; c = c->next) {
     if (c->request && c->request == feed->ack && feed->refused) c->asked = false, c->request = 0;

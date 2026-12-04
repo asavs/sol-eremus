@@ -119,8 +119,10 @@ static i32 ff_play_defense(const FfPlay *s) {
   return core+(s->armor_min+(s->armor_max-s->armor_min)/2)/4+s->adj_def;
 }
 
+// a network client's currents are the server's, above the maxima until its next write included: only the maxima are its own
 static void ff_play_pools(FfPlay *s, b32 refill) {
   ff_combat_max_pools(&s->fighter, &s->max_hp, &s->max_mp, &s->max_fp);
+  if (s->remote) return;
   s->hp = refill ? s->max_hp : MIN(s->hp,s->max_hp);
   s->mp = refill ? s->max_mp : MIN(s->mp,s->max_mp);
   s->fp = refill ? s->max_fp : MIN(s->fp,s->max_fp);

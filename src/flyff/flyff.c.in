@@ -163,8 +163,8 @@ static FfAppletView ff_applet_view(FlyffRuntime *s) {
                         .job = p->assist ? "Assist" : "Vagrant", .area = "Flaris",
                         .level = p->level, .hp = p->hp, .mp = p->mp, .fp = p->fp,
                         .max_hp = p->max_hp, .max_mp = p->max_mp, .max_fp = p->max_fp,
-                        .strength = p->strength, .stamina = p->stamina, .dexterity = p->dexterity,
-                        .intelligence = p->intelligence, .stat_points = p->stat_points,
+                        .strength = ff_play_stat(p, 0), .stamina = ff_play_stat(p, 1), .dexterity = ff_play_stat(p, 2),
+                        .intelligence = ff_play_stat(p, 3), .stat_points = p->stat_points,
                         .skill_points = p->skill_points, .attack_min = p->attack_min,
                         .attack_max = p->attack_max, .defense = p->defense, .penya = s->items.items.penya,
                         .xp = p->xp, .next_xp = p->next_xp};
