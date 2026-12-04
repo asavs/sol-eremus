@@ -12,6 +12,16 @@ typedef struct { i32 x,z; u32 tex; } FfPlayHudTile;
 
 #include "private/play_hud.inc"
 
+enum { FF_HUD_NOTICES = 9 };
+
+// a line on the HUD until end: its text, or an NPC buff refusal formatted as it is drawn
+typedef struct {
+  CString text;
+  u32 kind, skill;
+  i32 row;
+  f32 end;
+} FfHudNotice;
+
 typedef struct {
   i32 page, zoom, drag, queue[5], count, next, target;
   u32 serial;
@@ -22,8 +32,8 @@ typedef struct {
   i32 button, down;
   u32 hidden;
   b32 approach, sent;
-  CString notice;
-  f32 notice_end;
+  FfHudNotice notices[FF_HUD_NOTICES];
+  u32 notice_seq;
   u32 item_slots;
 } FfPlayHud;
 
@@ -57,9 +67,12 @@ static b32 ff_hud_bound(const FfPlayHud *hud, const FfPlay *play, i32 slot) {
 }
 
 static void ff_hud_message(FfPlayHud *hud, const FfPlay *p, CString text) {
-  hud->notice = text;
-  hud->notice_end = p->time + 3;
+  hud->notices[hud->notice_seq++ % FF_HUD_NOTICES] = (FfHudNotice){.text = text, .end = p->time + 3};
   log_info("Flaris: notice %", fmt_cstr(text));
+}
+
+static void ff_hud_buff_said(FfPlayHud *hud, const FfPlay *p, u32 kind, u32 skill, i32 row) {
+  hud->notices[hud->notice_seq++ % FF_HUD_NOTICES] = (FfHudNotice){.kind = kind, .skill = skill, .row = row, .end = p->time + 3};
 }
 
 // native: a world click clears the reserved skill and ends skill-bar execution
@@ -283,11 +296,19 @@ static void ff_play_hud_draw(const FfPlayHud *hud, const FfMedia *m, const FfPla
   ff_hud_label(ff_hud_box(up,0,up.h-2,up.w,15),str_format(&a,"%",fmt_i32(hud->page+1)),11,z+5);
   FfPlayHudRect status = ff_hud_windows[0], caption = ff_hud_box(status,0,status.h+2,status.w,16);
   if (p->assist) ff_hud_label(caption,STR_FROM_CSTR("Assist training · test loadout"),13,z+1);
-  if (hud->confirm_reset || (hud->notice && hud->notice_end > p->time)) {
+  if (hud->confirm_reset) {
     FfPlayHudRect line = {-250,-75,500,22,UI_ATTACH_POINT_CENTER_BOTTOM};
-    CString text = hud->confirm_reset ? (p->assist ? "Enter: restart as level-one Vagrant · Esc: cancel" :
-                      "Enter: restart as level-28 Assist training · Esc: cancel") : hud->notice;
-    ff_hud_label(line,cstr_to_str(text),15,z+6);
+    ff_hud_label(line,cstr_to_str(p->assist ? "Enter: restart as level-one Vagrant · Esc: cancel" :
+                                   "Enter: restart as level-28 Assist training · Esc: cancel"),15,z+6);
+    return;
+  }
+  u32 first = hud->notice_seq > FF_HUD_NOTICES ? hud->notice_seq - FF_HUD_NOTICES : 0, shown = 0;
+  for (u32 n = first; n < hud->notice_seq; ++n) shown += hud->notices[n % FF_HUD_NOTICES].end > p->time;
+  for (u32 n = first; n < hud->notice_seq; ++n) {
+    const FfHudNotice *e = &hud->notices[n % FF_HUD_NOTICES];
+    if (e->end <= p->time) continue;
+    FfPlayHudRect line = {-250,-75-22*(f32)--shown,500,22,UI_ATTACH_POINT_CENTER_BOTTOM};
+    ff_hud_label(line,e->text ? cstr_to_str(e->text) : ff_town_buff_said(&a,e->kind,e->skill,e->row),15,z+6);
   }
 }
 

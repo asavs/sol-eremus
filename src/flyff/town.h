@@ -483,7 +483,7 @@ static b32 ff_town_valid_payload(const FfInput *in) {
   case FF_REQ_GUEST: return !c && !d;
   case FF_REQ_REVIVE: case FF_REQ_BANK_CLOSE: return !a && !b && !c && !d;
   case FF_REQ_BANK_OPEN: return a < FF_NPC_COUNT && b <= 9999 && !c && !d;
-  case FF_REQ_NPC_BUFF: return a < FF_NPC_COUNT && !b && !c && !d;
+  case FF_REQ_NPC_BUFF: return !b && !c && !d;
   default: return false;
   }
 }
@@ -970,12 +970,12 @@ static void ff_town_buff_rows(FfTownCtx *x, CString key) {
     const FfNpcBuff *b = &ff_npc_buffs[i];
     if (!cstr_equal((CString)b->owner, key)) continue;
     if (c->level < b->min_level || c->level > b->max_level) {
-      ff_town_feed(x->p.feed, FF_FEED_BUFF_LEVEL, b->id, 0);
+      ff_town_feed(x->p.feed, FF_FEED_BUFF_LEVEL, b->id, i);
       continue;
     }
     if (b->level < b->expert_lv || b->level > b->expert_max) continue;
     if (b->blocked_by && ff_town_buff_held(bs, b->blocked_by)) {
-      ff_town_feed(x->p.feed, FF_FEED_BUFF_FAILED, b->id, 0);
+      ff_town_feed(x->p.feed, FF_FEED_BUFF_FAILED, b->id, i);
       continue;
     }
     if (!ff_town_buff_add(bs, b->id, b->level, (u32)((u64)b->time_ms * 60 / 1000), x->tick)) continue;

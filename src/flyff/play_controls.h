@@ -282,7 +282,9 @@ static void ff_town_client(FlyffRuntime *s) {
     }
     if (feed->kind[at] == FF_FEED_QUEST)
       log_info("Flaris: server quest % state %", fmt_u32(feed->a[at]), fmt_i32(feed->b[at]));
-    if (feed->kind[at] == FF_FEED_BUFF_LEVEL || feed->kind[at] == FF_FEED_BUFF_FAILED) ff_town_buff_said(s, feed->kind[at], feed->a[at]);
+    if (feed->kind[at] == FF_FEED_BUFF) log_info("Flaris: npc buff % level % landed", fmt_u32(feed->a[at]), fmt_i32(feed->b[at]));
+    if (feed->kind[at] == FF_FEED_BUFF_LEVEL || feed->kind[at] == FF_FEED_BUFF_FAILED)
+      ff_hud_buff_said(&s->hud, &s->play, feed->kind[at], feed->a[at], feed->b[at]);
   }
   s->seen.feed_seq = feed->seq;
   // the client shows only what the server holds; a refusal reloads all of it

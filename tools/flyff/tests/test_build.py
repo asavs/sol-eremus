@@ -10,7 +10,7 @@ from tools.flyff.play_data import SCHEMA, _emit
 
 ROOT = Path(__file__).resolve().parents[3]
 SKILL_COLUMNS = ["dwItemKind1", "dwItemKind2", "dwItemJob", "dwReqDisLV", "ExpertMax", "dwExpertLV", "dwSubDefine",
-                 "dwReSkill1", "dwReSkillLevel1", "dwReSkill2", "dwReSkillLevel2"]
+                 "dwReSkill1", "dwReSkillLevel1", "dwReSkill2", "dwReSkillLevel2", "szName"]
 RANK_COLUMNS = ["dwName", "dwSkillLvl", "dwDestParam1", "dwDestParam2", "nAdjParamVal1", "nAdjParamVal2"]
 BUFFS = [("SI_ASS_HEAL_PATIENCE", 46, "DST_HP_MAX", 80), ("SI_ASS_CHEER_QUICKSTEP", 114, "DST_SPEED", 16),
          ("SI_ASS_CHEER_HASTE", 20, "DST_ATTACKSPEED", 240), ("SI_ASS_CHEER_CATSREFLEX", 115, "DST_BLOCK_MELEE", 4),
@@ -23,13 +23,14 @@ class BuildPack:
     """The few parsed tables prepare_build reads, authored with the reference values the scenarios check."""
 
     def __init__(self):
-        skills, ranks = [], []
+        skills, ranks, names = [], [], {"IDS_PROPSKILL_TXT_000300": "Haste (Event)", "IDS_PROPSKILL_TXT_000049": "Heap Up"}
 
         def skill(symbol, ident, kind, job, req, prev=None, sub=0, ref=None):
             skills.append({"key": {"domain": "skill", "id": ident, "symbol": symbol},
                            "values": [kind, job, job, req, 10 if kind == "JTYPE_BASE" else 20, 1, sub,
-                                      prev, 3 if prev else None, None, None],
+                                      prev, 3 if prev else None, None, None, f"IDS_PROPSKILL_TXT_{ident:06d}"],
                            "references": {"dwSubDefine": {"domain": "skillRank", "id": ref}} if ref else {}})
+            names.setdefault(f"IDS_PROPSKILL_TXT_{ident:06d}", symbol.split("_")[-1].title())
 
         skill("SI_VAG_ONE_CLEANHIT", 1, "JTYPE_BASE", "JOB_VAGRANT", 3)
         skill("SI_VAG_ONE_BRANDISH", 2, "JTYPE_BASE", "JOB_VAGRANT", 5, "SI_VAG_ONE_CLEANHIT")
@@ -63,6 +64,15 @@ class BuildPack:
             ("server", "propSkillAdd.csv"): table("skillRanks", {"columns": RANK_COLUMNS, "records": ranks}),
             ("server", "character.inc"): table("characters", {"tokens": tokens}),
             ("client", "defineNeuz.h"): table("definitions", {"symbols": {"MMI_NPC_BUFF": 74}}),
+            ("server", "propSkill.txt.txt"): table("locale", {"strings": names}),
+            ("client", "defineText.h"): table("definitions", {"symbols": {"TID_GAME_NPCBUFF_LEVELLIMIT": 3573,
+                                                                          "TID_GAME_NPCBUFF_FAILED": 3500}}),
+            ("client", "textClient.inc"): table("resourceDeclarations", {"tokens": [
+                "TID_GAME_NPCBUFF_FAILED", "0xffffffff", "{", "IDS_TEXTCLIENT_INC_003500", "}",
+                "TID_GAME_NPCBUFF_LEVELLIMIT", "0xffffffff", "{", "IDS_TEXTCLIENT_INC_003573", "}"]}),
+            ("client", "textClient.txt.txt"): table("locale", {"strings": {
+                "IDS_TEXTCLIENT_INC_003500": "You cannot use %s right now.",
+                "IDS_TEXTCLIENT_INC_003573": "Only level %s~%s character can get buffs."}}),
         }
 
 
@@ -79,13 +89,21 @@ class BuildDataTests(unittest.TestCase):
         self.assertIn("FF_JOB_SKILL_COUNT = 3, FF_NPC_BUFF_COUNT = 11", inc)
         self.assertIn('{2u,"SI_VAG_ONE_BRANDISH",0,1,5,10,0,3,-1,0,"WIDC_CUSTOM3"}', inc)
         self.assertIn('{49u,"SI_ASS_CHEER_HEAPUP",7,1,60,1,20,3600000u,{FF_BDST_STA,-1},{14,0},{"DST_STA",0},'
-                      '"MaFl_Helper_ver12",0u}', inc)
+                      '"MaFl_Helper_ver12",0u,"Heap Up"}', inc)
         self.assertIn('{300u,"SI_GEN_EVE_HASTE",2,1,30,1,10,3600000u,{FF_BDST_ATTACKSPEED,-1},{300,0},{"DST_ATTACKSPEED",0},'
-                      '"MaFl_Helper",20u}', inc)
+                      '"MaFl_Helper",20u,"Haste (Event)"}', inc)
         self.assertIn('{302u,"SI_GEN_EVE_HEAPUP",1,1,30,1,20,3600000u,{FF_BDST_STA,-1},{10,0},{"DST_STA",0},'
-                      '"MaFl_Helper",49u}', inc)
+                      '"MaFl_Helper",49u,"Heapup"}', inc)
+        self.assertIn('ff_npc_buff_level_text = "Only level %~% character can get buffs.";', inc)
+        self.assertIn('ff_npc_buff_failed_text = "You cannot use % right now.";', inc)
         self.assertIn("#define FF_MMI_NPC_BUFF 74u", inc)
         self.assertNotIn('"SI_GEN_EVE_HASTE",0', inc)
+
+    def test_missing_name_is_refused(self):
+        pack = BuildPack()
+        del pack.tables["server", "propSkill.txt.txt"]["data"]["strings"]["IDS_PROPSKILL_TXT_000049"]
+        with self.assertRaises(ValueError):
+            prepare_build(pack)
 
     def test_missing_rank_is_refused(self):
         pack = BuildPack()
