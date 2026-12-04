@@ -77,4 +77,25 @@ void test_app_register(void) {
   REGISTER_TEST_MULTICORE(test_ff_mob_redirect);
   REGISTER_TEST_MULTICORE(test_ff_mob_death_cleanup);
   REGISTER_TEST_MULTICORE(test_ff_mob_departed_share);
+  REGISTER_TEST_MULTICORE(test_ff_party_create);
+  REGISTER_TEST_MULTICORE(test_ff_party_decline);
+  REGISTER_TEST_MULTICORE(test_ff_party_invite_refusals);
+  REGISTER_TEST_MULTICORE(test_ff_party_leader_lost);
+  REGISTER_TEST_MULTICORE(test_ff_party_full);
+  REGISTER_TEST_MULTICORE(test_ff_party_attack_mode);
+  REGISTER_TEST_MULTICORE(test_ff_party_leave);
+  REGISTER_TEST_MULTICORE(test_ff_party_kick);
+  REGISTER_TEST_MULTICORE(test_ff_party_leader);
+  REGISTER_TEST_MULTICORE(test_ff_party_modes);
+  REGISTER_TEST_MULTICORE(test_ff_party_exp);
+  REGISTER_TEST_MULTICORE(test_ff_party_exp_range);
+  REGISTER_TEST_MULTICORE(test_ff_party_exp_anchor);
+  REGISTER_TEST_MULTICORE(test_ff_party_level);
+  REGISTER_TEST_MULTICORE(test_ff_party_offline);
+  REGISTER_TEST_MULTICORE(test_ff_party_leader_offline);
+  REGISTER_TEST_MULTICORE(test_ff_party_timeout);
+  REGISTER_TEST_MULTICORE(test_ff_party_all_offline);
+  REGISTER_TEST_MULTICORE(test_ff_party_loot_window);
+  REGISTER_TEST_MULTICORE(test_ff_party_gold);
+  REGISTER_TEST_MULTICORE(test_ff_party_items);
 }

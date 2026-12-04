@@ -410,14 +410,24 @@ static void ff_quest_lists(FfQuests *q, CString character, b32 current_needs_run
   for (i32 l = 0; l < FF_QUEST_LISTS; ++l) ff_quest_sort(out->ids[l], out->count[l]);
 }
 
-// the solo quest drops of CMover::DropItem (Mover.cpp L7408-7525) for the drop owner: each row of the mover rolls
-// xRandom(3000000000) <= probability while its quest is in that state; no room raises quest_item_no_space
-static void ff_quest_roll_drop(const FfQuestHost *h, const FfQuestDrop *d) {
-  if (h->random(h->ctx, 3000000000u) > d->probability) return;
-  i32 n = (i32)h->random(h->ctx, (u32)MAX(1, d->number)) + 1;
+// one quest drop row of CMover::DropItem (Mover.cpp L7408-7448) for the drop owner while its quest is in that state:
+// xRandom(3000000000) <= probability, then xRandom(dwNumber) + 1 of the item; 0 when the roll fails
+static i32 ff_quest_roll_count(const FfQuestHost *h, const FfQuestDrop *d) {
+  if (h->random(h->ctx, 3000000000u) > d->probability) return 0;
+  return (i32)h->random(h->ctx, (u32)MAX(1, d->number)) + 1;
+}
+
+// the rolled quest item to one holder (Mover.cpp L7449-7525): no room raises quest_item_no_space
+static void ff_quest_give_drop(const FfQuestHost *h, const FfQuestDrop *d, i32 n) {
   if (h->create_item(h->ctx, d->item, n)) {
     if (h->event) h->event(h->ctx, "quest_item", d->quest, (i32)d->item, n);
   } else if (h->event) h->event(h->ctx, "quest_item_no_space", d->quest, (i32)d->item, n);
+}
+
+// the solo quest drops of CMover::DropItem for the drop owner
+static void ff_quest_roll_drop(const FfQuestHost *h, const FfQuestDrop *d) {
+  i32 n = ff_quest_roll_count(h, d);
+  if (n) ff_quest_give_drop(h, d, n);
 }
 
 static void ff_quests_on_kill_items(FfQuests *q, u32 mover) {
@@ -428,8 +438,8 @@ static void ff_quests_on_kill_items(FfQuests *q, u32 mover) {
   }
 }
 
-// the kill counter of CMover::DoDie (Mover.cpp L5283-5330) for the final hitter; party quests (m_nBeginCondParty 2)
-// are not ported
+// the kill counter of CMover::DoDie (Mover.cpp L5283-5330) for the final hitter; a party quest (m_nBeginCondParty 2)
+// counts for the killer's party instead (ff_town_die)
 static b32 ff_quest_counts_kill(const FfQuestProp *p, u32 mover, u32 slot, i32 count) {
   return p && p->party != 2 && p->kill_npc[slot] == mover && count < p->kill_num[slot];
 }
