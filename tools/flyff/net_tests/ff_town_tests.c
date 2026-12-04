@@ -1845,7 +1845,7 @@ void test_ff_town_kill_rewards(void) {
 void test_ff_town_loot(void) {
   if (is_main_thread()) {
     TempAllocator ta = tctx_temp_allocator_begin(NULL);
-    FfGround *out = ALLOC_ARRAY(&ta.allocator, FfGround, 8);
+    FfTownDropRoll *out = ALLOC_ARRAY(&ta.allocator, FfTownDropRoll, 8);
     FfMobDropSpec *rows = ALLOC_ARRAY(&ta.allocator, FfMobDropSpec, 5);
     rows[0] = (FfMobDropSpec){.item = 11, .probability = 3000000000u, .spec = 7, .count = 3, .counted = 1};
     rows[1] = (FfMobDropSpec){.item = 12, .probability = 3000000000u, .spec = 7, .count = 1, .counted = 0};
@@ -2514,7 +2514,7 @@ void test_ff_town_drop_rows(void) {
     u64 rng = 1703117187u;
     test_check_true(ff_town_roll(&rng, 3000000000u) == 100000000u && rng == 3100000000u);
     TempAllocator ta = tctx_temp_allocator_begin(NULL);
-    FfGround *out = ALLOC_ARRAY(&ta.allocator, FfGround, FF_MOBDROP_SPEC_COUNT + 1);
+    FfTownDropRoll *out = ALLOC_ARRAY(&ta.allocator, FfTownDropRoll, FF_MOBDROP_SPEC_COUNT + 1);
     struct { u64 seed; i32 delta; u32 n, item[3]; i32 amount[3]; u64 after; } want[] = {
       {1, 0, 2, {0, gem}, {7, 1}, 2516284547u},  // the gem row's word is 3,295,386,429
       {3, 0, 2, {0, lollipop}, {8, 1}, 1035215989u},
@@ -2588,8 +2588,12 @@ void test_ff_town_melee_oracle(void) {
 // GetAt and Penya draws, then per row a candidate, an ability option 0-10 and a luck draw for it and each lower one,
 // and GenRandomOptItem's two draws after a weapon or armour drops
 void test_ff_town_drop_kind(void) {
+  local_shared FtSim *s;
+  local_shared i32 wolf, slot;
+  local_shared u32 serial;
+  local_shared v3 at;
   if (is_main_thread()) {
-    i32 wolf = -1;
+    wolf = -1;
     for (u32 i = 0; i < FF_MOB_SPEC_COUNT; ++i)
       if (ff_mob_specs[i].id == 36u) wolf = (i32)i;
     test_check_true(wolf >= 0);
@@ -2605,7 +2609,7 @@ void test_ff_town_drop_kind(void) {
     }
     test_check_true(rows == 9 && sword && ff_luck_specs[9 * 11].chance == 95454545u);
     TempAllocator ta = tctx_temp_allocator_begin(NULL);
-    FfGround *out = ALLOC_ARRAY(&ta.allocator, FfGround, FF_MOBKIND_SPEC_COUNT + 1);
+    FfTownDropRoll *out = ALLOC_ARRAY(&ta.allocator, FfTownDropRoll, FF_MOBKIND_SPEC_COUNT + 1);
     struct { u64 seed; u32 n; CString item[2]; i32 penya; u64 after; } want[] = {
       {1, 2, {"II_ARM_F_VAG_HELMET03"}, 28, 1964990155u},
       {2, 1, {0}, 25, 3874278506u},
@@ -2622,6 +2626,34 @@ void test_ff_town_drop_kind(void) {
         test_check_true(out[i].item == ff_item_id(want[v].item[i - 1]) && out[i].amount == 1);
     }
     tctx_temp_allocator_end(ta);
+    s = ft_create(NULL);
+    ft_client_open(s, 0, 8049u, 8049u);
+  }
+  lane_sync();
+  ft_run(s, 60);
+  if (is_main_thread()) {
+    EcsEntity avatar = ft_avatar(s, 0);
+    slot = ft_mob(s, wolf, ff_play_start);
+    test_check_true(slot >= 0);
+    FfMob *m = ecs_component_get_mut(s->sw, ecs_resource_get(s->sw, FfTownMobs)->entity[slot], FfMob);
+    at = m->pos = v3_add(FT_SERVER(s, 0, FfBody)->pos, (v3){1, 0, 0});
+    m->hp = 1, serial = m->serial;
+    ecs_component_get_mut(s->sw, avatar, FfCharacter)->level = ff_mob_specs[wolf].level;
+    ecs_component_get_mut(s->sw, avatar, FfAvatar)->rng = 30;
+  }
+  lane_sync();
+  ft_kill(s, 0, slot, serial);
+  if (is_main_thread()) {
+    test_check_true(ft_ground_count(s->sw) == 3);
+    for (u32 i = 0; i < 3; ++i) {
+      u32 item = !i ? 0 : ff_item_id(i == 1 ? "II_GEN_GEM_GEM_SLAIN" : "II_ARM_ARM_SHI_ROUND");
+      const FfGround *g = ft_ground(s->sw, i + 1);
+      test_check_true(g && g->item == item && g->amount == (i ? 1 : 27) && g->owner == ft_avatar(s, 0));
+      v3 d = v3_sub(g->pos, at);
+      test_check_true(d.y == 0 && m_absf(d.x) <= 1 && m_absf(d.z) <= 1);
+      test_check_true((v3_dot(d, d) == 0) == (i == 2));
+    }
+    ft_destroy(s);
   }
   lane_sync();
 }

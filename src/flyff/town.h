@@ -1056,6 +1056,12 @@ static i64 ff_town_exp_share(i32 xp, i32 hit, i32 total, i32 level, i32 mob_leve
   return MIN((i64)((f32)xp * ((f32)hit / (f32)total) * fraction), cap);
 }
 
+typedef struct {
+  u32 item;
+  i32 amount;
+  b32 scatter;
+} FfTownDropRoll;
+
 // CMover::DropItem's one loop (Mover.cpp:7718-7934; nloop stays 1 with no party mode or SCR_GET buff): the level
 // gate xRandom(100) < nProbability, then the generator in order, propMoverEx's rows and then LoadDropEvent's level-range
 // rows (Project.cpp:3612-3654). Every row draws GetAt's xRandom(3000000000) (Project.cpp:171-200): DropGold heads it
@@ -1066,7 +1072,7 @@ static i64 ff_town_exp_share(i32 xp, i32 hit, i32 total, i32 level, i32 mob_leve
 // dropping one on the first pass; a RANK_SUPER mover stops after one. Ability options are not stored on items, here
 // or on DropItem rows; the draws are. Returns the count written to out, in drop order: Penya as item 0
 static u32 ff_town_loot(u64 *rng, i32 delta, const FfMobSpec *m, const FfMobDropSpec *rows, u32 row_count,
-                        const FfMobKindSpec *kinds, u32 kind_count, i32 spec, FfGround *out) {
+                        const FfMobKindSpec *kinds, u32 kind_count, i32 spec, FfTownDropRoll *out) {
   i32 chance = delta <= 1 ? 100 : delta == 2 ? 80 : delta <= 4 ? 60 : delta <= 7 ? 30 : 10;
   i32 rate = delta <= 2 ? 100 : delta <= 4 ? 80 : delta <= 7 ? 65 : 50;
   if ((i32)ff_town_roll(rng, 100) >= chance) return 0;
@@ -1074,12 +1080,12 @@ static u32 ff_town_loot(u64 *rng, i32 delta, const FfMobSpec *m, const FfMobDrop
   ff_town_roll(rng, 3000000000u);
   i32 amount = m->gold_min + (m->gold_max > m->gold_min ? (i32)ff_town_roll(rng, (u32)(m->gold_max - m->gold_min)) : 0);
   amount = amount * rate / 100;
-  if (amount > 0) out[n++] = (FfGround){.amount = amount};
+  if (amount > 0) out[n++] = (FfTownDropRoll){.amount = amount, .scatter = true};
   i32 number = 0;
   for (u32 i = 0; i < row_count; ++i) {
     const FfMobDropSpec *d = &rows[i];
     if (d->spec != spec || ff_town_roll(rng, 3000000000u) >= d->probability) continue;
-    out[n++] = (FfGround){.item = d->item, .amount = (i32)ff_town_roll(rng, (u32)d->count) + 1};
+    out[n++] = (FfTownDropRoll){.item = d->item, .amount = (i32)ff_town_roll(rng, (u32)d->count) + 1, .scatter = true};
     // GenRandomOptItem on a weapon or armour: xRandom(i + 1) for the option and xRandom(3000000000) for its chance
     // (Project.cpp:4530-4542); the option itself is not ported, its draws are
     if (d->option && m->random_opts > 0) ff_town_roll(rng, (u32)m->random_opts), ff_town_roll(rng, 3000000000u);
@@ -1097,7 +1103,7 @@ static u32 ff_town_loot(u64 *rng, i32 delta, const FfMobSpec *m, const FfMobDrop
       // party, which the town has none of
       u32 chance = (u32)((f32)ff_luck_specs[c->luck * 11 + k].chance * ((f32)m->correction / 100.0f));
       if (ff_town_roll(rng, 3000000000u) >= chance) continue;
-      out[n++] = (FfGround){.item = c->item, .amount = 1};
+      out[n++] = (FfTownDropRoll){.item = c->item, .amount = 1, .scatter = false}; // Mover.cpp:8049-8052
       if (c->option && m->random_opts > 0) ff_town_roll(rng, (u32)m->random_opts), ff_town_roll(rng, 3000000000u);
       dropped = true;
     }
@@ -1128,13 +1134,13 @@ static void ff_town_die(FfTownCtx *x, const FfTownKill *k, i32 hit, b32 loot, b3
       }
     }
     TempAllocator ta = tctx_temp_allocator_begin(NULL);
-    FfGround *found = ALLOC_ARRAY(&ta.allocator, FfGround, FF_MOBDROP_SPEC_COUNT + FF_MOBKIND_SPEC_COUNT + 1);
+    FfTownDropRoll *found = ALLOC_ARRAY(&ta.allocator, FfTownDropRoll, FF_MOBDROP_SPEC_COUNT + FF_MOBKIND_SPEC_COUNT + 1);
     u32 n = ff_town_loot(&x->p.avatar->rng, c->level - m->level, m, ff_mobdrop_specs, FF_MOBDROP_SPEC_COUNT,
                          ff_mobkind_specs, FF_MOBKIND_SPEC_COUNT, (i32)k->spec, found);
     for (u32 i = 0; i < n; ++i) {
       // bJJim: a RANK_SUPER or event mover's drop is anyone's (Mover.cpp:7797-7802, 7898-7902, 8027-8032)
-      found[i].owner = m->unowned ? 0 : x->self, found[i].pos = k->pos;
-      ff_town_drop(x, found[i], true);
+      ff_town_drop(x, (FfGround){.item = found[i].item, .amount = found[i].amount, .owner = m->unowned ? 0 : x->self,
+                                .pos = k->pos}, found[i].scatter);
     }
     tctx_temp_allocator_end(ta);
   }
