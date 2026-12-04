@@ -213,6 +213,7 @@ static b32 ff_play_hud_input(FfPlayHud *hud, FfPlay *p, const InputSystem *in, f
   if (launch && (ff_hud_busy(hud) || hud->drafting || p->swing.active || p->jumping)) launch = false;
   if (launch) {
     if (!hud->count) ff_hud_message(hud,p,"Drag a skill from the shortcut bar into the action slot.");
+    else if (p->casting) hud->launch = hud->intent = true;
     else if (p->target < 0 || (u32)p->target >= p->count) ff_hud_message(hud,p,"Select a target for the action slot.");
     else if (p->remote) hud->launch = hud->intent = true;
     else {

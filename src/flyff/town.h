@@ -1820,6 +1820,8 @@ static u32 ff_town_request(FfTownCtx *x, const FfInput *in) {
     const FfItemProp *p = ff_item_prop(item);
     // DoUseItem returns for a dead mover before anything else, and says nothing (MoverSkill.cpp:1275-1279)
     if (x->p.character->hp <= 0) return FF_TOWN_IGNORED;
+    // a board's, a named wing's or a firework's own cast is not ported: refused, nothing taken or worn
+    if (!p || p->ready_ms) return FF_TID_CANNOT_EQUIP;
     u32 limited = 0;
     FfItemsWearer w = ff_town_wearer(x);
     w.limited = &limited;

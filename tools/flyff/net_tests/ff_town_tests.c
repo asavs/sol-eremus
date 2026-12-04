@@ -18,6 +18,9 @@
 #include "flyff/play_sim.h"
 #include "flyff/play_interact.h"
 #include "flyff/town_play.h"
+#include "flyff/media.h"
+#include "flyff/play_hud.h"
+#include "flyff/town_hud.h"
 #endif
 
 #define FT_MAX 8
@@ -7489,13 +7492,13 @@ hz_internal u32 ft_said(const FfFeed *f, u32 since, u32 kind, u32 a) {
 // samples from the press (5 wings at 10.156 s, 4 at 10.422 s) the harness can only show the client still holding 5 at
 // 10.000 s and 4 by 10.422 s: its transport adds no retail round trip, so the 10.156 s sample is not reproduced and no
 // delay is added for it. A second use says TID_PK_BLINK_LIMIT. A named wing, a firework and a board, timed items too,
-// start no cast: nothing is spent and nobody moves
+// are refused whole: no cast, nothing spent or put on, nobody moves
 void test_ff_town_blinkwing(void) {
   local_shared FtSim *s;
   local_shared u32 wing, server_debit, server_moved, client_debit, client_moved;
   local_shared i32 slot;
   local_shared v3 lodestar, origin;
-  local_shared FtCastTimes t;
+  FtCastTimes t = {0};
   local_shared b32 mirrored;
   if (is_main_thread()) {
     s = ft_create(NULL);
@@ -7585,6 +7588,7 @@ void test_ff_town_blinkwing(void) {
   for (u32 n = 0; n < 3; ++n) {
     local_shared i32 at;
     local_shared u32 item, since;
+    local_shared FfGear worn;
     if (is_main_thread()) {
       item = ff_item_id((CString)timed[n]);
       test_check_true(ff_item_prop(item) && ff_item_prop(item)->ready_ms);
@@ -7592,19 +7596,20 @@ void test_ff_town_blinkwing(void) {
       origin = FT_SERVER(s, 0, FfBody)->pos, since = FT_SERVER(s, 0, FfFeed)->seq;
     }
     lane_sync();
+    if (is_main_thread()) worn = *FT_SERVER(s, 0, FfGear);
+    lane_sync();
     ft_ask(s, 0, FF_REQ_USE, (u32)at, 0, 0, 0);
     ft_run(s, FT_WING_TICKS + 60);
     if (is_main_thread()) {
-      // the board is equipment: it goes on as before, kept whole; the named wing and the firework are refused
+      // each is refused whole: the stack stays where it was and nothing is put on
       const FfPurse *u = FT_SERVER(s, 0, FfPurse);
-      FfGear *gear = ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfGear);
-      i32 worn = 0;
-      for (u32 k = 0; k < FF_TOWN_PARTS; ++k) worn += gear->item[k] == item ? gear->count[k] : 0;
-      test_check_true(ft_bag_count(u, item) + worn == 1 && ft_no_cast(s) && ft_bag_count(u, wing) == 3);
-      test_check_true(n == 2 || ft_said(FT_SERVER(s, 0, FfFeed), since, FF_FEED_REFUSED, FF_TID_CANNOT_EQUIP) == 1);
+      const FfGear *gear = FT_SERVER(s, 0, FfGear);
+      b32 same = true;
+      for (u32 k = 0; k < FF_TOWN_PARTS; ++k) same = same && gear->item[k] == worn.item[k] && gear->count[k] == worn.count[k];
+      test_check_true(same && u->item[at] == item && u->count[at] == 1 && ft_no_cast(s) && ft_bag_count(u, wing) == 3);
+      test_check_true(ft_said(FT_SERVER(s, 0, FfFeed), since, FF_FEED_REFUSED, FF_TID_CANNOT_EQUIP) == 1);
+      test_check_true(!ft_said(FT_SERVER(s, 0, FfFeed), since, FF_FEED_EQUIP, item));
       test_check_true(v3_distancesq(FT_SERVER(s, 0, FfBody)->pos, origin) < 1e-4f);
-      for (u32 k = 0; k < FF_TOWN_PARTS; ++k)
-        if (gear->item[k] == item) gear->item[k] = 0, gear->count[k] = 0;
       ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfPurse)->item[at] = 0;
     }
     lane_sync();
@@ -7627,8 +7632,9 @@ hz_internal void ft_cast_ends(FtSim *s, i32 slot, u32 wing) {
 // a cast ends with nothing spent on each interruption v15 has, every one through the player's inputs or the server's
 // own combat: a step away and a jump (fCastCancel, WndWorldControlPlayer.cpp:330-341, 421-560); an attack request
 // (IsAttackAble, Mover.cpp:6480-6489); a skill shortcut with no target and an attack command on a distant target,
-// which the client spends on the cancel alone, sending no attack and walking nowhere (CMD_SetUseSkill,
-// MoverMsg.cpp:182-208); the avatar's own swing reaching its target, begun before the wing and with no strike back,
+// which the client spends on the cancel alone, sending no attack and walking nowhere, the frames after the clearing
+// snapshot included (CMD_SetUseSkill, MoverMsg.cpp:182-208); the Action Slot's C with no target and with a distant one,
+// dispatched against the frame's snapshot, the same (UseSkillQueue, WndTaskBar.cpp:2211-2252); the avatar's own swing reaching its target, begun before the wing and with no strike back,
 // and the same inside an Action Slot chain (the damage message names it as attacker, DPClient.cpp:1811-1818); a mob's
 // swing that misses, and one that kills (DoDie, Mover.cpp:5184-5190)
 void test_ff_town_blinkwing_cancel(void) {
@@ -7636,11 +7642,14 @@ void test_ff_town_blinkwing_cancel(void) {
   local_shared u32 mob, serial, wing, said, swings, contacts;
   local_shared i32 slot;
   local_shared v3 at;
-  local_shared FtCastTimes t;
+  FtCastTimes t = {0};
   local_shared FfPlay p;
   local_shared FfInteraction i;
   local_shared FfTownSeen view;
   local_shared FfPlayMob far;
+  local_shared FfDraw drawn;
+  local_shared FfPlayHud hud;
+  local_shared InputSystem keys;
   ft_skill_open(&s, &mob, &serial, 9611u);
   if (is_main_thread()) {
     wing = ff_item_id("II_SYS_BLI_TWO_TOWNBLINKWING");
@@ -7701,20 +7710,71 @@ void test_ff_town_blinkwing_cancel(void) {
   if (is_main_thread()) {
     test_check_true(t.end && ff_town_read_avatar(s->c[0].cl, FT_CLIENT(s, 0, NetGhost)->id, &view) && view.said.cast.slot);
     far = (FfPlayMob){.spec = &ff_mob_specs[0], .hp = 120, .serial = serial, .pos = v3_add(at, (v3){30.0f, 0.0f, 0.0f}),
-                      .model.count = 1};
+                      .state = FF_MOB_IDLE, .model = {.draws = &drawn, .count = 1}};
+    drawn = (FfDraw){0};
     p.casting = true, p.target = 0, p.mobs = &far, p.count = 1;
-    ff_play_command(&p, 0);
-    test_check_true(p.cast_cancel && p.cmd == -1 && p.cmd_target == -1);
+    // the second click on the selected monster arms auto-attack; its first step spends it on the cancel
+    ff_interact_click(&i, &p, (FfPick){.mob = 0});
+    test_check_true(i.mode == FF_INTERACT_AUTO);
+    FfMotion m = ff_motion_start(at, 0);
+    ff_play_step(&p, &i, &m, (FfMotionInput){0}, false, ff_player_spec.speed, &ff_motion_world, s->c[0].w, NULL);
+    test_check_true(p.cast_cancel && p.cmd == -1 && p.cmd_target == -1 && i.mode == FF_INTERACT_IDLE);
     ff_town_client_combat(&view, &s->c[0].asks, &p, &i);
     test_check_true(!view.attack_request && s->c[0].asks.count == 1);
-    p.casting = false;
-    test_check_true(ff_play_arrive(&p, at) == FF_ARRIVE_NONE && p.request_slot < 0);
   }
   lane_sync();
   ft_run(s, 30);
-  if (is_main_thread()) test_check_true(v3_distancesq(FT_SERVER(s, 0, FfBody)->pos, at) < 1e-2f);
+  if (is_main_thread()) {
+    test_check_true(v3_distancesq(FT_SERVER(s, 0, FfBody)->pos, at) < 1e-2f);
+    // the clearing snapshot, then frames with the button up and no input: nothing walks or asks
+    test_check_true(ff_town_read_avatar(s->c[0].cl, FT_CLIENT(s, 0, NetGhost)->id, &view) && !view.said.cast.slot);
+    p.casting = false;
+    FfMotion m = ff_motion_start(at, 0);
+    for (u32 frame = 0; frame < 30; ++frame) {
+      ff_play_step(&p, &i, &m, (FfMotionInput){0}, false, ff_player_spec.speed, &ff_motion_world, s->c[0].w, NULL);
+      ff_town_client_combat(&view, &s->c[0].asks, &p, &i);
+    }
+    test_check_true(i.mode == FF_INTERACT_IDLE && p.cmd == -1 && p.cmd_target == -1 && !m.has_dest);
+    test_check_true(p.request_slot < 0 && !view.attack_request && !s->c[0].asks.count);
+  }
   lane_sync();
   ft_cast_ends(s, slot, wing);
+  // the Action Slot's C, with no target and then with the distant monster selected: the frame's bar reads the cast
+  // from the snapshot, sends the cancel alone and gives up the bar
+  if (is_main_thread()) ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfSkillBar)->slot[0] = ff_town_job_of_slot(1);
+  lane_sync();
+  for (u32 n = 0; n < 2; ++n) {
+    t = ft_cast(s, slot);
+    ft_run(s, 15);
+    if (is_main_thread()) {
+      test_check_true(t.end && ff_town_read_avatar(s->c[0].cl, FT_CLIENT(s, 0, NetGhost)->id, &view));
+      test_check_true(view.said.cast.slot && view.said.skill_bar.slot[0]);
+      hud = (FfPlayHud){0}, keys = (InputSystem){0}, i = (FfInteraction){0};
+      p = (FfPlay){.remote = true, .level = 15, .clean_hit = true, .hp = 57, .target = n ? 0 : -1, .mobs = &far,
+                   .count = n, .cmd = -1, .cmd_target = -1, .next_action = -1, .request_slot = -1};
+      ff_town_client_bar(&view, &s->c[0].asks, &hud, &p);
+      keys.buttons[KEY_C].released_this_frame = true;
+      ff_play_hud_input(&hud, &p, &keys, 1280, 720);
+      test_check_true(hud.launch && hud.count == 1);
+      // the next frame begins as the client's does, with no cast until the snapshot is read
+      p.casting = false;
+      ff_town_client_bar(&view, &s->c[0].asks, &hud, &p);
+      test_check_true(p.cast_cancel && !hud.launch && !hud.intent && !p.queue_slot && p.cmd == -1 && p.cmd_target == -1);
+      ff_town_client_combat(&view, &s->c[0].asks, &p, &i);
+      test_check_true(!view.attack_request && s->c[0].asks.count == 1);
+      swings = FT_SERVER(s, 0, FfStride)->swings;
+    }
+    lane_sync();
+    ft_run(s, 30);
+    if (is_main_thread()) {
+      test_check_true(FT_SERVER(s, 0, FfStride)->swings == swings && !s->c[0].asks.count);
+      test_check_true(v3_distancesq(FT_SERVER(s, 0, FfBody)->pos, at) < 1e-2f);
+    }
+    lane_sync();
+    ft_cast_ends(s, slot, wing);
+  }
+  if (is_main_thread()) ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfSkillBar)->slot[0] = 0;
+  lane_sync();
   // the avatar's own swing, begun first, reaches the calm Aibatt after the wing: its hit or miss ends the cast
   if (is_main_thread()) {
     ft_skill_durable(s, mob);
@@ -7820,7 +7880,7 @@ void test_ff_town_blinkwing_stack(void) {
   local_shared u32 wing;
   local_shared i32 slot, banker, lui;
   local_shared v3 at, lodestar;
-  local_shared FtCastTimes t;
+  FtCastTimes t = {0};
   if (is_main_thread()) {
     s = ft_create(NULL);
     ft_client_open(s, 0, 9621u, 0x9621ull);
@@ -7906,7 +7966,7 @@ void test_ff_town_blinkwing_rejoin(void) {
   local_shared u32 wing;
   local_shared i32 slot;
   local_shared v3 at;
-  local_shared FtCastTimes t;
+  FtCastTimes t = {0};
   const u64 guest = 0x9631963196319631ull;
   if (is_main_thread()) {
     s = ft_create(NULL);

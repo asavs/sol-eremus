@@ -156,7 +156,12 @@ static b32 ff_interact_step(FfInteraction *i, FfPlay *p, b32 held, v3 *destinati
   // 6248-6256, 8518-8526; MoverMsg.cpp:427-445)
   // and never over a skill command, the server's queued one included, arrived or not (GetCmd() != OBJACT_USESKILL,
   // WndWorld.cpp:8513)
-  if (!p->jumping && !ff_play_movement_locked(p) && p->cmd == -1 && !p->bar_running) ff_play_command(p,0);
+  if (!p->jumping && !ff_play_movement_locked(p) && p->cmd == -1 && !p->bar_running) {
+    // IsAttackAble's cancel of a running cast is all the attack does: no approach follows (Mover.cpp:6480-6489)
+    b32 cancels = p->casting;
+    ff_play_command(p,0);
+    if (cancels) ff_interact_cancel(i), i->dropped = true;
+  }
   return false;
 }
 
