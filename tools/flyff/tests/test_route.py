@@ -117,6 +117,20 @@ def _cooked(root, *boxes):
     return bake_collision(_AuthoredPack(root, boxes), world)[0]
 
 
+class CookedBoundsTests(unittest.TestCase):
+    def test_a_box_reversed_on_two_axes_never_blocks(self):
+        # Obj_MaFlPrMarseTorch01.o3d's header box runs backwards in x and z: no line meets it (xUtil3D.cpp:127-200)
+        torch = ((0, 0, -1), (1, 2, 0), (0.75, 0, 0.36), (-0.74, 2.4, -0.4))
+        with tempfile.TemporaryDirectory() as tmp:
+            text = _cooked(Path(tmp), torch, torch)
+        self.assertIn("enum { FF_COLL_MODELS = 0, FF_COLL_INSTANCES = 0 };", text)
+        self.assertIn("2 have a box reversed on two axes and do not block", text)
+
+    def test_a_box_reversed_on_one_axis_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaisesRegex(ValueError, "bad model bounds"):
+            _cooked(Path(tmp), ((0, 0, -1), (1, 2, 0), (0.75, 0, -1), (-0.74, 2.4, 0)))
+
+
 NO_OBJECTS = "\n".join([
     "#define FF_COLL_INSTANCES 0",
     "static const FfCollModel ff_coll_models[1];",

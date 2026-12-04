@@ -858,6 +858,18 @@ typedef struct FfTownMobs {
   u64 rng;         // the spawn rolls, seeded from the OS at boot; each spawn draws its mob's own dice from it
 } FfTownMobs;
 
+// server: the region file's OT_ITEM respawn rows (CRespawner, Respawn.cpp:375-660), each slot the ground entry its
+// CItem lies in; rows is ff_itemspawn_specs
+ECS_COMPONENT_TYPEDEF(FfTownItems);
+typedef struct FfTownItems {
+  const FfItemSpawnSpec *rows;
+  u32 row_count, population;
+  u32 *serial;    // the ground serial of the slot's CItem, 0 while it is empty
+  i32 *countdown; // m_cbTime
+  b32 *half;      // m_bHalf
+  u64 rng;
+} FfTownItems;
+
 // server only: CAIMonster's members that decide what a mob does; times are ms on the sim clock (AIMonster.cpp:93-132)
 ECS_COMPONENT_TYPEDEF(FfMobBrain);
 typedef struct FfMobBrain {
@@ -2562,6 +2574,49 @@ ecs_system(ff_town_ground, EcsResInOut(FfTownGround), EcsResIn(NetSimTime), ecs_
 }
 
 
+// server, after the ground expires: each OT_ITEM row counts down with the mobs' clock and fills its empty slots the same
+// way (Respawn.cpp:425-486). A CItem freed by a pickup or by MIN(3) on the ground gives its slot back (~CItem's
+// m_respawner.Increment, Item.cpp:485-494); a spawn is unheld, unowned and no death's (CItem::CItem, Item.cpp:459-475),
+// m_nItemMin + xRandom(m_nItemMax - m_nItemMin + 1) at most dwPackMax, at a point of the row's rect (:512-528, 555-588)
+ecs_system(ff_town_items, EcsResInOut(FfTownItems), EcsResInOut(FfTownGround), EcsResIn(FfRates), EcsResIn(NetSimTime),
+           ecs_deps(EcsExternIn(FfGround))) {
+  FfTownItems *ts = ecs_sys_get_resource_mut(FfTownItems);
+  NetTick tick = net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step);
+  if (tick % 60) return;
+  const FfRates *rates = ecs_sys_get_resource(FfRates);
+  FfTownCtx x = {.world = it->world, .ground = ecs_sys_get_resource_mut(FfTownGround), .now = (f32)tick / 60.0f, .tick = tick};
+  u32 base = 0;
+  for (u32 k = 0; k < ts->row_count; base += (u32)ts->rows[k].count, k++) {
+    const FfItemSpawnSpec *g = &ts->rows[k];
+    if (--ts->countdown[k] >= 0) continue;
+    ts->countdown[k] = (i32)((i32)(g->seconds * (50 + (i32)ff_town_roll(&ts->rng, 100)) / 100) * rates->rebirth);
+    i32 most = (i32)(g->count * rates->respawn), alive = 0;
+    for (i32 j = 0; j < g->count; j++) {
+      u32 *serial = &ts->serial[base + (u32)j];
+      b32 lying = false;
+      for (u32 i = 0; *serial && i < x.ground->entity.len && !lying; ++i) {
+        const FfGround *on = x.ground->entity.items[i] ? ecs_component_get(it->world, x.ground->entity.items[i], FfGround) : NULL;
+        lying = on && on->serial == *serial;
+      }
+      if (!lying) *serial = 0;
+      alive += lying;
+    }
+    i32 avail = (ts->half[k] ? most / 2 : most) - alive;
+    ts->half[k] = !ts->half[k];
+    const FfItemProp *prop = ff_item_prop(g->item);
+    for (i32 j = 0; j < g->count && avail > 0 && prop; j++) {
+      u32 s = base + (u32)j;
+      if (ts->serial[s]) continue;
+      i32 amount = MIN(g->item_min + (i32)ff_town_roll(&ts->rng, (u32)(g->item_max - g->item_min + 1)), (i32)prop->pack_max);
+      v3 pos = {g->xmin + (i32)ff_town_roll(&ts->rng, (u32)MAX(1, (i32)(g->xmax - g->xmin))), g->y,
+                g->zmax - (i32)ff_town_roll(&ts->rng, (u32)MAX(1, (i32)(g->zmax - g->zmin)))};
+      flyff_world_height(pos.x, pos.z, &pos.y);
+      ts->serial[s] = ff_town_drop(&x, (FfGround){.item = g->item, .amount = amount, .pos = pos}, false);
+      --avail;
+    }
+  }
+}
+
 static void ff_town_ack(FfAvatar *a, FfFeed *feed, const FfInput *in, u32 refused) {
   if (refused == FF_TOWN_IGNORED) {
     a->applied = feed->ack = in->seq;
@@ -3470,6 +3525,7 @@ static void ff_town_schedule(EcsWorld *w, b32 server) {
     ecs_schedule_single(w, ff_town_claim);  // claim each saved character once
     ecs_schedule_single(w, ff_town_mobs);   // advance the shared spawn waves
     ecs_schedule_single(w, ff_town_ground); // expire the ground registry before pickups
+    ecs_schedule_single(w, ff_town_items);  // refill the region's item rows into the freed ground
     ecs_schedule(w, ff_town_buffs);         // ProcessBuff before the mover and the swing clock (Mover.cpp:3786-3807)
   }
   ecs_schedule(w, ff_town_stride);
@@ -3543,6 +3599,14 @@ static b32 ff_town_server_init_rows(EcsWorld *w, Allocator *al, CString roster_p
   ecs_resource_set(w, FfTownMobs, {.entity = entity, .rows = rows, .row_count = row_count, .population = population,
                                    .countdown = ALLOC_ARRAY(al, i32, MAX(1u, row_count)),
                                    .half = ALLOC_ARRAY(al, b32, MAX(1u, row_count)), .rng = seed});
+  u32 items = 0;
+  for (u32 k = 0; k < FF_ITEMSPAWN_SPEC_COUNT; ++k) items += (u32)MAX(0, ff_itemspawn_specs[k].count);
+  u64 item_seed = 0x6974656dull;
+  os_random_bytes(&item_seed, sizeof item_seed);
+  ecs_resource_set(w, FfTownItems, {.rows = ff_itemspawn_specs, .row_count = FF_ITEMSPAWN_SPEC_COUNT, .population = items,
+                                    .serial = ALLOC_ARRAY(al, u32, MAX(1u, items)),
+                                    .countdown = ALLOC_ARRAY(al, i32, MAX(1u, FF_ITEMSPAWN_SPEC_COUNT)),
+                                    .half = ALLOC_ARRAY(al, b32, MAX(1u, FF_ITEMSPAWN_SPEC_COUNT)), .rng = item_seed});
   // the world server never calls srand, so rand() starts from the C library's seed of 1
   ecs_resource_set(w, FfTownGround, {.entity = dyn_arr_new_alloc(al, EcsEntity, 64), .crt = 1});
   FfParties parties = {.avatar = ALLOC_ARRAY(al, EcsEntity, FF_TOWN_ROSTER)};

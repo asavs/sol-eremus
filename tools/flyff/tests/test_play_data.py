@@ -506,6 +506,40 @@ int main(void) {
                       ".x=3100.0f,.y=180.0f,.z=-2600.0f}", text)
         self.assertIn("ff_safety_rects[] = {\n{.xmin=11.0f,.zmin=-77.0f,.xmax=55.0f,.zmax=-22.0f}", text)
 
+    def _item_row(self, **change):
+        self.pack.tables["server", "define.h"]["data"]["symbols"]["OT_ITEM"] = 4
+        row = copy.deepcopy(self.pack.docs["rgn"][-1])
+        row.update({"type_id": 4, "index": 94001, "modelKey": "4:94001", "count": 8, "time": 300, "item_min": 1,
+                    "item_max": 2, "attack_count": 0, **change})
+        self.pack.docs["rgn"].append(row)
+        self.pack.worlds["worlds"][0]["sidecars"][".rgn"]["count"] += 1
+        self.select["gameplay"]["items"] = ["II_AUTHORED"]
+
+    def test_item_respawn_row_is_halved_and_unscaled(self):
+        _, text = prepare_play(self.pack, self.select)
+        self.assertIn("static const FfItemSpawnSpec *const ff_itemspawn_specs = (FfItemSpawnSpec *)0;", text)
+        self._item_row()
+        _, text = prepare_play(self.pack, self.select)
+        self.assertIn("ff_itemspawn_specs[] = {\n{.item=94001u,.count=8,.rgn_time=300,.seconds=150,.item_min=1,.item_max=2,"
+                      ".x=81.0f,.y=7.0f,.z=-83.0f,.xmin=60.0f,.zmin=-91.0f,.xmax=87.0f,.zmax=-71.0f}", text)
+        self.assertIn("#define FF_ITEMSPAWN_SPEC_COUNT 1", text)
+
+    def test_rejects_bad_item_rows_and_selections(self):
+        cases = [
+            lambda t: t._item_row(item_max=0),
+            lambda t: t._item_row(item_min=0, item_max=0),
+            lambda t: t._item_row(rect=[60, 71, 270, 91]),
+            lambda t: (t._item_row(), t.select["gameplay"].update(items=["MI_AUTHORED"])),
+            lambda t: (t._item_row(), t.select["gameplay"].update(items=["II_AUTHORED", "II_AUTHORED"])),
+            lambda t: t.select["gameplay"].update(extra=[]),
+        ]
+        for change in cases:
+            with self.subTest(change=change):
+                self.setUp()
+                change(self)
+                with self.assertRaises(ValueError):
+                    prepare_play(self.pack, self.select)
+
     def test_partial_region_not_clipped_or_fabricated(self):
         self.pack.docs["rgn"][-1]["rect"][2] = 270
         with self.assertRaisesRegex(ValueError, "no complete"):

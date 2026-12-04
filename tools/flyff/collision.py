@@ -45,7 +45,8 @@ def bake_collision(pack, world):
     meshes = {key.lower(): value for key, value in catalog["meshes"].items()}
     models, instances, verts, tris = {}, [], [], []
     rows = []
-    unbaked = {"null": 0, "unresolved": 0, "unbounded": 0}
+    unbaked = {"null": 0, "unresolved": 0, "unbounded": 0, "reversed": 0}
+    never = set()
     for _, tile in sorted(world.tiles.items()):
         for p in tile.placements:
             if p.type_id != 0:
@@ -59,14 +60,24 @@ def bake_collision(pack, world):
             if ref is None:
                 unbaked["null"] += 1
                 continue
+            if ref in never:
+                unbaked["reversed"] += 1
+                continue
             if ref not in models:
                 local_verts, local_tris = _triangles(pack, ref)
                 lo = [min(v[i] for v in local_verts) for i in range(3)]
                 hi = [max(v[i] for v in local_verts) for i in range(3)]
                 if mesh.get("geometry"):
                     bounds = list(map(float, pack.json(mesh["geometry"])["bounds"]))
-                    _require(len(bounds) == 6 and all(bounds[i] <= bounds[i + 3] for i in range(3)),
-                             f"{source}: bad model bounds")
+                    _require(len(bounds) == 6, f"{source}: bad model bounds")
+                    # IsTouchAABB_Line's clipped faces each need the point inside the other two axes, so a box reversed
+                    # on two axes meets no line and its model never blocks (xUtil3D.cpp:127-200, ModelObject.cpp:390-412)
+                    reversed_axes = sum(bounds[i] > bounds[i + 3] for i in range(3))
+                    if reversed_axes >= 2:
+                        never.add(ref)
+                        unbaked["reversed"] += 1
+                        continue
+                    _require(not reversed_axes, f"{source}: bad model bounds")
                 else:
                     unbaked["unbounded"] += 1
                     bounds = lo + hi
@@ -78,7 +89,8 @@ def bake_collision(pack, world):
     vec = lambda v: "{" + ",".join(map(_float, v)) + "}"
     lines = [f"// {len(instances)} static placements bake their native collision mesh; "
              f"{unbaked['null']} have none and do not block, {unbaked['unresolved']} have no model record; "
-             f"{unbaked['unbounded']} models have no geometry record and take their mesh's extent as their box",
+             f"{unbaked['unbounded']} models have no geometry record and take their mesh's extent as their box; "
+             f"{unbaked['reversed']} have a box reversed on two axes and do not block",
              f"enum {{ FF_COLL_MODELS = {len(rows)}, FF_COLL_INSTANCES = {len(instances)} }};",
              "static const f32 ff_coll_verts[] = {"]
     for i in range(0, len(verts), 8):

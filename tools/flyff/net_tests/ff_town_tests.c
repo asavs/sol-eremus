@@ -124,6 +124,9 @@ hz_internal FtSim *ft_create_rows(CString roster, const FfSpawnSpec *rows, u32 r
   }
   // setup: the spawn stream, which the OS seeds, at a known word, so every run spawns and drives the same mobs
   ecs_resource_get_mut(s->sw, FfTownMobs)->rng = 0x6d6f6273ull;
+  // setup: the region's item rows lay nothing but in the tests about them, so a test's ground holds its own drops only
+  ecs_resource_get_mut(s->sw, FfTownItems)->rng = 0x6974656dull;
+  ecs_resource_get_mut(s->sw, FfTownItems)->row_count = 0;
   s->srv = netcode_server_create(&(NetcodeServerDesc){.world = s->sw, .registry = &app_netcode_registry, .max_ghosts = 256,
                                                      .max_connections = FT_MAX * 2, .alloc = &s->a, .max_relevant = 64,
                                                      .play_space = FF_TOWN_SPACE});
@@ -10457,6 +10460,208 @@ void test_ff_town_babari_berserk(void) {
   if (is_main_thread()) {
     log_info("Flaris: Babari lands % at 11 percent HP, % at 10 percent", fmt_i32(dealt[0]), fmt_i32(dealt[1]));
     test_check_true(mob < 0 || (dealt[0] > 1 && dealt[1] == (i32)(dealt[0] * 1.5f)));
+    ft_destroy(s);
+  }
+  lane_sync();
+}
+
+// main lane: the server's OT_ITEM respawn row of the item, -1 without one
+hz_internal i32 fw_row(FtSim *s, u32 item) {
+  const FfTownItems *ts = ecs_resource_get(s->sw, FfTownItems);
+  for (u32 k = 0; k < ts->row_count; ++k)
+    if (ts->rows[k].item == item) return (i32)k;
+  return -1;
+}
+
+// main lane: the serials of the item lying on the server's ground, at most max
+hz_internal u32 fw_lying(FtSim *s, u32 item, u32 *out, u32 max) {
+  const FfTownGround *g = ecs_resource_get(s->sw, FfTownGround);
+  u32 n = 0;
+  for (u32 i = 0; i < g->entity.len; ++i) {
+    const FfGround *on = g->entity.items[i] ? ecs_component_get(s->sw, g->entity.items[i], FfGround) : NULL;
+    if (on && on->item == item && n < max) out[n++] = on->serial;
+  }
+  return n;
+}
+
+// main lane: every spawn of the row lies inside its rect as the respawner leaves it: unheld, unowned, no death's, one
+hz_internal void fw_check_lying(FtSim *s, u32 row) {
+  const FfItemSpawnSpec *g = &ecs_resource_get(s->sw, FfTownItems)->rows[row];
+  u32 serial[16];
+  u32 n = fw_lying(s, g->item, serial, 16);
+  for (u32 i = 0; i < n; ++i) {
+    const FfGround *on = ft_ground(s->sw, serial[i]);
+    test_check_true(on && on->pos.x >= g->xmin && on->pos.x <= g->xmax && on->pos.z >= g->zmin && on->pos.z <= g->zmax);
+    test_check_true(on && on->amount == g->item_min && !on->holder && !on->owner && !on->mob);
+  }
+}
+
+// every lane: one forced respawn call of the row (setup: its m_cbTime run out); returns how many it laid down, which
+// must be its refill up to the row, or up to half of it on every other fire (Respawn.cpp:452-486)
+hz_internal i32 fw_fire(FtSim *s, u32 row) {
+  local_shared i32 before, expect, after;
+  local_shared u32 serial[16];
+  if (is_main_thread()) {
+    FfTownItems *ts = ecs_resource_get_mut(s->sw, FfTownItems);
+    before = (i32)fw_lying(s, ts->rows[row].item, serial, 16);
+    expect = MAX(0, (ts->half[row] ? ts->rows[row].count / 2 : ts->rows[row].count) - before);
+    ts->countdown[row] = 0;
+  }
+  lane_sync();
+  ft_run(s, 60);
+  if (is_main_thread()) {
+    const FfTownItems *ts = ecs_resource_get(s->sw, FfTownItems);
+    after = (i32)fw_lying(s, ts->rows[row].item, serial, 16);
+    test_check_true(after - before == expect);
+    // m_uTime * xRandom(50, 150) / 100 at the rebirth rate 1
+    test_check_true(ts->countdown[row] >= ts->rows[row].seconds * 50 / 100 &&
+                    ts->countdown[row] <= ts->rows[row].seconds * 149 / 100);
+    fw_check_lying(s, row);
+  }
+  lane_sync();
+  return after - before;
+}
+
+// every lane: client k walks onto each of the item lying on the ground and picks it up (DoPickItem); returns how many
+hz_internal i32 fw_pick_all(FtSim *s, u32 k, u32 item) {
+  local_shared u32 serial[16], n;
+  local_shared i32 got, had;
+  local_shared b32 there;
+  if (is_main_thread()) n = fw_lying(s, item, serial, 16), got = 0;
+  lane_sync();
+  for (u32 i = 0; i < n; ++i) {
+    if (is_main_thread()) {
+      const FfGround *g = ft_ground(s->sw, serial[i]);
+      there = g != NULL;
+      had = ft_bag_count(FT_SERVER(s, k, FfPurse), item);
+      if (there) fm_place(s, k, g->pos);
+    }
+    lane_sync();
+    if (!there) continue;
+    ft_run(s, 10);
+    ft_ask(s, k, FF_REQ_PICKUP, serial[i], 0, 0, 0);
+    if (is_main_thread()) {
+      i32 now = ft_bag_count(FT_SERVER(s, k, FfPurse), item);
+      test_check_true(!ft_ground(s->sw, serial[i]) && now == had + 1);
+      got += now - had;
+    }
+    lane_sync();
+  }
+  return got;
+}
+
+// every lane: a Vagrant refused the quest one level under and one over its SetBeginCondLevel, then begins it inside,
+// is refused the hand-in short of the SetEndCondItem count, picks the region's spawns up until it has them, and ends
+// it at the turn-in NPC for exactly the quest's Penya and EXP with SetEndRemoveItem's count gone from the bag
+hz_internal void fw_world_quest(FtSim *s, u32 k, u32 quest, u32 item, CString npc, i32 gold, i64 exp) {
+  local_shared const FfQuestProp *q;
+  local_shared i32 row, need, have, penya;
+  if (is_main_thread()) {
+    q = ff_quest_prop(quest);
+    row = fw_row(s, item);
+    test_check_true(q && row >= 0 && q->end_items_count == 1 && ff_quest_items[q->end_items_first].item == item);
+    need = ff_quest_items[q->end_items_first].count;
+    test_check_true(q->remove_item[0] == item && q->remove_num[0] == need);
+    test_check_true(q->gold_min == gold && q->gold_max == gold && q->exp_min == exp && q->exp_max == exp);
+    EcsEntity e = ft_avatar(s, k);
+    ecs_component_get_mut(s->sw, e, FfCharacter)->level = q->level_min - 1;
+    ecs_component_get_mut(s->sw, e, FfProgress)->xp = 0;
+  }
+  lane_sync();
+  test_check_true(fj_quest(s, k, FF_REQ_QUEST_BEGIN, npc, quest) == FF_TID_QUEST_CONDITION);
+  if (is_main_thread()) ecs_component_get_mut(s->sw, ft_avatar(s, k), FfCharacter)->level = q->level_max + 1;
+  lane_sync();
+  test_check_true(fj_quest(s, k, FF_REQ_QUEST_BEGIN, npc, quest) == FF_TID_QUEST_CONDITION);
+  if (is_main_thread()) {
+    test_check_true(fj_state(ft_log(s, k), quest) < 0);
+    ecs_component_get_mut(s->sw, ft_avatar(s, k), FfCharacter)->level = q->level_min;
+  }
+  lane_sync();
+  test_check_true(fj_quest(s, k, FF_REQ_QUEST_BEGIN, npc, quest) == 0);
+  if (is_main_thread()) test_check_true(fj_state(ft_log(s, k), quest) >= 0);
+  lane_sync();
+  test_check_true(fj_quest(s, k, FF_REQ_QUEST_END, npc, quest) == FF_TID_QUEST_CONDITION);
+  if (is_main_thread()) have = 0;
+  lane_sync();
+  for (u32 round = 0; round < 8 && have < need; ++round) {
+    i32 got = fw_pick_all(s, k, item);
+    if (is_main_thread()) have += got;
+    lane_sync();
+    if (have < need) fw_fire(s, (u32)row);
+  }
+  if (is_main_thread()) {
+    test_check_true(have >= need && ft_bag_count(FT_SERVER(s, k, FfPurse), item) == have);
+    penya = FT_SERVER(s, k, FfPurse)->penya;
+  }
+  lane_sync();
+  test_check_true(fj_quest(s, k, FF_REQ_QUEST_END, npc, quest) == 0);
+  ft_run(s, 30);
+  if (is_main_thread()) {
+    test_check_true(ft_quest_done(ft_log(s, k), quest) && fj_state(ft_log(s, k), quest) < 0);
+    test_check_true(ft_bag_count(FT_SERVER(s, k, FfPurse), item) == have - need);
+    test_check_true(FT_SERVER(s, k, FfPurse)->penya == penya + gold && FT_SERVER(s, k, FfProgress)->xp == exp);
+    test_check_true(FT_SERVER(s, k, FfCharacter)->level == q->level_min);
+    test_check_true(FT_CLIENT(s, k, FfPurse)->penya == penya + gold && FT_CLIENT(s, k, FfProgress)->xp == exp);
+  }
+  lane_sync();
+}
+
+// ASA-31: Mikyel's Unknown Situation 1 and 2 (propQuest-RequestBox.inc 2001 and 2002: levels 7-11, ten Unknown Letters
+// or Unknown IDs, 3,500 Penya and 70 EXP) and Loyah's QUEST_NEWPETYORN (propQuest.inc: levels 5-15, one Yorn, 15,000
+// Penya). No code names their items: Madrigal's region file lays them down as OT_ITEM respawn rows (Respawn.cpp:512-528),
+// halved on load (:241), eight Letters and eight IDs every 300 / 2 seconds and one Yorn every 60 / 2
+void test_ff_town_world_quest_items(void) {
+  local_shared FtSim *s;
+  local_shared u32 letter, id, yorn;
+  local_shared b32 ready;
+  if (is_main_thread()) {
+    letter = ff_item_id("II_SYS_SYS_QUE_UNKLETTER"), id = ff_item_id("II_SYS_SYS_QUE_UNKID");
+    yorn = ff_item_id("II_SYS_SYS_QUE_YORN");
+    test_check_true(letter == 6070 && id == 6071 && yorn == 18164);
+    test_check_true(ff_quest_prop(2001) && ff_quest_prop(2002) && ff_quest_prop(ff_quest_id("QUEST_NEWPETYORN")));
+    s = ft_create(NULL);
+    ecs_resource_get_mut(s->sw, FfTownItems)->row_count = FF_ITEMSPAWN_SPEC_COUNT;
+    ft_client_open(s, 0, 3101u, 0x3101ull);
+    // the private profile must list the three items, at a tile radius that holds their rows
+    ready = fw_row(s, letter) >= 0 && fw_row(s, id) >= 0 && fw_row(s, yorn) >= 0;
+    test_check_true(ready);
+  }
+  lane_sync();
+  if (!ready) {
+    if (is_main_thread()) ft_destroy(s);
+    lane_sync();
+    return;
+  }
+  ft_run(s, 60);
+  if (is_main_thread()) {
+    const FfTownItems *ts = ecs_resource_get(s->sw, FfTownItems);
+    u32 serial[16];
+    static const u32 counts[3][3] = {{6070, 8, 150}, {6071, 8, 150}, {18164, 1, 30}};
+    for (u32 n = 0; n < 3; ++n) {
+      const FfItemSpawnSpec *g = &ts->rows[fw_row(s, counts[n][0])];
+      test_check_true(g->count == (i32)counts[n][1] && g->seconds == (i32)counts[n][2] && g->item_min == 1 && g->item_max == 1);
+      // the first call fills the whole row
+      test_check_true(fw_lying(s, g->item, serial, 16) == counts[n][1]);
+      fw_check_lying(s, (u32)fw_row(s, g->item));
+    }
+  }
+  lane_sync();
+  fw_world_quest(s, 0, 2001, letter, "MaFl_Mikyel", 3500, 70);
+  fw_world_quest(s, 0, 2002, id, "MaFl_Mikyel", 3500, 70);
+  fw_world_quest(s, 0, ff_quest_id("QUEST_NEWPETYORN"), yorn, "MaFl_Loyah", 15000, 0);
+  // a row of one refills to one and then to none, its half, on alternate calls
+  local_shared i32 laid;
+  local_shared u32 row;
+  if (is_main_thread()) laid = 0, row = (u32)fw_row(s, yorn);
+  lane_sync();
+  for (u32 n = 0; n < 2; ++n) {
+    fw_pick_all(s, 0, yorn);
+    i32 got = fw_fire(s, row);
+    if (is_main_thread()) laid += got;
+    lane_sync();
+  }
+  if (is_main_thread()) {
+    test_check_true(laid == 1);
     ft_destroy(s);
   }
   lane_sync();
