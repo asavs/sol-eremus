@@ -44,6 +44,7 @@ enum {
   FF_REQ_BANK_OPEN,   // a npc, b the PIN's four digits as a number (OnOpenBankWnd, OnConfirmBank)
   FF_REQ_BANK_CLOSE,  // (OnCloseBankWnd)
   FF_REQ_NPC_BUFF,    // a npc: its SetBuffSkill buffs (OnNPCBuff)
+  FF_REQ_BANK_PIN,    // a the old PIN, b the new one, each four digits as a number (OnChangeBankPass)
   FF_REQ_COUNT,
 };
 
@@ -61,6 +62,7 @@ enum {
   FF_FEED_BUFF,        // a skill, b level: a buff cast or its time renewed (AddSetSkillState)
   FF_FEED_BUFF_LEVEL,  // a skill: TID_GAME_NPCBUFF_LEVELLIMIT, the level is outside its SetBuffSkill range
   FF_FEED_BUFF_FAILED, // a skill: TID_GAME_NPCBUFF_FAILED, the matching Assist buff is held
+  FF_FEED_BANK_PIN,    // AddChangeBankPass(1): the server keeps the new bank PIN
 };
 
 // the refusals the server reports (the TID a v15 client shows)
@@ -82,6 +84,7 @@ enum {
   FF_TID_BANK_CLOSED,       // a bank request with no bank open at that banker
   FF_TID_PRIORITY,          // TID_GAME_PRIORITYITEMPER: IsLoot refused the item to this character
   FF_TID_HAND,              // the hand holds no weapon this port resolves (ff_hand_specs)
+  FF_TID_SLOTFULL,          // AddBankIsFull: TID_GAME_SLOTFULL, the bank or the bag cannot take the stack
 };
 
 // a connection before it plays: it names its key, the server binds it to a character or says why not
@@ -194,6 +197,7 @@ typedef struct FfFeed {
   u32 kind[FF_TOWN_FEED];
   u32 a[FF_TOWN_FEED];
   i32 b[FF_TOWN_FEED];
+  u32 req[FF_TOWN_FEED]; // the request sequence an entry answers, 0 for one no request made
 } FfFeed;
 
 // where the avatar stands and faces: the server's motion step moves it, its owner predicts it
@@ -233,7 +237,7 @@ typedef struct FfInput {
   u32 click;
   NET_F(.max = 1) NetInputEvent action;
   u32 seq; // the request's sequence number; the server takes each one once
-  NET_F(.max = 20) u32 op; // overflow clamps to FF_REQ_COUNT, never a valid operation
+  NET_F(.max = 21) u32 op; // overflow clamps to FF_REQ_COUNT, never a valid operation
   u32 a, b, c, d;
 } FfInput;
 
@@ -303,6 +307,8 @@ typedef struct FfAvatar {
   f64 attack_mode;  // until when IsAttackMode holds: no standing recovery before it (Mover.cpp:8384-8405)
   u32 bank_pin;     // CUser::m_szBankPass as a number, 0 for the default 0000
   u32 bank_npc;     // the banker npc + 1 of the open bank session, 0 when none
+  u32 pin_tick;     // the tick + 1 of the last PIN the server compared, 0 before any (the one-a-second throttle);
+                    // spawned from and published to the character's roster entry, so a rejoin keeps it
   u32 buff_phase;   // where its 64-tick buff check falls: m_nCount starts at xRandom(128) (Mover.cpp:232)
   b32 dead;         // the hit points were at 0 when the buffs last looked
 } FfAvatar;

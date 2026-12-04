@@ -49,6 +49,13 @@ typedef struct FtClient {
   u64 guest;      // the guest key this client's profile keeps
   b32 guest_sent;
   u32 feed_seq;   // the feed entries this client has read
+  b32 modified;   // a modified client: it never sends the bank's close on a move (ff_town_client_bank)
+  u32 closes;     // the bank closes ff_town_client_bank has queued
+  u32 repress;    // input ticks left on which it presses its waiting request again under the same sequence
+  b32 leave_bank; // its bank window closed this frame (FfItemUi.bank_closing)
+  u32 open_req;   // the BANK_OPEN its PIN form waits on, 0 for none
+  u32 reopen;     // a replacement PIN form for banker reopen - 1 presses OK every frame until its OPEN queues (open_req)
+  u32 shown;      // frames the stock client showed the session while open_req (or, with none, nothing) asked for it
 } FtClient;
 
 typedef struct FtSim {
@@ -235,7 +242,24 @@ hz_internal void ft_client_frame(FtSim *s, u32 k) {
         if (feed->kind[c->feed_seq % FF_TOWN_FEED] == FF_FEED_REVIVED) c->going = false;
       c->view.keys = c->keys | (c->going ? FF_KEY_DEST : 0);
       c->view.dest = c->goal, c->view.click = c->click;
+      v3 pos = ecs_component_get(c->w, own, FfBody)->pos;
+      if (c->modified) c->view.bank_at = pos;
+      u32 close = c->view.bank_close;
+      if (!c->modified) ff_town_client_bank(&c->view, &c->asks, pos, c->leave_bank);
+      c->leave_bank = false;
+      c->closes += !close && c->view.bank_close;
+      NetTick written = c->view.input_tick;
+      b32 sent = c->asks.sent;
       ff_town_client_input(&c->view, &c->asks, in, tick);
+      // as the window dispatch after it: the frame an ack frees a slot is the first the replacement can take one
+      if (c->reopen && c->asks.count < ARRAY_SIZE(c->asks.op)) {
+        c->open_req = ff_town_ask(&c->asks, FF_REQ_BANK_OPEN, c->reopen - 1, 0, 0, 0);
+        if (c->open_req) c->reopen = 0;
+      }
+      // as ff_town_client: the session ff_item_ui_bank is handed
+      if (!c->view.bank_leave && c->view.said.bank.open && (!c->open_req || ff_town_asked(&c->asks, c->open_req)))
+        ++c->shown;
+      if (c->repress && sent && c->view.input_tick != written) net_input_event_set(&in->action), --c->repress;
     }
     ft_send(s, k, true, s->buf, netcode_client_write_commands(c->cl, s->buf, 1200), false);
     for (u32 r = 0; r < 8u; r++) {
@@ -1491,75 +1515,379 @@ hz_internal i32 ft_banker(void) {
   return -1;
 }
 
-// the bank opens only as a server session: a bank op with none is refused, a wrong PIN is refused, 0000 opens it
-// (OnOpenBankWnd/OnConfirmBank), a put and a Penya deposit inside it land, and after walking out of the banker's reach
-// or closing it every op is refused with both sides unchanged
+// the bank's state a refused request must leave on both sides, with the server's PIN, session and feed
+typedef struct FtBankState {
+  FfPurse purse;
+  FfBank bank;
+  u32 pin, npc, feed;
+} FtBankState;
+
+hz_internal FtBankState ft_bank_state(FtSim *s, u32 k) {
+  const FfAvatar *a = FT_SERVER(s, k, FfAvatar);
+  return (FtBankState){*FT_SERVER(s, k, FfPurse), *FT_SERVER(s, k, FfBank), a->bank_pin, a->bank_npc, FT_SERVER(s, k, FfFeed)->seq};
+}
+
+// main lane: purse and bank as they were on the server and the client, the PIN and session as they were, and one new
+// feed entry: the refusal tid of request op
+hz_internal void ft_bank_unchanged(FtSim *s, u32 k, const FtBankState *was, u32 tid, u32 op) {
+  const FfAvatar *a = FT_SERVER(s, k, FfAvatar);
+  const FfFeed *f = FT_SERVER(s, k, FfFeed);
+  test_check_true(!memcmp(FT_SERVER(s, k, FfPurse), &was->purse, sizeof was->purse) &&
+                  !memcmp(FT_SERVER(s, k, FfBank), &was->bank, sizeof was->bank));
+  test_check_true(!memcmp(FT_CLIENT(s, k, FfPurse), &was->purse, sizeof was->purse) &&
+                  !memcmp(FT_CLIENT(s, k, FfBank), &was->bank, sizeof was->bank));
+  test_check_true(a->bank_pin == was->pin && a->bank_npc == was->npc);
+  u32 at = (f->seq - 1) % FF_TOWN_FEED;
+  test_check_true(f->seq == was->feed + 1 && f->kind[at] == FF_FEED_REFUSED && f->a[at] == tid && f->b[at] == (i32)op);
+  test_check_true(f->req[at] == FT_SERVER(s, k, FfAvatar)->applied && FT_CLIENT(s, k, FfFeed)->req[at] == f->req[at]);
+}
+
+// every lane: one request that must change nothing but the feed
+hz_internal void ft_bank_refused(FtSim *s, u32 k, u32 op, u32 a, u32 b, u32 c, u32 d, u32 tid) {
+  local_shared FtBankState was;
+  if (is_main_thread()) was = ft_bank_state(s, k);
+  lane_sync();
+  ft_ask(s, k, op, a, b, c, d);
+  if (is_main_thread()) ft_bank_unchanged(s, k, &was, tid, op);
+  lane_sync();
+}
+
+// every lane: a request whose PIN the server compares, then the rest of the second the throttle keeps between two
+hz_internal void ft_pin_ask(FtSim *s, u32 k, u32 op, u32 a, u32 b) {
+  ft_ask(s, k, op, a, b, 0, 0);
+  ft_run(s, FF_TOWN_PIN_TICKS);
+}
+
+hz_internal void ft_pin_refused(FtSim *s, u32 k, u32 op, u32 a, u32 b, u32 tid) {
+  ft_bank_refused(s, k, op, a, b, 0, 0, tid);
+  ft_run(s, FF_TOWN_PIN_TICKS);
+}
+
+// main lane: the session both sides hold
+hz_internal void ft_bank_open_is(FtSim *s, u32 k, u32 open) {
+  test_check_true(FT_SERVER(s, k, FfBank)->open == open && FT_CLIENT(s, k, FfBank)->open == open &&
+                  FT_SERVER(s, k, FfAvatar)->bank_npc == open);
+}
+
+hz_internal u32 ft_last_kind(const FfFeed *f) { return f->seq ? f->kind[(f->seq - 1) % FF_TOWN_FEED] : 0; }
+
+// main lane: the prompt the stock client opens for the newest entry of the feed in its snapshot
+hz_internal u32 ft_bank_prompt(FtSim *s, u32 k) {
+  const FfFeed *f = &s->c[k].view.said.feed;
+  u32 at = (f->seq - 1) % FF_TOWN_FEED;
+  return f->seq ? ff_town_bank_answer(f->kind[at], f->a[at], f->b[at]) : FF_TOWN_BANK_ASK_NONE;
+}
+
+// call path 03, spec §7 tests 1-17 and 26-28: a fresh Vagrant with the tutorial's 1600 Penya at the banker; every
+// request goes through FfInput, every refusal leaves both sides as they were
 void test_ff_town_bank(void) {
   local_shared FtSim *s;
-  local_shared i32 banker, lollipop;
-  local_shared FfPurse purse;
-  local_shared FfBank bank;
+  local_shared i32 banker, lollipop, biscuit;
+  local_shared u32 lolli, bisc;
+  const u64 guest = 0x9e3779b97f4a7c15ull * 4101u;
   if (is_main_thread()) {
     s = ft_create(NULL);
-    ft_client_open(s, 0, 4101u, 0x9e3779b97f4a7c15ull * 4101u);
+    ft_client_open(s, 0, 4101u, guest);
     banker = ft_banker();
-    test_check_true(banker >= 0);
+    lolli = ff_item_id("II_GEN_FOO_INS_LOLLIPOP"), bisc = ff_item_id("II_GEN_FOO_INS_BISCUIT");
+    test_check_true(banker >= 0 && lolli == 2800 && bisc == 2801);
   }
   lane_sync();
   ft_run(s, 60);
   ft_tutorial_quests(s, 0);
   ft_walk(s, 0, ft_at_npc(banker));
+  const u32 B = (u32)banker;
   if (is_main_thread()) {
-    lollipop = ft_bag_slot(FT_SERVER(s, 0, FfPurse), ff_item_id("II_GEN_FOO_INS_LOLLIPOP"));
-    purse = *FT_SERVER(s, 0, FfPurse), bank = *FT_SERVER(s, 0, FfBank);
-    test_check_true(lollipop >= 0 && purse.penya == 1600 && !bank.open && !bank.locked);
+    const FfPurse *p = FT_SERVER(s, 0, FfPurse);
+    lollipop = ft_bag_slot(p, lolli), biscuit = ft_bag_slot(p, bisc);
+    // BASE_VALUE_TBL (1. Database.sql:2741): lollipop x3, biscuit x1; 0 + 100 + 500 + 1000 Penya (propQuest.inc)
+    test_check_true(ft_bag_count(p, lolli) == 3 && ft_bag_count(p, bisc) == 1 && p->penya == 1600);
+    const FfBank *b = FT_SERVER(s, 0, FfBank);
+    test_check_true(!b->open && !b->locked && FT_SERVER(s, 0, FfAvatar)->bank_pin == 0);
+    // a bank still at 0000: the banker's menu asks to set a PIN
+    test_check_true(ff_town_bank_menu(s->c[0].view.said.bank.locked) == FF_TOWN_BANK_ASK_SET);
   }
   lane_sync();
-  ft_ask(s, 0, FF_REQ_BANK_PUT, (u32)banker, 0, (u32)lollipop, 1);
-  ft_ask(s, 0, FF_REQ_BANK_OPEN, (u32)banker, 1234, 0, 0);
+  // 1. no session: port-only refusal #8
+  ft_bank_refused(s, 0, FF_REQ_BANK_PUT, B, 0, (u32)lollipop, 1, FF_TID_BANK_CLOSED);
+  // 2. the first PIN (OnChangeBankPass, DPSrvr.cpp:3976-3978)
+  local_shared FfPurse purse;
+  if (is_main_thread()) purse = *FT_SERVER(s, 0, FfPurse);
+  lane_sync();
+  ft_pin_ask(s, 0, FF_REQ_BANK_PIN, 0, 1234);
   if (is_main_thread()) {
-    test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_BANK_PIN);
-    test_check_true(!memcmp(FT_SERVER(s, 0, FfPurse), &purse, sizeof purse) && !memcmp(FT_SERVER(s, 0, FfBank), &bank, sizeof bank));
-    test_check_true(!memcmp(FT_CLIENT(s, 0, FfPurse), &purse, sizeof purse) && !memcmp(FT_CLIENT(s, 0, FfBank), &bank, sizeof bank));
+    test_check_true(FT_SERVER(s, 0, FfAvatar)->bank_pin == 1234);
+    test_check_true(FT_SERVER(s, 0, FfBank)->locked && FT_CLIENT(s, 0, FfBank)->locked);
+    ft_bank_open_is(s, 0, 0);
+    test_check_true(ft_last_kind(FT_SERVER(s, 0, FfFeed)) == FF_FEED_BANK_PIN);
+    test_check_true(ft_bank_prompt(s, 0) == FF_TOWN_BANK_ASK_PIN && ff_town_bank_menu(s->c[0].view.said.bank.locked) == FF_TOWN_BANK_ASK_PIN);
+    test_check_true(!memcmp(FT_SERVER(s, 0, FfPurse), &purse, sizeof purse) && !memcmp(FT_CLIENT(s, 0, FfPurse), &purse, sizeof purse));
   }
   lane_sync();
-  ft_ask(s, 0, FF_REQ_BANK_OPEN, (u32)banker, 0, 0, 0);
-  ft_ask(s, 0, FF_REQ_BANK_PUT, (u32)banker, 0, (u32)lollipop, 1);
-  ft_ask(s, 0, FF_REQ_BANK_PENYA, (u32)banker, 0, 100, 0);
+  // 3. a wrong old PIN (:3980-3985); 4. a PIN past four digits (the strlen > 4 analogue, :3963-3967)
+  ft_pin_refused(s, 0, FF_REQ_BANK_PIN, 1111, 5678, FF_TID_BANK_PIN);
+  if (is_main_thread()) test_check_true(ft_bank_prompt(s, 0) == FF_TOWN_BANK_ASK_CHANGE);
+  lane_sync();
+  ft_pin_refused(s, 0, FF_REQ_BANK_PIN, 1234, 10000, FF_TID_INVALID);
+  if (is_main_thread()) test_check_true(ft_bank_prompt(s, 0) == FF_TOWN_BANK_ASK_NONE);
+  lane_sync();
+  // 5. wrong PINs, then 0000: each refused, and no lockout after four (:4034-4039)
+  for (u32 i = 0; i < 3; ++i) ft_pin_refused(s, 0, FF_REQ_BANK_OPEN, B, 4321, FF_TID_BANK_PIN);
+  ft_pin_refused(s, 0, FF_REQ_BANK_OPEN, B, 0, FF_TID_BANK_PIN);
+  if (is_main_thread()) test_check_true(ft_bank_prompt(s, 0) == FF_TOWN_BANK_ASK_PIN);
+  lane_sync();
+  ft_pin_ask(s, 0, FF_REQ_BANK_OPEN, B, 1234);
+  if (is_main_thread()) ft_bank_open_is(s, 0, B + 1);
+  lane_sync();
+  // 6. one lollipop in
+  ft_ask(s, 0, FF_REQ_BANK_PUT, B, 0, (u32)lollipop, 1);
   if (is_main_thread()) {
-    const FfBank *b = FT_CLIENT(s, 0, FfBank);
-    test_check_true(b->open == (u32)banker + 1 && FT_SERVER(s, 0, FfBank)->open == (u32)banker + 1);
-    test_check_true(b->penya[0] == 100 && FT_CLIENT(s, 0, FfPurse)->penya == 1500 && FT_SERVER(s, 0, FfPurse)->penya == 1500);
-    test_check_true(b->item[0] == ff_item_id("II_GEN_FOO_INS_LOLLIPOP") && b->count[0] == 1);
-    test_check_true(ft_bag_count(FT_SERVER(s, 0, FfPurse), ff_item_id("II_GEN_FOO_INS_LOLLIPOP")) == 2);
+    const FfBank *b = FT_SERVER(s, 0, FfBank);
+    test_check_true(ft_bag_count(FT_SERVER(s, 0, FfPurse), lolli) == 2 && b->item[0] == lolli && b->count[0] == 1);
+    test_check_true(FT_SERVER(s, 0, FfPurse)->penya == 1600 && !memcmp(FT_CLIENT(s, 0, FfBank), b, sizeof *b));
   }
   lane_sync();
-  // forty metres east: past MAX_LEN_MOVER_MENU's 32
-  ft_walk(s, 0, v3_add(ft_at_npc(banker), (v3){40.0f, 0.0f, 0.0f}));
+  // 7. five asked, two held: n = min(5, 2) (:3493-3494), merged under dwPackMax 99 (propItem.txt:1744)
+  ft_ask(s, 0, FF_REQ_BANK_PUT, B, 0, (u32)lollipop, 5);
   if (is_main_thread()) {
-    purse = *FT_SERVER(s, 0, FfPurse), bank = *FT_SERVER(s, 0, FfBank);
-    test_check_true(!bank.open && !FT_CLIENT(s, 0, FfBank)->open);
+    const FfPurse *p = FT_SERVER(s, 0, FfPurse);
+    test_check_true(!p->item[lollipop] && ft_bag_count(p, lolli) == 0 && FT_SERVER(s, 0, FfBank)->count[0] == 3);
+    test_check_true(!memcmp(FT_CLIENT(s, 0, FfPurse), p, sizeof *p));
   }
   lane_sync();
-  ft_walk(s, 0, ft_at_npc(banker));
-  ft_ask(s, 0, FF_REQ_BANK_GET, (u32)banker, 0, 0, 1);
-  ft_ask(s, 0, FF_REQ_BANK_PENYA, (u32)banker, 0, (u32)-50, 0);
+  // 8. zero asked puts one (:3495-3496)
+  ft_ask(s, 0, FF_REQ_BANK_PUT, B, 0, (u32)biscuit, 0);
   if (is_main_thread()) {
-    test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_BANK_CLOSED);
-    test_check_true(!memcmp(FT_SERVER(s, 0, FfPurse), &purse, sizeof purse) && !memcmp(FT_SERVER(s, 0, FfBank), &bank, sizeof bank));
-    test_check_true(!memcmp(FT_CLIENT(s, 0, FfPurse), &purse, sizeof purse) && !memcmp(FT_CLIENT(s, 0, FfBank), &bank, sizeof bank));
+    const FfBank *b = FT_SERVER(s, 0, FfBank);
+    test_check_true(ft_bag_count(FT_SERVER(s, 0, FfPurse), bisc) == 0 && b->item[1] == bisc && b->count[1] == 1);
   }
   lane_sync();
-  ft_ask(s, 0, FF_REQ_BANK_OPEN, (u32)banker, 0, 0, 0);
-  ft_ask(s, 0, FF_REQ_BANK_CLOSE, 0, 0, 0, 0);
-  ft_ask(s, 0, FF_REQ_BANK_GET, (u32)banker, 0, 0, 1);
+  // 9. two out of the three (:3835)
+  ft_ask(s, 0, FF_REQ_BANK_GET, B, 0, 0, 2);
   if (is_main_thread()) {
-    test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_BANK_CLOSED);
-    test_check_true(!memcmp(FT_SERVER(s, 0, FfBank), &bank, sizeof bank) && !memcmp(FT_CLIENT(s, 0, FfPurse), &purse, sizeof purse));
+    test_check_true(ft_bag_count(FT_SERVER(s, 0, FfPurse), lolli) == 2 && FT_SERVER(s, 0, FfBank)->count[0] == 1);
+    test_check_true(ft_bag_count(FT_CLIENT(s, 0, FfPurse), lolli) == 2 && FT_CLIENT(s, 0, FfBank)->count[0] == 1);
+  }
+  lane_sync();
+  // 9b. zero asked takes one (OnGetItemBank, :3814-3815), and it goes back in
+  ft_ask(s, 0, FF_REQ_BANK_GET, B, 0, 0, 0);
+  if (is_main_thread()) {
+    for (u32 side = 0; side < 2; ++side) {
+      const FfBank *b = side ? FT_CLIENT(s, 0, FfBank) : FT_SERVER(s, 0, FfBank);
+      test_check_true(ft_bag_count(side ? FT_CLIENT(s, 0, FfPurse) : FT_SERVER(s, 0, FfPurse), lolli) == 3 && !b->item[0] && !b->count[0]);
+    }
+    lollipop = ft_bag_slot(FT_SERVER(s, 0, FfPurse), lolli);
+  }
+  lane_sync();
+  ft_ask(s, 0, FF_REQ_BANK_PUT, B, 0, (u32)lollipop, 1);
+  if (is_main_thread())
+    test_check_true(ft_bag_count(FT_SERVER(s, 0, FfPurse), lolli) == 2 && FT_SERVER(s, 0, FfBank)->item[0] == lolli &&
+                    FT_SERVER(s, 0, FfBank)->count[0] == 1);
+  lane_sync();
+  // 10-12, 14. Penya in and out, each clamped to what its source holds (:3869-3870, :3922-3923)
+  static const i32 moves[4][3] = {{100, 1500, 100}, {-50, 1550, 50}, {2000, 0, 1600}, {-5000, 1600, 0}};
+  for (u32 i = 0; i < 4; ++i) {
+    ft_ask(s, 0, FF_REQ_BANK_PENYA, B, 0, (u32)moves[i][0], 0);
+    if (is_main_thread()) {
+      test_check_true(FT_SERVER(s, 0, FfPurse)->penya == moves[i][1] && FT_SERVER(s, 0, FfBank)->penya[0] == moves[i][2]);
+      test_check_true(FT_CLIENT(s, 0, FfPurse)->penya == moves[i][1] && FT_CLIENT(s, 0, FfBank)->penya[0] == moves[i][2]);
+    }
+    lane_sync();
+    // 13. after 12 the purse is empty: n clamps to 0, and CanAdd(bank, 0) is FALSE (:108-111)
+    if (i == 2) ft_bank_refused(s, 0, FF_REQ_BANK_PENYA, B, 0, 1, 0, FF_TID_INVALID);
+  }
+  // 15. the bank is empty: n = 0; and 0 itself (:3854)
+  ft_bank_refused(s, 0, FF_REQ_BANK_PENYA, B, 0, (u32)-1, 0, FF_TID_INVALID);
+  ft_bank_refused(s, 0, FF_REQ_BANK_PENYA, B, 0, 0, 0, FF_TID_INVALID);
+  // 16. the account's other two slots (:3446, :3867)
+  local_shared i32 empty;
+  if (is_main_thread()) lollipop = ft_bag_slot(FT_SERVER(s, 0, FfPurse), lolli);
+  lane_sync();
+  ft_bank_refused(s, 0, FF_REQ_BANK_PUT, B, 1, (u32)lollipop, 1, FF_TID_INVALID);
+  ft_bank_refused(s, 0, FF_REQ_BANK_PENYA, B, 2, 1, 0, FF_TID_INVALID);
+  // 17. an empty bag slot (:3448-3450) and an empty bank slot (:3809-3811)
+  if (is_main_thread()) {
+    empty = -1;
+    for (i32 i = 0; i < FF_TOWN_BAG && empty < 0; ++i)
+      if (!FT_SERVER(s, 0, FfPurse)->item[i]) empty = i;
+    test_check_true(empty >= 0);
+  }
+  lane_sync();
+  ft_bank_refused(s, 0, FF_REQ_BANK_PUT, B, 0, (u32)empty, 1, FF_TID_INVALID);
+  ft_bank_refused(s, 0, FF_REQ_BANK_GET, B, 0, 41, 1, FF_TID_INVALID);
+  // 28. one Penya deposit pressed again on two later input ticks under its one sequence while no snapshot acknowledges
+  // it: three actionable inputs, one deposit
+  if (is_main_thread()) {
+    s->drop_snapshots = true, s->c[0].repress = 2;
+    ff_town_ask(&s->c[0].asks, FF_REQ_BANK_PENYA, B, 0, 60, 0);
+  }
+  lane_sync();
+  ft_run(s, 30);
+  if (is_main_thread()) {
+    test_check_true(!s->c[0].repress);
+    s->drop_snapshots = false;
+  }
+  lane_sync();
+  ft_run(s, 30);
+  if (is_main_thread()) {
+    test_check_true(FT_SERVER(s, 0, FfPurse)->penya == 1540 && FT_SERVER(s, 0, FfBank)->penya[0] == 60);
+    test_check_true(FT_CLIENT(s, 0, FfPurse)->penya == 1540 && FT_CLIENT(s, 0, FfBank)->penya[0] == 60);
+  }
+  lane_sync();
+  // 26. after 200 more in, the character leaves and comes back on another ticket: the bank and its PIN stay, the
+  // session does not (m_bBank = FALSE at login, Mover.cpp:1468)
+  ft_ask(s, 0, FF_REQ_BANK_PENYA, B, 0, 200, 0);
+  ft_leave(s, 0);
+  if (is_main_thread()) ft_client_open(s, 0, 4102u, guest);
+  lane_sync();
+  ft_run(s, 90);
+  if (is_main_thread()) {
+    for (u32 side = 0; side < 2; ++side) {
+      const FfBank *b = side ? FT_CLIENT(s, 0, FfBank) : FT_SERVER(s, 0, FfBank);
+      const FfPurse *p = side ? FT_CLIENT(s, 0, FfPurse) : FT_SERVER(s, 0, FfPurse);
+      test_check_true(b->penya[0] == 260 && b->item[0] == lolli && b->count[0] == 1 && b->item[1] == bisc && b->count[1] == 1);
+      test_check_true(!b->open && b->locked && p->penya == 1340 && ft_bag_count(p, lolli) == 2);
+    }
+    test_check_true(FT_SERVER(s, 0, FfAvatar)->bank_pin == 1234);
+  }
+  lane_sync();
+  ft_bank_refused(s, 0, FF_REQ_BANK_PUT, B, 0, (u32)lollipop, 1, FF_TID_BANK_CLOSED);
+  ft_pin_refused(s, 0, FF_REQ_BANK_OPEN, B, 0, FF_TID_BANK_PIN);
+  ft_pin_ask(s, 0, FF_REQ_BANK_OPEN, B, 1234);
+  if (is_main_thread()) ft_bank_open_is(s, 0, B + 1);
+  lane_sync();
+  // 27. the PIN back to 0000: unlocked again, so the banker's menu asks to set one (OnOpenBankWnd, :3216); the session
+  // stays as it was (:3976-3978)
+  ft_pin_ask(s, 0, FF_REQ_BANK_PIN, 1234, 0);
+  if (is_main_thread()) {
+    test_check_true(!FT_SERVER(s, 0, FfBank)->locked && !FT_CLIENT(s, 0, FfBank)->locked && FT_SERVER(s, 0, FfAvatar)->bank_pin == 0);
+    test_check_true(ff_town_bank_menu(s->c[0].view.said.bank.locked) == FF_TOWN_BANK_ASK_SET);
+    ft_bank_open_is(s, 0, B + 1);
     ft_destroy(s);
   }
   lane_sync();
 }
+
+// main lane: a character standing at the banker in a roster file, with its bank, bag and Penya
+hz_internal void ft_bank_seed(FfTownSave *save, i32 banker) {
+  v3 at = ft_at_npc(banker);
+  test_check_true(ft_stand(at, &at.y));
+  save->body.pos = at;
+  save->bank_pin = 1234;
+  save->bank = (FfBank){0};
+  save->purse.penya = 0;
+  for (u32 i = 0; i < FF_TOWN_BAG; ++i) save->purse.item[i] = 0, save->purse.count[i] = 0, save->purse.hitpoint[i] = 0;
+}
+
+// call path 03, spec §7 tests 18-20, from a roster file: a full bank and a full bag say TID_GAME_SLOTFULL with nothing
+// moved, int32 overflows are refused, and the PIN and the bank come back from the file after a restart
+void test_ff_town_bank_full(void) {
+  local_shared FtSim *s;
+  local_shared CString path;
+  local_shared i32 banker;
+  local_shared u32 lolli, sword;
+  const u64 guests[2] = {0x4301ull, 0x4302ull};
+  if (is_main_thread()) {
+    path = "out/ff_town_bank_full.hzt";
+    ft_roster_clear(path);
+    s = ft_create(path);
+    ft_client_open(s, 0, 4301u, guests[0]);
+    ft_client_open(s, 1, 4302u, guests[1]);
+    banker = ft_banker();
+    lolli = ff_item_id("II_GEN_FOO_INS_LOLLIPOP"), sword = ff_item_id("II_WEA_SWO_WOODEN");
+    test_check_true(lolli == 2800 && sword == 21 && ff_item_prop(sword)->pack_max == 1 && ff_item_prop(lolli)->pack_max == 99);
+  }
+  lane_sync();
+  ft_run(s, 60);
+  ft_leave(s, 0);
+  ft_leave(s, 1);
+  if (is_main_thread()) {
+    ft_destroy(s);
+    TempAllocator ta = tctx_temp_allocator_begin(NULL);
+    FfRoster disk = {.path = path, .saves = ALLOC_ARRAY(&ta.allocator, FfTownSave, FF_TOWN_ROSTER)};
+    test_check_true(ff_town_roster_read(&disk, &ta.allocator) && disk.count == 2);
+    os_file_lock_release(&disk.lock);
+    for (u32 i = 0; i < 2; ++i) {
+      FfTownSave *a = disk.saves[0].guest == guests[i] ? &disk.saves[0] : &disk.saves[1];
+      ft_bank_seed(a, banker);
+      if (i == 0) {
+        // 18: bank slot 0 has 41 wooden swords and lollipop x98, the bag lollipop x2; 20b: bank 2,147,483,000
+        for (u32 j = 0; j < 41; ++j) a->bank.item[j] = sword, a->bank.count[j] = 1;
+        a->bank.item[41] = lolli, a->bank.count[41] = 98;
+        a->purse.item[0] = lolli, a->purse.count[0] = 2;
+        a->purse.penya = 1000, a->bank.penya[0] = 2147483000;
+      } else {
+        // 19: 42 bag slots used, one of them lollipop x1, and lollipop x1 in the bank; 20a: purse 2,147,483,000
+        a->purse.item[0] = lolli, a->purse.count[0] = 1;
+        for (u32 j = 1; j < FF_TOWN_BAG; ++j) a->purse.item[j] = sword, a->purse.count[j] = 1;
+        a->bank.item[0] = lolli, a->bank.count[0] = 1;
+        a->purse.penya = 2147483000, a->bank.penya[0] = 1000;
+      }
+    }
+    disk.due = true;
+    test_check_true(ff_town_roster_write(&disk, 0));
+    tctx_temp_allocator_end(ta);
+    s = ft_create(path);
+    ft_client_open(s, 0, 4303u, guests[0]);
+    ft_client_open(s, 1, 4304u, guests[1]);
+  }
+  lane_sync();
+  ft_run(s, 90);
+  const u32 B = (u32)banker;
+  if (is_main_thread()) {
+    // locked is rebuilt from the PIN the file kept
+    test_check_true(FT_SERVER(s, 0, FfBank)->locked && FT_CLIENT(s, 1, FfBank)->locked);
+    v3 d = v3_sub(FT_SERVER(s, 0, FfBody)->pos, ff_npcs[banker].position);
+    test_check_true(v3_dot(d, d) < FF_TOWN_MENU_RANGE_SQ);
+  }
+  lane_sync();
+  ft_pin_ask(s, 0, FF_REQ_BANK_OPEN, B, 1234);
+  ft_pin_ask(s, 1, FF_REQ_BANK_OPEN, B, 1234);
+  if (is_main_thread()) ft_bank_open_is(s, 0, B + 1), ft_bank_open_is(s, 1, B + 1);
+  lane_sync();
+  // 18. the stack takes 99 - 98 = 1 and no slot is empty: IsFull (Item.h:629-658), nothing partial
+  ft_bank_refused(s, 0, FF_REQ_BANK_PUT, B, 0, 0, 2, FF_TID_SLOTFULL);
+  ft_ask(s, 0, FF_REQ_BANK_PUT, B, 0, 0, 1);
+  if (is_main_thread()) {
+    test_check_true(FT_SERVER(s, 0, FfBank)->count[41] == 99 && FT_SERVER(s, 0, FfPurse)->count[0] == 1);
+    test_check_true(FT_CLIENT(s, 0, FfBank)->count[41] == 99 && FT_CLIENT(s, 0, FfPurse)->count[0] == 1);
+  }
+  lane_sync();
+  // 19. a bag of 42 used slots takes nothing, though the lollipop could stack (MAX_INVENTORY > GetCount(), :3818)
+  ft_bank_refused(s, 1, FF_REQ_BANK_GET, B, 0, 0, 1, FF_TID_SLOTFULL);
+  // 20. 2,147,483,000 + 1000 wraps an int32: CanAdd is FALSE (DPSrvr.cpp:115)
+  ft_bank_refused(s, 1, FF_REQ_BANK_PENYA, B, 0, (u32)-1000, 0, FF_TID_INVALID);
+  ft_bank_refused(s, 0, FF_REQ_BANK_PENYA, B, 0, 1000, 0, FF_TID_INVALID);
+  // the PIN changed through the client's request on this file-backed server
+  ft_pin_ask(s, 0, FF_REQ_BANK_PIN, 1234, 4321);
+  if (is_main_thread()) test_check_true(FT_SERVER(s, 0, FfAvatar)->bank_pin == 4321);
+  lane_sync();
+  // the server stops and starts again on the file: the PIN changed, the bank as it was, the session not
+  ft_leave(s, 0);
+  ft_leave(s, 1);
+  if (is_main_thread()) {
+    ft_destroy(s);
+    s = ft_create(path);
+    ft_client_open(s, 0, 4305u, guests[0]);
+  }
+  lane_sync();
+  ft_run(s, 90);
+  if (is_main_thread()) {
+    const FfBank *b = FT_CLIENT(s, 0, FfBank);
+    test_check_true(b->count[41] == 99 && b->item[40] == sword && b->penya[0] == 2147483000 && b->locked && !b->open);
+    test_check_true(FT_SERVER(s, 0, FfAvatar)->bank_pin == 4321 && FT_CLIENT(s, 0, FfPurse)->penya == 1000);
+  }
+  lane_sync();
+  ft_pin_refused(s, 0, FF_REQ_BANK_OPEN, B, 1234, FF_TID_BANK_PIN);
+  ft_pin_ask(s, 0, FF_REQ_BANK_OPEN, B, 4321);
+  if (is_main_thread()) {
+    ft_bank_open_is(s, 0, B + 1);
+    ft_destroy(s);
+    ft_roster_clear(path);
+  }
+  lane_sync();
+}
+
 
 // every lane: client k picks up a drop whose expiry, before each server tick, is set to that tick's time plus late
 // seconds, until the server has taken the request
@@ -4038,6 +4366,475 @@ void test_ff_town_buff_clocks(void) {
   if (is_main_thread()) {
     test_check_true(straddle == 3);
     s->c[0].keys = 0;
+    ft_destroy(s);
+  }
+  lane_sync();
+}
+
+// every lane: one request queued on client k with no waiting; its sequence number
+hz_internal u32 ft_queue(FtSim *s, u32 k, u32 op, u32 a, u32 b) {
+  local_shared u32 seq;
+  if (is_main_thread()) {
+    seq = ff_town_ask(&s->c[k].asks, op, a, b, 0, 0);
+    test_check_true(seq != 0);
+  }
+  lane_sync();
+  return seq;
+}
+
+// main lane: the server stands client k's avatar at a spot, as a revival does (ff_town_revive)
+hz_internal void ft_place(FtSim *s, u32 k, v3 at) {
+  EcsEntity e = ft_avatar(s, k);
+  ecs_component_get_mut(s->sw, e, FfBody)->pos = at;
+  ff_town_stand(ecs_component_get_mut(s->sw, e, FfStride));
+  s->c[k].going = false;
+}
+
+// every lane: one server tick at a time until the server has taken request seq of client k; the ft_tick it took it on
+hz_internal u32 ft_landed(FtSim *s, u32 k, u32 seq) {
+  local_shared b32 done;
+  local_shared u32 at;
+  for (u32 n = 0; n < 120; ++n) {
+    if (is_main_thread()) done = FT_SERVER(s, k, FfAvatar)->applied == seq, at = ft_tick(s);
+    lane_sync();
+    if (done) break;
+    ft_run(s, 1);
+  }
+  if (is_main_thread()) test_check_true(done);
+  lane_sync();
+  return at;
+}
+
+// every lane: client k's PIN queued when the server is lead ticks short of tick, then the tick the server took it on
+hz_internal u32 ft_pin_at(FtSim *s, u32 k, u32 tick, u32 lead, u32 op, u32 a, u32 b) {
+  ft_run_to(s, tick - lead);
+  return ft_landed(s, k, ft_queue(s, k, op, a, b));
+}
+
+// every lane: one tick at a time until client k plays a character again; the tick it did
+hz_internal u32 ft_rejoined(FtSim *s, u32 k) {
+  local_shared b32 done;
+  local_shared u32 at;
+  for (u32 n = 0; n < 240; ++n) {
+    if (is_main_thread()) done = ft_avatar(s, k) && ft_own(s, k), at = ft_tick(s);
+    lane_sync();
+    if (done) break;
+    ft_run(s, 1);
+  }
+  if (is_main_thread()) test_check_true(done);
+  lane_sync();
+  return at;
+}
+
+// approved departure 2: the server compares one PIN a second for a character; a faster one is taken and ignored, with
+// no feed entry, no change and no lockout. The spec's departure tests (a)-(c) at 30, 59 and 60 ticks from one baseline,
+// one clock for both ops in either order, and that clock kept across the same character's rejoin but not shared with
+// another character's. Each request's landing tick is read from the server
+void test_ff_town_bank_throttle(void) {
+  local_shared FtSim *s;
+  local_shared i32 banker;
+  local_shared u32 lead;
+  local_shared FtBankState was;
+  if (is_main_thread()) {
+    s = ft_create(NULL);
+    ft_client_open(s, 0, 4401u, 0x4401ull);
+    ft_client_open(s, 1, 4402u, 0x4402ull);
+    banker = ft_banker();
+  }
+  lane_sync();
+  ft_run(s, 60);
+  ft_walk(s, 0, ft_at_npc(banker));
+  const u32 B = (u32)banker;
+  ft_pin_ask(s, 0, FF_REQ_BANK_PIN, 0, 1234);
+  // a wrong PIN is compared; how far ahead of the server a queued request lands
+  if (is_main_thread()) lead = ft_tick(s);
+  lane_sync();
+  u32 wrong = ft_landed(s, 0, ft_queue(s, 0, FF_REQ_BANK_OPEN, B, 4321));
+  if (is_main_thread()) {
+    lead = wrong - lead;
+    test_check_true(FT_SERVER(s, 0, FfAvatar)->pin_tick - 1 == wrong && ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_BANK_PIN);
+    was = ft_bank_state(s, 0);
+  }
+  lane_sync();
+  // (a) a second wrong PIN 30 ticks later: taken, and nothing changes, not even the feed
+  u32 at = ft_pin_at(s, 0, wrong + 30, lead, FF_REQ_BANK_OPEN, B, 4321);
+  ft_run(s, 10);
+  if (is_main_thread()) {
+    test_check_true(at - wrong == 30 && FT_SERVER(s, 0, FfFeed)->seq == was.feed);
+    test_check_true(!memcmp(FT_SERVER(s, 0, FfBank), &was.bank, sizeof was.bank) && !memcmp(FT_CLIENT(s, 0, FfBank), &was.bank, sizeof was.bank));
+    test_check_true(!memcmp(FT_SERVER(s, 0, FfPurse), &was.purse, sizeof was.purse) && FT_SERVER(s, 0, FfAvatar)->bank_pin == 1234);
+  }
+  lane_sync();
+  // (b) the right PIN 30 ticks after a wrong one is ignored; sent again 60 ticks after that same wrong one, it opens.
+  // From a second wrong one, the right PIN at 59 ticks is still ignored
+  static const u32 gaps[4] = {30, 60, 59, 75};
+  for (u32 i = 0; i < 4; ++i) {
+    if (i % 2 == 0) {
+      ft_ask(s, 0, FF_REQ_BANK_CLOSE, 0, 0, 0, 0);
+      ft_run(s, 60);
+      wrong = ft_landed(s, 0, ft_queue(s, 0, FF_REQ_BANK_OPEN, B, 4321));
+      if (is_main_thread()) was = ft_bank_state(s, 0);
+      lane_sync();
+    }
+    at = ft_pin_at(s, 0, wrong + gaps[i], lead, FF_REQ_BANK_OPEN, B, 1234);
+    ft_run(s, 10);
+    if (is_main_thread()) {
+      test_check_true(at - wrong == gaps[i] && FT_SERVER(s, 0, FfFeed)->seq == was.feed);
+      ft_bank_open_is(s, 0, i % 2 ? B + 1 : 0);
+    }
+    lane_sync();
+  }
+  // (c) the right PIN 60 ticks after a wrong one opens on the first try
+  ft_ask(s, 0, FF_REQ_BANK_CLOSE, 0, 0, 0, 0);
+  ft_run(s, 60);
+  wrong = ft_landed(s, 0, ft_queue(s, 0, FF_REQ_BANK_OPEN, B, 4321));
+  if (is_main_thread()) was = ft_bank_state(s, 0);
+  lane_sync();
+  at = ft_pin_at(s, 0, wrong + 60, lead, FF_REQ_BANK_OPEN, B, 1234);
+  ft_run(s, 10);
+  if (is_main_thread()) {
+    test_check_true(at - wrong == 60);
+    ft_bank_open_is(s, 0, B + 1);
+    test_check_true(FT_SERVER(s, 0, FfFeed)->seq == was.feed && ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_BANK_PIN);
+  }
+  lane_sync();
+  // one clock for both ops: the right old PIN 30 ticks after a wrong BANK_OPEN changes nothing, 60 ticks after it does
+  ft_ask(s, 0, FF_REQ_BANK_CLOSE, 0, 0, 0, 0);
+  ft_run(s, 60);
+  wrong = ft_landed(s, 0, ft_queue(s, 0, FF_REQ_BANK_OPEN, B, 4321));
+  if (is_main_thread()) was = ft_bank_state(s, 0);
+  lane_sync();
+  at = ft_pin_at(s, 0, wrong + 30, lead, FF_REQ_BANK_PIN, 1234, 5555);
+  ft_run(s, 10);
+  if (is_main_thread())
+    test_check_true(at - wrong == 30 && FT_SERVER(s, 0, FfAvatar)->bank_pin == 1234 && FT_SERVER(s, 0, FfFeed)->seq == was.feed);
+  lane_sync();
+  at = ft_pin_at(s, 0, wrong + 60, lead, FF_REQ_BANK_PIN, 1234, 5555);
+  ft_run(s, 10);
+  if (is_main_thread()) {
+    test_check_true(at - wrong == 60 && FT_SERVER(s, 0, FfAvatar)->bank_pin == 5555);
+    test_check_true(ft_last_kind(FT_SERVER(s, 0, FfFeed)) == FF_FEED_BANK_PIN);
+  }
+  lane_sync();
+  // and the other order: the right PIN 30 ticks after a wrong old PIN does not open, 60 ticks after it does
+  ft_run(s, 60);
+  wrong = ft_landed(s, 0, ft_queue(s, 0, FF_REQ_BANK_PIN, 1111, 2222));
+  if (is_main_thread()) {
+    test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_BANK_PIN);
+    was = ft_bank_state(s, 0);
+  }
+  lane_sync();
+  at = ft_pin_at(s, 0, wrong + 30, lead, FF_REQ_BANK_OPEN, B, 5555);
+  ft_run(s, 10);
+  if (is_main_thread()) {
+    test_check_true(at - wrong == 30 && FT_SERVER(s, 0, FfFeed)->seq == was.feed);
+    ft_bank_open_is(s, 0, 0);
+  }
+  lane_sync();
+  at = ft_pin_at(s, 0, wrong + 60, lead, FF_REQ_BANK_OPEN, B, 5555);
+  ft_run(s, 10);
+  if (is_main_thread()) {
+    test_check_true(at - wrong == 60);
+    ft_bank_open_is(s, 0, B + 1);
+  }
+  lane_sync();
+  // a rejoin inside the second: another character's PIN is compared at once; the same character's new avatar keeps the
+  // clock, so its right PIN inside the second (on the new connection's own lead) is ignored, and past it opens
+  ft_ask(s, 0, FF_REQ_BANK_CLOSE, 0, 0, 0, 0);
+  ft_run(s, 60);
+  wrong = ft_landed(s, 0, ft_queue(s, 0, FF_REQ_BANK_OPEN, B, 4321));
+  at = ft_pin_at(s, 1, wrong + 10, lead, FF_REQ_BANK_PIN, 0, 4321);
+  if (is_main_thread()) test_check_true(at - wrong < 30 && FT_SERVER(s, 1, FfAvatar)->bank_pin == 4321);
+  lane_sync();
+  ft_leave(s, 0);
+  if (is_main_thread()) ft_client_open(s, 0, 4403u, 0x4401ull);
+  lane_sync();
+  at = ft_rejoined(s, 0);
+  if (is_main_thread()) {
+    test_check_true(at + lead < wrong + 59 && FT_SERVER(s, 0, FfAvatar)->pin_tick - 1 == wrong);
+    was = ft_bank_state(s, 0);
+  }
+  lane_sync();
+  at = ft_pin_at(s, 0, wrong + 55, lead, FF_REQ_BANK_OPEN, B, 5555);
+  ft_run(s, 10);
+  if (is_main_thread()) {
+    test_check_true(at - wrong >= 50 && at - wrong < 60 && FT_SERVER(s, 0, FfFeed)->seq == was.feed);
+    ft_bank_open_is(s, 0, 0);
+  }
+  lane_sync();
+  at = ft_pin_at(s, 0, wrong + 80, lead, FF_REQ_BANK_OPEN, B, 5555);
+  ft_run(s, 10);
+  if (is_main_thread()) {
+    test_check_true(at - wrong >= 60);
+    ft_bank_open_is(s, 0, B + 1);
+    ft_destroy(s);
+  }
+  lane_sync();
+}
+
+// call path 03, spec §7 tests 21-25: the session ends when the avatar walks out of the
+// banker's 32 m (IsCloseNpc's strict |v - npc|^2 < 1024, npchecker.cpp:67), when the client sees it move
+// (WndWorld.cpp:8313-8323), on BANK_CLOSE, and it never opens from 40 m or answers another banker
+void test_ff_town_bank_reach(void) {
+  local_shared FtSim *s;
+  local_shared i32 banker, lollipop;
+  if (is_main_thread()) {
+    s = ft_create(NULL);
+    ft_client_open(s, 0, 4201u, 0x4201ull);
+    banker = ft_banker();
+    test_check_true(banker >= 0);
+  }
+  lane_sync();
+  ft_run(s, 60);
+  ft_walk(s, 0, ft_at_npc(banker));
+  const u32 B = (u32)banker;
+  if (is_main_thread()) lollipop = ft_bag_slot(FT_SERVER(s, 0, FfPurse), ff_item_id("II_GEN_FOO_INS_LOLLIPOP"));
+  lane_sync();
+  // the PIN is still 0000, which BANK_OPEN may name (OnConfirmBank compares strings only, :4014)
+  ft_pin_ask(s, 0, FF_REQ_BANK_OPEN, B, 0);
+  if (is_main_thread()) ft_bank_open_is(s, 0, B + 1);
+  lane_sync();
+  // 21. a modified client that never sends the close: 31.9 m keeps the session. The spots lie on one bearing the
+  // avatar walks straight along, 31.9 m and just past 32 m from the banker in 3D
+  local_shared v3 near, far;
+  if (is_main_thread()) {
+    s->c[0].modified = true;
+    test_check_true(ft_spots(s, banker, 31.9f, 32.05f, &near, &far));
+  }
+  lane_sync();
+  ft_walk(s, 0, near);
+  if (is_main_thread()) {
+    v3 d = v3_sub(FT_SERVER(s, 0, FfBody)->pos, ff_npcs[banker].position);
+    test_check_true(v3_dot(d, d) < FF_TOWN_MENU_RANGE_SQ);
+    ft_bank_open_is(s, 0, B + 1);
+  }
+  lane_sync();
+  // 22. at 32 m the server ends it within the tick; nothing at that spot or back at the banker reopens it
+  ft_walk(s, 0, far);
+  if (is_main_thread()) {
+    v3 d = v3_sub(FT_SERVER(s, 0, FfBody)->pos, ff_npcs[banker].position);
+    test_check_true(v3_dot(d, d) >= FF_TOWN_MENU_RANGE_SQ);
+    ft_bank_open_is(s, 0, 0);
+  }
+  lane_sync();
+  ft_bank_refused(s, 0, FF_REQ_BANK_GET, B, 0, 0, 1, FF_TID_BANK_CLOSED);
+  ft_bank_refused(s, 0, FF_REQ_BANK_PENYA, B, 0, (u32)-1, 0, FF_TID_BANK_CLOSED);
+  ft_walk(s, 0, ft_at_npc(banker));
+  ft_bank_refused(s, 0, FF_REQ_BANK_PUT, B, 0, (u32)lollipop, 1, FF_TID_BANK_CLOSED);
+  // 23. the stock client: a one-metre step sends one BANK_CLOSE well inside the banker's reach
+  if (is_main_thread()) s->c[0].modified = false;
+  lane_sync();
+  ft_pin_ask(s, 0, FF_REQ_BANK_OPEN, B, 0);
+  if (is_main_thread()) ft_bank_open_is(s, 0, B + 1), s->c[0].closes = 0;
+  lane_sync();
+  ft_walk(s, 0, v3_add(ft_at_npc(banker), (v3){1.0f, 0.0f, 0.0f}));
+  if (is_main_thread()) {
+    v3 d = v3_sub(FT_SERVER(s, 0, FfBody)->pos, ff_npcs[banker].position);
+    test_check_true(v3_dot(d, d) < 16.0f && s->c[0].closes == 1);
+    ft_bank_open_is(s, 0, 0);
+  }
+  lane_sync();
+  ft_bank_refused(s, 0, FF_REQ_BANK_PUT, B, 0, (u32)lollipop, 1, FF_TID_BANK_CLOSED);
+  // 23b. the step taken while the open is still unanswered, its snapshot held back until the avatar stands inside 32 m,
+  // and the request queue full on every moving frame: the close is kept until it queues, behind the open, and sent once
+  local_shared u32 last;
+  if (is_main_thread()) {
+    s->drop_snapshots = true, s->c[0].closes = 0;
+    ff_town_ask(&s->c[0].asks, FF_REQ_BANK_OPEN, B, 0, 0, 0);
+    while (s->c[0].asks.count < ARRAY_SIZE(s->c[0].asks.op)) last = ff_town_ask(&s->c[0].asks, FF_REQ_BANK_PENYA, B, 1, 1, 0);
+  }
+  lane_sync();
+  ft_walk(s, 0, ft_at_npc(banker));
+  if (is_main_thread()) {
+    test_check_true(s->c[0].view.bank_leave && !s->c[0].view.bank_close && FT_SERVER(s, 0, FfBank)->open == B + 1);
+    s->drop_snapshots = false;
+  }
+  lane_sync();
+  ft_run(s, 240);
+  if (is_main_thread()) {
+    v3 d = v3_sub(FT_SERVER(s, 0, FfBody)->pos, ff_npcs[banker].position);
+    test_check_true(v3_dot(d, d) < 16.0f && s->c[0].closes == 1 && !s->c[0].asks.count);
+    test_check_true(FT_SERVER(s, 0, FfAvatar)->applied == ff_town_next_seq(last) && !s->c[0].view.bank_leave);
+    ft_bank_open_is(s, 0, 0);
+  }
+  lane_sync();
+  // 23c. standing still, the bank window closes (the inventory closed it: FfItemUi.bank_closing) on a frame the queue is
+  // full: the close takes the same retried path, and is sent once
+  ft_pin_ask(s, 0, FF_REQ_BANK_OPEN, B, 0);
+  if (is_main_thread()) {
+    ft_bank_open_is(s, 0, B + 1);
+    s->drop_snapshots = true, s->c[0].closes = 0;
+    while (s->c[0].asks.count < ARRAY_SIZE(s->c[0].asks.op)) last = ff_town_ask(&s->c[0].asks, FF_REQ_BANK_PENYA, B, 1, 1, 0);
+    s->c[0].leave_bank = true;
+  }
+  lane_sync();
+  ft_run(s, 10);
+  if (is_main_thread()) {
+    test_check_true(s->c[0].view.bank_leave && !s->c[0].view.bank_close && !s->c[0].leave_bank);
+    test_check_true(FT_SERVER(s, 0, FfBank)->open == B + 1);
+    s->drop_snapshots = false;
+  }
+  lane_sync();
+  ft_run(s, 240);
+  if (is_main_thread()) {
+    test_check_true(s->c[0].closes == 1 && !s->c[0].asks.count && FT_SERVER(s, 0, FfAvatar)->applied == ff_town_next_seq(last));
+    ft_bank_open_is(s, 0, 0);
+  }
+  lane_sync();
+  // 23d. a won OPEN answers with the session alone: the PIN form cancelled while it waits (FfItemUi.bank_closing) queues
+  // the close behind it, and the session it won is never shown
+  if (is_main_thread()) {
+    s->drop_snapshots = true, s->c[0].shown = 0, s->c[0].open_req = 0;
+    ff_town_ask(&s->c[0].asks, FF_REQ_BANK_OPEN, B, 0, 0, 0);
+  }
+  lane_sync();
+  ft_run(s, 10);
+  if (is_main_thread()) {
+    test_check_true(FT_SERVER(s, 0, FfBank)->open == B + 1);
+    s->c[0].leave_bank = true;
+  }
+  lane_sync();
+  ft_run(s, 10);
+  if (is_main_thread()) {
+    test_check_true(s->c[0].view.bank_leave && s->c[0].view.bank_close);
+    s->drop_snapshots = false;
+  }
+  lane_sync();
+  ft_run(s, 240);
+  if (is_main_thread()) {
+    test_check_true(!s->c[0].shown && !s->c[0].asks.count && !s->c[0].view.bank_leave);
+    ft_bank_open_is(s, 0, 0);
+  }
+  lane_sync();
+  // ... and a replacement pressing OK from the cancel on queues its OPEN only once that close is acked: it opens the
+  // bank, shown only once it is answered
+  if (is_main_thread()) {
+    s->drop_snapshots = true;
+    ff_town_ask(&s->c[0].asks, FF_REQ_BANK_OPEN, B, 0, 0, 0);
+  }
+  lane_sync();
+  ft_run(s, 10);
+  if (is_main_thread()) s->c[0].leave_bank = true, s->c[0].reopen = B + 1;
+  lane_sync();
+  ft_run(s, FF_TOWN_PIN_TICKS);
+  if (is_main_thread()) {
+    test_check_true(s->c[0].view.bank_close && s->c[0].reopen && FT_SERVER(s, 0, FfBank)->open == B + 1);
+    s->drop_snapshots = false;
+  }
+  lane_sync();
+  ft_run(s, 240);
+  if (is_main_thread()) {
+    test_check_true(!s->c[0].shown && !s->c[0].reopen && !s->c[0].asks.count && !s->c[0].view.bank_leave);
+    ft_bank_open_is(s, 0, B + 1);
+    s->c[0].open_req = 0;
+  }
+  lane_sync();
+  ft_ask(s, 0, FF_REQ_BANK_CLOSE, 0, 0, 0, 0);
+  ft_run(s, FF_TOWN_PIN_TICKS);
+  // 23e. the same with the queue full behind the open: the frame an ack first frees a slot, the replacement presses OK
+  // after the close's retry has missed it; the owed close still holds the OPEN out, so the close queues first and
+  // the replacement's session survives it
+  if (is_main_thread()) {
+    s->drop_snapshots = true, s->c[0].shown = 0, s->c[0].closes = 0;
+    ff_town_ask(&s->c[0].asks, FF_REQ_BANK_OPEN, B, 0, 0, 0);
+    while (s->c[0].asks.count < ARRAY_SIZE(s->c[0].asks.op)) ff_town_ask(&s->c[0].asks, FF_REQ_BANK_PENYA, B, 1, 1, 0);
+    s->c[0].leave_bank = true, s->c[0].reopen = B + 1;
+  }
+  lane_sync();
+  ft_run(s, FF_TOWN_PIN_TICKS);
+  if (is_main_thread()) {
+    test_check_true(s->c[0].view.bank_leave && !s->c[0].view.bank_close && s->c[0].reopen);
+    test_check_true(FT_SERVER(s, 0, FfBank)->open == B + 1);
+    s->drop_snapshots = false;
+  }
+  lane_sync();
+  ft_run(s, 240);
+  if (is_main_thread()) {
+    test_check_true(s->c[0].closes == 1 && !s->c[0].reopen && !s->c[0].asks.count && !s->c[0].view.bank_leave);
+    test_check_true(!s->c[0].shown);
+    ft_bank_open_is(s, 0, B + 1);
+    s->c[0].open_req = 0;
+  }
+  lane_sync();
+  ft_ask(s, 0, FF_REQ_BANK_CLOSE, 0, 0, 0, 0);
+  ft_run(s, FF_TOWN_PIN_TICKS);
+  // 24. an explicit close (OnCloseBankWnd, :3253-3261)
+  ft_pin_ask(s, 0, FF_REQ_BANK_OPEN, B, 0);
+  if (is_main_thread()) ft_bank_open_is(s, 0, B + 1);
+  lane_sync();
+  ft_ask(s, 0, FF_REQ_BANK_CLOSE, 0, 0, 0, 0);
+  if (is_main_thread()) ft_bank_open_is(s, 0, 0);
+  lane_sync();
+  ft_bank_refused(s, 0, FF_REQ_BANK_GET, B, 0, 0, 1, FF_TID_BANK_CLOSED);
+  // 25. 40 m out: d^2 = 1600, no banker in reach (:4012-4013)
+  ft_walk(s, 0, v3_add(ff_npcs[banker].position, (v3){40.0f, 0.0f, 0.0f}));
+  ft_pin_refused(s, 0, FF_REQ_BANK_OPEN, B, 0, FF_TID_RANGE);
+  if (is_main_thread()) ft_bank_open_is(s, 0, 0);
+  lane_sync();
+  // 22b. two bankers exactly 32 m apart, an event's (character.inc) beside the town's, the avatar stood by the server
+  // where a revival stands it: a session answers only its own banker, holds at 31.96875 m, and ends on the tick the
+  // avatar stands exactly 32 m off (d^2 = 1024 is out: IsCloseNpc's strict <), where a deposit landing that tick is
+  // refused
+  ft_walk(s, 0, ft_at_npc(banker));
+  const u32 E = FF_NPC_COUNT;
+  if (is_main_thread()) ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfPurse)->penya = 100;
+  lane_sync();
+  local_shared v3 spot;
+  local_shared u32 lead, seq, crossing;
+  local_shared FtBankState was;
+  if (is_main_thread()) {
+    s->c[0].modified = true;
+    spot = FT_SERVER(s, 0, FfBody)->pos;
+    const u32 menu = FF_MMI_BANKING;
+    v3 event = v3_add(spot, (v3){32.0f, 0.0f, 0.0f});
+    test_check_true(ff_town_event_npc(s->sw, "MaFl_Bank_Event", event, &menu, 1) && v3_distancesq(event, spot) == 1024.0f);
+    ft_place(s, 0, v3_add(spot, (v3){1.0f, 0.0f, 0.0f}));
+  }
+  lane_sync();
+  ft_run(s, 10);
+  if (is_main_thread()) {
+    v3 at = FT_SERVER(s, 0, FfBody)->pos;
+    test_check_true(at.x == spot.x + 1.0f && at.y == spot.y && at.z == spot.z);
+    test_check_true(ff_town_npc_close(s->sw, B, FF_MMI_BANKING, at) && ff_town_npc_close(s->sw, E, FF_MMI_BANKING, at));
+  }
+  lane_sync();
+  ft_pin_ask(s, 0, FF_REQ_BANK_OPEN, B, 0);
+  if (is_main_thread()) ft_bank_open_is(s, 0, B + 1);
+  lane_sync();
+  ft_bank_refused(s, 0, FF_REQ_BANK_PENYA, E, 0, 1, 0, FF_TID_BANK_CLOSED);
+  ft_ask(s, 0, FF_REQ_BANK_CLOSE, 0, 0, 0, 0);
+  ft_pin_ask(s, 0, FF_REQ_BANK_OPEN, E, 0);
+  if (is_main_thread()) ft_bank_open_is(s, 0, E + 1);
+  lane_sync();
+  ft_bank_refused(s, 0, FF_REQ_BANK_PENYA, B, 0, 1, 0, FF_TID_BANK_CLOSED);
+  if (is_main_thread()) ft_place(s, 0, v3_add(spot, (v3){0.03125f, 0.0f, 0.0f}));
+  lane_sync();
+  ft_run(s, 10);
+  ft_ask(s, 0, FF_REQ_BANK_PENYA, E, 0, 1, 0);
+  if (is_main_thread()) {
+    ft_bank_open_is(s, 0, E + 1);
+    test_check_true(FT_SERVER(s, 0, FfBank)->penya[0] == 1);
+    lead = ft_tick(s);
+    seq = ff_town_ask(&s->c[0].asks, FF_REQ_BANK_PENYA, E, 0, 1, 0);
+  }
+  lane_sync();
+  u32 landed = ft_landed(s, 0, seq);
+  if (is_main_thread()) {
+    lead = landed - lead, crossing = landed + 20;
+    test_check_true(FT_SERVER(s, 0, FfBank)->penya[0] == 2);
+  }
+  lane_sync();
+  ft_run_to(s, crossing - lead);
+  if (is_main_thread()) seq = ff_town_ask(&s->c[0].asks, FF_REQ_BANK_PENYA, E, 0, 1, 0), was = ft_bank_state(s, 0);
+  lane_sync();
+  ft_run_to(s, crossing - 1);
+  if (is_main_thread()) ft_place(s, 0, spot);
+  lane_sync();
+  landed = ft_landed(s, 0, seq);
+  if (is_main_thread()) {
+    test_check_true(landed == crossing && FT_SERVER(s, 0, FfBank)->penya[0] == 2 && FT_SERVER(s, 0, FfPurse)->penya == was.purse.penya);
+    test_check_true(!FT_SERVER(s, 0, FfBank)->open && !FT_SERVER(s, 0, FfAvatar)->bank_npc);
+    test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_BANK_CLOSED);
     ft_destroy(s);
   }
   lane_sync();

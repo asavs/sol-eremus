@@ -72,6 +72,23 @@ static void ff_town_client_input(FfTownSeen *view, FfTownAsks *asks, FfInput *in
   ff_town_ask_send(asks, in, view->said.feed.ack);
 }
 
+// CWndWorld::Process (WndWorld.cpp:8052, 8313-8323): an avatar that moves closes the bank, as does the bank window
+// closing (leave: CWndBank::OnDestroy, WndBank.cpp:22), so a session open or still being asked for gets one
+// SendCloseBankWnd, queued behind the open and retried until the queue takes it; the bank stays closing until the
+// server acks it, and no new open can queue ahead of it. The server's 32 m check stays the backstop. Returns whether
+// the avatar moved
+static b32 ff_town_client_bank(FfTownSeen *view, FfTownAsks *asks, v3 pos, b32 leave) {
+  v3 step = v3_sub(pos, view->bank_at);
+  b32 moved = v3_dot(step, step) > 1e-6f;
+  view->bank_at = pos;
+  if ((moved || leave) && (view->said.bank.open || ff_town_asking(asks, FF_REQ_BANK_OPEN))) view->bank_leave = true;
+  asks->bank_closing = false;
+  if (view->bank_leave && !view->bank_close) view->bank_close = ff_town_ask(asks, FF_REQ_BANK_CLOSE, 0, 0, 0, 0);
+  else if (view->bank_leave && !ff_town_asked(asks, view->bank_close)) view->bank_leave = false, view->bank_close = 0;
+  asks->bank_closing = view->bank_leave;
+  return moved;
+}
+
 static void ff_town_client_combat(FfTownSeen *view, FfTownAsks *asks, FfPlay *p, FfInteraction *i) {
   const FfFeed *feed = &view->said.feed;
   const FfStride *t = &view->said.stride;

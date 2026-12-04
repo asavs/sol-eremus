@@ -273,6 +273,7 @@ static void scene_step(FlyffRuntime *s, AppMemory *memory) {
   ++s->tut_report;
   __typeof__(in->buttons) typed_keys;
   b32 typing = funds_box || s->applets.typing || s->items.typing;
+  b32 item_keys = ff_item_ui_holds_keys(&s->items, &s->applets); // before ff_town_client can close an editor
   if (typing) {
     memcpy(typed_keys, in->buttons, sizeof typed_keys);
     memset(in->buttons, 0, sizeof in->buttons);
@@ -289,7 +290,8 @@ static void scene_step(FlyffRuntime *s, AppMemory *memory) {
     s->town.open_window = 0;
   }
   if (s->town.item_command) {
-    ff_item_ui_npc(&s->items, &s->applets, s->town.item_npc, s->town.item_command);
+    CString why = ff_item_ui_npc(&s->items, &s->applets, s->town.item_npc, s->town.item_command);
+    if (why) ff_hud_message(&s->hud, &s->play, why);
     s->town.item_command = 0;
   }
   if (s->town.buff_request) {
@@ -375,18 +377,10 @@ static void scene_step(FlyffRuntime *s, AppMemory *memory) {
     ff_parity_report(s, cw, ch);
   }
   FfAppletView view = ff_applet_view(s);
-  if (!play_blocked || funds_box) ff_item_ui_input(&s->items, &s->applets, &s->play, &s->hud, in, cw, ch, memory->dt,
-                                     ff_item_ui_presses(&memory->input_events));
   ff_build_input(&s->build, &s->applets, &s->play, in, memory->dt, !play_blocked && !tutorial_over);
-  if (play_blocked || !tutorial_over)
-    ff_applets_input(&s->applets, &view, in, cw, ch, play_blocked);
-  else if (!ff_applet_chat_keys(&s->applets, in) && !ff_applet_keys(&s->applets, in) &&
-           in->buttons[KEY_ENTER].pressed_this_frame) {
-    ff_applets_open(&s->applets, 1014);
-    s->applets.typing = true;
-    s->applets.chat[0] = 0;
-    s->applets.history_at = s->applets.history_count;
-  }
+  ff_item_ui_frame(&s->items, &s->applets, &s->play, &s->hud, &view, in, cw, ch, memory->dt,
+                   ff_item_ui_presses(&memory->input_events), !play_blocked || funds_box, play_blocked, tutorial_over,
+                   item_keys);
   const FfGuideStep *gstep = ff_tut_step(&s->tutorial);
   v3 juria_at;
   if (gstep && gstep->condition == 7 && gstep->input == (i32)ff_guide_bank.window && s->tut_report % 5 == 0 &&
