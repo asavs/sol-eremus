@@ -56,7 +56,6 @@ typedef struct {
   i32 job, sex; // the character's, as the quest and item rules read them
   b32 remote; // the server owns the mobs, the pools and every hit: the sim only animates what it replicates
   f32 server_time; // remote: the server's seconds, which a replicated drop's expiry counts in
-  void (*on_strike)(void *context, i32 mob, u32 serial, i32 slot);
   u32 weapon_id, motion_seq, kills, impacts;
   v3 position;
   CString player_motion;
@@ -253,7 +252,7 @@ static b32 ff_play_ready(const FfPlay *s, i32 slot) {
 
 // starts the action on target; facing and contact keep that accepted target whatever is selected later
 static b32 ff_play_begin(FfPlay *s, i32 slot, i32 target) {
-  if (ff_play_movement_locked(s) || target < 0 || (u32)target >= s->count || s->mobs[target].hp <= 0 ||
+  if (s->remote || ff_play_movement_locked(s) || target < 0 || (u32)target >= s->count || s->mobs[target].hp <= 0 ||
       !ff_play_ready(s,slot)) return false;
   const FfSkillSpec *k = slot ? &ff_skill_specs[slot-1] : NULL;
   if (!k) s->combo = 0;
@@ -261,12 +260,11 @@ static b32 ff_play_begin(FfPlay *s, i32 slot, i32 target) {
   const FfMotionDef *clip = ff_model_motion_def(ff_player_type,ff_player_spec.id,token);
   if (!clip || clip->duration<=0 || clip->hit_time<0) return false;
   if (slot==1 && !s->clean_hit) return false;
-  if (k && !s->remote) {
+  if (k) {
     s->fp -= MAX(0,k->fp);
     s->mp -= MAX(0,k->mp);
     s->cooldowns[slot-1] = s->time + MAX(0,k->cooldown_ms)*.001f;
   }
-  if (s->on_strike && !k) s->on_strike(s->cue_context,target,s->mobs[target].serial,slot);
   s->player_motion = token;
   s->motion_speed = k ? 1 : ff_play_attack_speed(s);
   ff_play_swing_start(s,clip,s->motion_speed,slot);
@@ -345,7 +343,11 @@ static i32 ff_play_arrive(FfPlay *s, v3 player) {
   s->cmd = -1;
   if (slot <= 0) {
     s->cmd_target = -1;
-    if (!slot) ff_play_attack(s,slot,target);
+    if (!slot && s->remote && s->request_slot < 0 && !ff_play_movement_locked(s)) {
+      s->request_slot = 0;
+      s->request_target = target;
+      s->request_serial = s->cmd_serial;
+    } else if (!slot && !s->remote) ff_play_attack(s,slot,target);
     return FF_ARRIVE_STOP;
   }
   if (!s->skill_timer_stop && s->time < s->skill_timer_at) return FF_ARRIVE_HOLD;
@@ -475,7 +477,6 @@ static b32 ff_play_impact(FfPlay *s) {
   if (slot < 0 || (u32)s->pending_target >= s->count) return false;
   FfPlayMob *target = &s->mobs[s->pending_target];
   if (target->serial!=s->pending_serial || target->hp<=0) return false;
-  if (s->on_strike) return true;
   if (slot!=2) {
     ff_play_strike(s,target,slot ? &ff_skill_specs[slot-1] : NULL);
     return true;
@@ -708,9 +709,11 @@ static void ff_play_tick(FfPlay *s,EcsWorld *w,AssetSystem *assets,v3 player,f32
   s->position=player;
   dt=m_clampf(dt,0,.10f);
   s->time+=dt;
-  if (!s->remote) ff_play_population(s);
-  ff_play_swing(s);
-  if (s->player_motion && s->hp>0 && !s->swing.active && s->time>=s->motion_end) s->player_motion=NULL;
+  if (!s->remote) {
+    ff_play_population(s);
+    ff_play_swing(s);
+    if (s->player_motion && s->hp>0 && !s->swing.active && s->time>=s->motion_end) s->player_motion=NULL;
+  }
   for (u32 i=0;i<s->count;i++) {
     if (!s->remote) ff_play_brain(s,&s->mobs[i],dt);
     ff_play_display(s,&s->mobs[i],w,assets);

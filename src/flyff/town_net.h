@@ -6,7 +6,7 @@
 #include "ecs/ecs.h"
 #include "netcode/netcode.h"
 
-#define FF_TOWN_PROTOCOL 0x46465457u
+#define FF_TOWN_PROTOCOL 0x46465458u
 #define FF_TOWN_PORT 4470
 #define FF_TOWN_PLAYERS 16
 #define FF_TOWN_BAG 42      // FF_INVENTORY_MAX
@@ -16,6 +16,7 @@
 #define FF_TOWN_QUESTS 100  // FF_MAX_QUEST: CMover::m_aQuest
 #define FF_TOWN_DONE 300    // FF_MAX_COMPLETE_QUEST
 #define FF_TOWN_FEED 16
+#define FF_TOWN_SWINGS 4 // ATK1 through ATK4 before another attack request
 #define FF_TOWN_GROUND 64 // things on the ground at once across the town
 #define FF_TOWN_SKILLS 4    // job skills a FF_REQ_SKILLS carries
 #define FF_TOWN_MOBS 128    // mob ghosts the spawn regions hold at most
@@ -183,6 +184,7 @@ NET_COMPONENT(.owner = NET_OWNER_ONLY)
 typedef struct FfFeed {
   u32 seq;
   u32 ack; // the last request sequence the server took, accepted or refused
+  u32 accepted_attack; // request sequence of the last attack the server started
   u32 kind[FF_TOWN_FEED];
   u32 a[FF_TOWN_FEED];
   i32 b[FF_TOWN_FEED];
@@ -264,6 +266,8 @@ typedef struct FfStride {
   u32 target, serial;
   i32 combo, skill;
   u32 swings, contacts, releases;
+  u32 started_clip[FF_TOWN_SWINGS];
+  f32 started_speed[FF_TOWN_SWINGS];
 } FfStride;
 
 // the server's bookkeeping of an avatar: never sent

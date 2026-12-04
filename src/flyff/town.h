@@ -217,7 +217,7 @@ typedef struct FfTownSide {
 
 // client: requests waiting for the server, oldest first; the first goes out until the server's ack reaches it
 typedef struct FfTownAsks {
-  u32 op[16], a[16], b[16], c[16], d[16];
+  u32 request[16], op[16], a[16], b[16], c[16], d[16];
   u32 first, count;
   u32 seq;       // the sequence number of the last request sent
   b32 sent;      // the first is out under seq
@@ -227,17 +227,19 @@ typedef struct FfTownAsks {
 // the next request sequence: one past the last, never 0, which means no request
 static u32 ff_town_next_seq(u32 seq) { return seq + 1 ? seq + 1 : 1; }
 
-// false when the queue is full: nothing is queued, so the caller keeps its control live instead of waiting
-static b32 ff_town_ask(FfTownAsks *q, u32 op, u32 a, u32 b, u32 c, u32 d) {
+// A queued action owns its sequence until acknowledged; zero means nothing was queued.
+static u32 ff_town_ask(FfTownAsks *q, u32 op, u32 a, u32 b, u32 c, u32 d) {
   if (!q) return false;
   if (q->count == ARRAY_SIZE(q->op)) {
     log_warn("Flaris: request % declined: % already waiting", fmt_u32(op), fmt_u32(q->count));
     q->declined = true;
     return false;
   }
-  u32 at = (q->first + q->count++) % ARRAY_SIZE(q->op);
+  u32 at = (q->first + q->count) % ARRAY_SIZE(q->op);
+  u32 previous = q->count ? q->request[(at + ARRAY_SIZE(q->op) - 1) % ARRAY_SIZE(q->op)] : q->seq;
+  ++q->count;
   q->op[at] = op, q->a[at] = a, q->b[at] = b, q->c[at] = c, q->d[at] = d;
-  return true;
+  return q->request[at] = ff_town_next_seq(previous);
 }
 
 // every input tick: the request the server has not answered yet, or the next one once ack reached the last
@@ -247,7 +249,7 @@ static void ff_town_ask_send(FfTownAsks *q, FfInput *in, u32 ack) {
     --q->count;
     q->sent = false;
   }
-  if (q->count && !q->sent) q->seq = ff_town_next_seq(q->seq), q->sent = true;
+  if (q->count && !q->sent) q->seq = q->request[q->first], q->sent = true;
   in->seq = q->seq;
   if (!q->sent) return;
   u32 at = q->first;
@@ -272,8 +274,7 @@ typedef struct FfTownSeen {
   u32 keys, click;   // the movement FfInput carries: FF_KEY_* levels and the destinations set so far
   v3 dest;
   b32 jump, clear;   // a Space press or a ClearDest since the last input tick
-  b32 skill_asked;   // the steps' skill request is with the server
-  u32 skill_swings;  // FfStride.swings when it went
+  u32 attack_request, swings_seen;
   struct {           // the newest snapshot's word on the avatar: its predicted entity is rewritten only on a rollback
     FfPurse purse;
     FfBank bank;
@@ -784,13 +785,18 @@ static void ff_town_swing_begin(FfStride *t, v3 at, v3 to, const FfMotionDef *cl
   t->turn = 0;
   t->flags |= FF_STRIDE_LOCKED;
   if (t->jump == FF_JUMP_NONE) t->move = FF_MOVE_STAND;
+  t->started_clip[t->swings % FF_TOWN_SWINGS] = t->clip;
+  t->started_speed[t->swings % FF_TOWN_SWINGS] = speed;
   ++t->swings;
 }
 
 // a REPLACE: standing still on the ground at the new place, nothing swung or followed
 static void ff_town_stand(FfStride *t) {
-  *t = (FfStride){.angle = t->angle, .ground = 1, .flags = t->flags & FF_STRIDE_WALK, .click = t->click,
-                  .swings = t->swings, .contacts = t->contacts, .releases = t->releases};
+  FfStride stand = {.angle = t->angle, .ground = 1, .flags = t->flags & FF_STRIDE_WALK, .click = t->click,
+                    .swings = t->swings, .contacts = t->contacts, .releases = t->releases};
+  mem_cpy(stand.started_clip, t->started_clip, sizeof stand.started_clip);
+  mem_cpy(stand.started_speed, t->started_speed, sizeof stand.started_speed);
+  *t = stand;
 }
 
 // ActionMoverState.cpp:802-849 dispatches the next ATKn against the held target without a new approach/range test.
@@ -1126,7 +1132,11 @@ static u32 ff_town_request(FfTownCtx *x, const FfInput *in, f64 now) {
     ff_town_pools(x->p.character, x->p.progress, &x->items, x->p.character->level > level);
     return 0;
   }
-  case FF_REQ_ATTACK: return ff_town_attack(x, in->a, in->b, in->c);
+  case FF_REQ_ATTACK: {
+    u32 refused = ff_town_attack(x, in->a, in->b, in->c);
+    if (!refused) x->p.feed->accepted_attack = in->seq;
+    return refused;
+  }
   case FF_REQ_PICKUP: return ff_town_pickup(x, in->a);
   case FF_REQ_STATS: {
     // the words are OnModifyStatus's four ints (DPSrvr.cpp:10390)

@@ -17,6 +17,7 @@
 #include "flyff/navigation.h"
 #include "flyff/play_sim.h"
 #include "flyff/play_interact.h"
+#include "flyff/town_play.h"
 #endif
 
 #define FT_MAX 3
@@ -43,6 +44,7 @@ typedef struct FtClient {
   v3 *route;     // the clicks of a walk around the town's walls
   u32 keys;      // FF_KEY_* it holds
   FfTownAsks asks;
+  FfTownSeen view;
   NetTick input_tick;
   u64 guest;      // the guest key this client's profile keeps
   b32 guest_sent;
@@ -87,6 +89,7 @@ hz_internal void ft_client_open(FtSim *s, u32 k, u32 client_id, u64 guest) {
   c->joining = c->up = true;
   c->goal = (v3){0}, c->click = 0, c->going = false;
   c->asks = (FfTownAsks){0};
+  c->view = (FfTownSeen){0};
   c->input_tick = 0;
   c->guest = guest, c->guest_sent = false, c->feed_seq = 0;
 }
@@ -223,16 +226,17 @@ hz_internal void ft_client_frame(FtSim *s, u32 k) {
       c->input_tick = tick;
       ff_town_ask_send(&c->asks, ecs_component_get_mut(c->w, waiting, FfInput), 0);
     }
-    if (own && tick && tick != c->input_tick) {
+    if (own && tick && tick != c->input_tick &&
+        ff_town_read_avatar(c->cl, ecs_component_get(c->w, own, NetGhost)->id, &c->view)) {
       c->input_tick = tick;
       FfInput *in = ecs_component_get_mut(c->w, own, FfInput);
-      const FfFeed *feed = ecs_component_get(c->w, own, FfFeed);
+      const FfFeed *feed = &c->view.said.feed;
       // as ff_town_client: a revival stands the character where the server put it
       for (; c->feed_seq < feed->seq; ++c->feed_seq)
         if (feed->kind[c->feed_seq % FF_TOWN_FEED] == FF_FEED_REVIVED) c->going = false;
       in->keys = c->keys | (c->going ? FF_KEY_DEST : 0);
       in->dest = c->goal, in->click = c->click;
-      ff_town_ask_send(&c->asks, in, ecs_component_get(c->w, own, FfFeed)->ack);
+      ff_town_ask_send(&c->asks, in, feed->ack);
     }
     ft_send(s, k, true, s->buf, netcode_client_write_commands(c->cl, s->buf, 1200), false);
     for (u32 r = 0; r < 8u; r++) {
@@ -1931,6 +1935,111 @@ void test_ff_town_skill(void) {
     const FfMob *m = ft_mob_get(s->sw, (u32)mob);
     test_check_true(FT_SERVER(s, 0, FfStride)->contacts >= 1 && !(FT_SERVER(s, 0, FfStride)->flags & FF_STRIDE_SWING));
     test_check_true(m->hits >= 1 && (m->hp < m->max_hp || m->state != FF_TOWN_MOB_ALIVE));
+    ft_destroy(s);
+  }
+  lane_sync();
+}
+
+static u32 ft_lethal_cell(void *context, f32 x, f32 z) {
+  UNUSED(context), UNUSED(x), UNUSED(z);
+  return FF_ATTR_DIE;
+}
+
+void test_ff_town_client_combat(void) {
+  local_shared FtSim *s;
+  local_shared i32 mob;
+  local_shared v3 at;
+  local_shared u32 serial, earlier, request, denied;
+  local_shared b32 saw_earlier, saw_accept, saw_deny;
+  local_shared FfPlay p;
+  local_shared FfInteraction i;
+  local_shared FfTownSeen view;
+  if (is_main_thread()) {
+    s = ft_create(NULL);
+    ft_client_open(s, 0, 7103u, 0x7103ull);
+    view = (FfTownSeen){0};
+    i = (FfInteraction){0};
+    saw_earlier = saw_accept = saw_deny = false;
+    denied = 0;
+  }
+  lane_sync();
+  ft_run(s, 60);
+  if (is_main_thread()) {
+    mob = ft_mob(s, 0, ff_play_start);
+    const FfMob *m = ft_mob_get(s->sw, (u32)mob);
+    serial = m->serial, at = m->pos;
+  }
+  lane_sync();
+  ft_walk(s, 0, v3_add(at, (v3){1,0,0}));
+  if (is_main_thread()) {
+    EcsEntity e = ft_avatar(s, 0);
+    FfProgress *g = ecs_component_get_mut(s->sw, e, FfProgress);
+    ecs_component_get_mut(s->sw, e, FfCharacter)->level = 5;
+    g->skill[0] = 3;
+    g->fp = ff_combat_skill_at(&ff_skill_specs[0], 3).fp;
+    ecs_component_get_mut(s->sw, e, FfAvatar)->recovery_at = 1000000;
+    FfPlayMob target = {.spec = &ff_mob_specs[0], .hp = 1, .serial = serial, .pos = at, .model.count = 1};
+    p = (FfPlay){.remote = true, .hp = 57, .target = 0, .mobs = &target, .count = 1, .cmd = 0, .cmd_target = 0,
+                 .cmd_serial = serial, .next_action = -1, .request_slot = -1};
+    test_check_true(ff_play_arrive(&p, at) == FF_ARRIVE_STOP && p.request_slot == 0 && !p.swing.active && !p.motion_seq);
+    p.count = 0, p.mobs = NULL, p.target = -1;
+    earlier = ff_town_ask(&s->c[0].asks, FF_REQ_ATTACK, (u32)mob, serial + 1, 0, 0);
+    p.request_slot = 1, p.request_target = mob, p.request_serial = serial;
+    test_check_true(ff_town_read_avatar(s->c[0].cl, FT_CLIENT(s, 0, NetGhost)->id, &view));
+    ff_town_client_combat(&view, &s->c[0].asks, &p, &i);
+    request = view.attack_request;
+    test_check_true(request == ff_town_next_seq(earlier) && !p.motion_seq);
+  }
+  lane_sync();
+  for (u32 tick = 0; tick < 360; ++tick) {
+    ft_run(s, 1);
+    if (is_main_thread()) {
+      test_check_true(ff_town_read_avatar(s->c[0].cl, FT_CLIENT(s, 0, NetGhost)->id, &view));
+      if (view.said.feed.ack == request && !saw_accept) p.swing.active = true;
+      for (i32 render = 0; render < 3; ++render) {
+        ff_town_client_combat(&view, &s->c[0].asks, &p, &i);
+        FfMotion m = ff_motion_start(at, 0);
+        ff_play_step(&p, &i, &m, (FfMotionInput){0}, false, ff_player_spec.speed, &ff_motion_world, NULL, NULL);
+        test_check_true(p.swing.frame == view.said.stride.frame && p.motion_seq == view.said.stride.swings);
+      }
+      if (view.said.feed.ack == earlier) {
+        saw_earlier = true;
+        test_check_true(view.attack_request == request && p.request_slot == 1 && !p.motion_seq);
+      }
+      if (view.said.feed.ack == request && !saw_accept) {
+        saw_accept = true;
+        test_check_true(view.said.feed.accepted_attack == request && !view.attack_request && p.request_slot < 0);
+        test_check_true(p.target < 0 && !p.fp && !view.said.progress.fp && p.swing.active && p.swing.skill && p.motion_seq == 1);
+        test_check_true(cstr_equal(p.player_motion, (CString)ff_skill_specs[0].motion) && i.mode == FF_INTERACT_IDLE);
+        p.request_slot = 1, p.request_target = mob, p.request_serial = serial + 1;
+        ff_town_client_combat(&view, &s->c[0].asks, &p, &i);
+        denied = view.attack_request;
+        test_check_true(denied == ff_town_next_seq(request));
+      }
+      if (denied && view.said.feed.ack == denied) {
+        saw_deny = true;
+        test_check_true(view.said.feed.accepted_attack == request && !view.attack_request && p.request_slot < 0 && p.motion_seq == 1);
+      }
+    }
+    lane_sync();
+    if (saw_deny && !p.swing.active) break;
+  }
+  if (is_main_thread()) {
+    test_check_true(saw_earlier);
+    test_check_true(saw_accept);
+    test_check_true(saw_deny);
+    test_check_true(!p.swing.active && !p.player_motion);
+    test_check_true(!s->c[0].asks.count && denied == FT_SERVER(s, 0, FfFeed)->ack);
+    FfMotionWorld cells = ff_motion_world;
+    cells.attribute = ft_lethal_cell;
+    FfMotion m = ff_motion_start(at, 0);
+    m.move = FF_MOVE_FORWARD;
+    FfMotion crossing = m;
+    ff_motion_process(&crossing, ff_player_spec.speed, &cells);
+    test_check_true(crossing.died);
+    p.target = mob, p.request_slot = 1;
+    test_check_true(!ff_play_step(&p, &i, &m, (FfMotionInput){.ahead = 1}, false, ff_player_spec.speed, &cells, NULL, NULL));
+    test_check_true(p.hp == 57 && p.target == mob && p.request_slot == 1 && !p.player_motion && p.motion_seq == 1);
     ft_destroy(s);
   }
   lane_sync();

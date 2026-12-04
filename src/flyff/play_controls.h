@@ -57,10 +57,7 @@ static void ff_game_cue(void *context, u32 actor, i32 cue, CString motion, u32 a
   }
 }
 
-// a basic attack starts: the server starts the swing on its tick and lands each hit at the clip's marker
-static void ff_town_strike(void *context, i32 mob, u32 serial, i32 slot) {
-  ff_town_ask(&((FlyffRuntime *)context)->asks, FF_REQ_ATTACK, (u32)mob, serial, (u32)slot, 0);
-}
+#include "town_play.h"
 
 // the server's mobs over the sim's: spawn, position, HP, the hits that landed and the death, animated as they change
 static void ff_town_mobs_client(FlyffRuntime *s) {
@@ -235,17 +232,7 @@ static void ff_town_client(FlyffRuntime *s) {
   if (!in || !body || !ghost) return;
   // what the server holds of the avatar comes from its newest snapshot, which the predicted entity takes only when a
   // rollback restores it
-  NetcodeClient *cl = netcode_client(s->net);
-  NetTick at = 0;
-  if (!netcode_client_snapshot_component(cl, ghost->id, &FfPurse_net_desc, &s->seen.said.purse, &at) ||
-      !netcode_client_snapshot_component(cl, ghost->id, &FfBank_net_desc, &s->seen.said.bank, &at) ||
-      !netcode_client_snapshot_component(cl, ghost->id, &FfGear_net_desc, &s->seen.said.gear, &at) ||
-      !netcode_client_snapshot_component(cl, ghost->id, &FfCharacter_net_desc, &s->seen.said.character, &at) ||
-      !netcode_client_snapshot_component(cl, ghost->id, &FfProgress_net_desc, &s->seen.said.progress, &at) ||
-      !netcode_client_snapshot_component(cl, ghost->id, &FfQuestLog_net_desc, &s->seen.said.quests, &at) ||
-      !netcode_client_snapshot_component(cl, ghost->id, &FfFeed_net_desc, &s->seen.said.feed, &at) ||
-      !netcode_client_snapshot_component(cl, ghost->id, &FfStride_net_desc, &s->seen.said.stride, &at))
-    return;
+  if (!ff_town_read_avatar(netcode_client(s->net), ghost->id, &s->seen)) return;
   const FfPurse *purse = &s->seen.said.purse;
   const FfBank *bank = &s->seen.said.bank;
   const FfGear *gear = &s->seen.said.gear;
@@ -253,12 +240,12 @@ static void ff_town_client(FlyffRuntime *s) {
   const FfProgress *progress = &s->seen.said.progress;
   const FfQuestLog *log = &s->seen.said.quests;
   const FfFeed *feed = &s->seen.said.feed;
-  const FfStride *stride = &s->seen.said.stride;
   if (!s->seen.joined) {
     // a returning character stands where it left, facing the way it faced, the camera behind it
     s->seen.joined = true;
     s->focus = s->play.position = body->pos;
     s->seen.feed_seq = feed->seq;
+    s->seen.swings_seen = s->seen.said.stride.swings;
     s->seen.own = own;
     if (ff_town_predicted(s, &s->motion)) {
       s->heading = ff_motion_heading(&s->motion);
@@ -266,18 +253,7 @@ static void ff_town_client(FlyffRuntime *s) {
       ff_camera_frame(&s->cam, s->motion.angle, 15);
     }
   }
-  // OnUseSkill: the skill the steps reserved goes to the server once, and starts here only when the server's swing for
-  // it does (DPClient.cpp:3843-3888); a refusal drops it (ff_town_refused)
-  FfPlay *p = &s->play;
-  if (p->request_slot >= 0 && !s->seen.skill_asked) {
-    s->seen.skill_asked = ff_town_ask(&s->asks, FF_REQ_ATTACK, (u32)p->request_target, p->request_serial, (u32)p->request_slot, 0);
-    if (!s->seen.skill_asked) p->request_slot = -1;
-    s->seen.skill_swings = stride->swings;
-  }
-  if (s->seen.skill_asked && stride->swings != s->seen.skill_swings && (stride->flags & FF_STRIDE_SWING_SKILL)) {
-    s->seen.skill_asked = false;
-    ff_interact_accept(&s->interact, p);
-  }
+  ff_town_client_combat(&s->seen, &s->asks, &s->play, &s->interact);
   NetTick tick = netcode_client_input_tick(netcode_client(s->net));
   if (tick && tick != s->seen.input_tick) {
     s->seen.input_tick = tick;
@@ -326,7 +302,6 @@ static void ff_town_client(FlyffRuntime *s) {
     }
     if (feed->kind[at] == FF_FEED_REFUSED) {
       refused = true, refused_op = (u32)feed->b[at], ff_town_refused(s, feed->a[at], feed->b[at]);
-      if (refused_op == FF_REQ_ATTACK && s->seen.skill_asked) s->seen.skill_asked = false, s->play.request_slot = -1;
       for (FfPlayCoin *c = s->play.coins; c; c = c->next) c->asked = false;
     }
     if (feed->kind[at] == FF_FEED_QUEST)
@@ -371,7 +346,6 @@ static void ff_play_start_session(FlyffRuntime *s, b32 assist) {
   s->play.on_cue = ff_game_cue;
   s->play.cue_context = s;
   s->play.remote = s->net != NULL;
-  s->play.on_strike = s->net ? ff_town_strike : NULL;
   s->play.line_blocked = ff_play_line_blocked;
   s->focus = ff_play_start;
   flyff_world_height(s->focus.x, s->focus.z, &s->focus.y);

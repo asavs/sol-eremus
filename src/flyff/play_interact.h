@@ -212,9 +212,9 @@ static b32 ff_play_step(FfPlay *p, FfInteraction *i, FfMotion *m, FfMotionInput 
   // ProcessMoveArrival returned before any TURNMOVE: the move state runs as it was, the destination kept
   b32 follow = m->has_dest;
   if (arrival == FF_ARRIVE_HOLD) m->has_dest = false;
-  ff_motion_process(m, speed, w);
+  if (!p->remote) ff_motion_process(m, speed, w);
   if (arrival == FF_ARRIVE_HOLD) m->has_dest = follow;
-  p->jumping = m->jump != FF_JUMP_NONE;
+  if (!p->remote) p->jumping = m->jump != FF_JUMP_NONE;
   p->chain = held || i->mode == FF_INTERACT_AUTO;
   i32 focus = p->target;
   ff_play_tick(p, ecs, assets, m->pos, FF_STEP_SECONDS);
@@ -226,7 +226,7 @@ static b32 ff_play_step(FfPlay *p, FfInteraction *i, FfMotion *m, FfMotionInput 
     ff_interact_cancel(i);
   }
   ff_play_face(p, m);
-  b32 died = m->died && p->hp > 0;
+  b32 died = !p->remote && m->died && p->hp > 0;
   m->died = false;
   if (died) {
     p->hp = 0;
@@ -262,7 +262,7 @@ static b32 ff_play_step(FfPlay *p, FfInteraction *i, FfMotion *m, FfMotionInput 
     m->locked = in.locked;
     if (in.clear) m->has_dest = false;
   }
-  p->jumping = m->jump != FF_JUMP_NONE;
+  if (!p->remote) p->jumping = m->jump != FF_JUMP_NONE;
   return died;
 }
 #endif
