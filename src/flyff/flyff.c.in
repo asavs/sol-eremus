@@ -42,6 +42,8 @@ HZ_APP_API size_t app_state_size(void) { return 1; }
 #include "play_equipment.h"
 #include "play_sim.h"
 #include "play_interact.h"
+#include "surface_pick.h"
+#include "click_dispatch.h"
 #include "play_hud.h"
 #include "play_input.h"
 #include "guide.h"

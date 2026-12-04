@@ -33,48 +33,12 @@ def _world(height, nowalk=(), tiles=((1, 1),)):
 def _boxes(*boxes):
     """Authored boxes with both windings on every face, in the engine frame (z negated), one instance each; a box may
     carry a model bound wider than its mesh as (lo, hi, bound_lo, bound_hi)."""
-    models, instances, verts, tris = [], [], [], []
-    quads = [(0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3)]
-    for i, box in enumerate(boxes):
-        lo, hi = tuple(map(float, box[0])), tuple(map(float, box[1]))
-        blo, bhi = (tuple(map(float, box[2])), tuple(map(float, box[3]))) if len(box) > 2 else (lo, hi)
-        corners = [(x, y, z) for z in (lo[2], hi[2]) for y in (lo[1], hi[1]) for x in (lo[0], hi[0])]
-        faces = []
-        for a, b, c, d in quads:
-            faces += [(a, b, c), (a, c, d), (a, c, b), (a, d, c)]
-        models.append(f"{{{8 * i}, 8, {len(faces) * i}, {len(faces)}, {{{lo[0]}f, {lo[1]}f, {lo[2]}f}}, "
-                      f"{{{hi[0]}f, {hi[1]}f, {hi[2]}f}}, {{{blo[0]}f, {blo[1]}f, {blo[2]}f}}, "
-                      f"{{{bhi[0]}f, {bhi[1]}f, {bhi[2]}f}}}}")
-        instances.append(f"{{{i}, {{.position = {{0, 0, 0}}, .rotation = {{0, 0, 0, 1}}, .scale = {{1, 1, 1}}}}}}")
-        verts += [f"{v}f" for p in corners for v in p]
-        tris += [str(k) for f in faces for k in f]
-    return "\n".join([
-        f"#define FF_COLL_INSTANCES {len(boxes)}",
-        f"static const FfCollModel ff_coll_models[{len(boxes)}] = {{{', '.join(models)}}};",
-        f"static const FfCollInstance ff_coll_instances[{len(boxes)}] = {{{', '.join(instances)}}};",
-        f"static const f32 ff_coll_verts[] = {{{','.join(verts)}}};",
-        "static const u16 ff_coll_tris[] = {" + ",".join(tris) + "};",
-    ])
+    with tempfile.TemporaryDirectory() as tmp:
+        return _cooked(Path(tmp), *(box * 2 if len(box) == 2 else box for box in boxes))
 
 
 def _box(lo, hi):
-    """An authored box with both windings on every face, in the engine frame (z negated)."""
-    lo, hi = tuple(map(float, lo)), tuple(map(float, hi))
-    corners = [(x, y, z) for z in (lo[2], hi[2]) for y in (lo[1], hi[1]) for x in (lo[0], hi[0])]
-    quads = [(0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3)]
-    tris = []
-    for a, b, c, d in quads:
-        tris += [(a, b, c), (a, c, d), (a, c, b), (a, d, c)]
-    verts = ",".join(f"{v}f" for p in corners for v in p)
-    return "\n".join([
-        "#define FF_COLL_INSTANCES 1",
-        f"static const FfCollModel ff_coll_models[1] = {{{{0, 8, 0, {len(tris)}, {{{lo[0]}f, {lo[1]}f, {lo[2]}f}}, "
-        f"{{{hi[0]}f, {hi[1]}f, {hi[2]}f}}, {{{lo[0]}f, {lo[1]}f, {lo[2]}f}}, {{{hi[0]}f, {hi[1]}f, {hi[2]}f}}}}}};",
-        "static const FfCollInstance ff_coll_instances[1] = {{0, {.position = {0, 0, 0}, .rotation = {0, 0, 0, 1}, "
-        ".scale = {1, 1, 1}}}};",
-        f"static const f32 ff_coll_verts[] = {{{verts}}};",
-        "static const u16 ff_coll_tris[] = {" + ",".join(str(i) for t in tris for i in t) + "};",
-    ])
+    return _boxes((lo, hi))
 
 
 class _AuthoredPack:
@@ -113,12 +77,15 @@ def _cooked(root, *boxes):
     """Boxes of (lo, hi, model bound lo, model bound hi), engine frame, one placement each, through the cooker."""
     places = [Placement(0, i, f"0:{i}", (0.0, 0.0, 0.0), (0.0, 0.0, 0.0, 1.0), (1.0, 1.0, 1.0), None)
               for i in range(len(boxes))]
-    world = SimpleNamespace(tiles={(0, 0): Tile((0, 0), "tile", "tile", (), places)})
+    world = SimpleNamespace(mpu=4, tiles={(0, 0): Tile((0, 0), "tile", "tile", (), places)})
     return bake_collision(_AuthoredPack(root, boxes), world)[0]
 
 
 NO_OBJECTS = "\n".join([
     "#define FF_COLL_INSTANCES 0",
+    "enum { FF_COLL_LINK_MPU = 4, FF_COLL_BUCKETS = 0 };",
+    "static const FfCollBucket ff_coll_buckets[1];",
+    "static const u32 ff_coll_members[1];",
     "static const FfCollModel ff_coll_models[1];",
     "static const FfCollInstance ff_coll_instances[1];",
     "static const f32 ff_coll_verts[3];",

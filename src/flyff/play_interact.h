@@ -4,6 +4,7 @@
 typedef struct {
   i32 mob;
   u64 coin;
+  f32 origin_sq;
 } FfPick;
 
 enum { FF_INTERACT_IDLE, FF_INTERACT_PRESSED, FF_INTERACT_AUTO, FF_INTERACT_LOOT };
@@ -17,52 +18,106 @@ typedef struct {
   f32 hold_at;
 } FfInteraction;
 
-static f32 ff_interact_model(EcsWorld *ecs, RendererState *renderer, const FfModelInstance *model,
-                             v3 origin, v3 dir, f32 limit) {
-  f32 best = limit;
-  for (u32 j=0; j<model->count; j++) {
-    const EcsModelInstance *draw = ecs_component_get(ecs,model->draws[j].entity,EcsModelInstance);
-    const RendererModelInstance *instance = draw ? renderer_model_instance(renderer,draw->instance) : NULL;
-    if (!instance || !instance->visible || renderer_model_instance_culled(instance)) continue;
-    aabb box = instance->world_bounds;
-    f32 near = 0, far = best;
-    for (u32 axis=0; axis<3; axis++) {
-      f32 p = V3_IDX(origin,axis), d = V3_IDX(dir,axis);
-      f32 lo = V3_IDX(box.min,axis), hi = V3_IDX(box.max,axis);
-      if (d == 0) {
-        if (p < lo || p > hi) { far = -1; break; }
-      } else {
-        f32 a = (lo-p)/d, b = (hi-p)/d;
-        near = m_maxf(near,m_minf(a,b));
-        far = m_minf(far,m_maxf(a,b));
-        if (far < near) break;
-      }
+static f32 ff_interact_box(aabb box, v3 origin, v3 dir, f32 limit) {
+  f32 near = 0, far = limit;
+  for (u32 axis=0; axis<3; axis++) {
+    f32 p = V3_IDX(origin,axis), d = V3_IDX(dir,axis);
+    f32 lo = V3_IDX(box.min,axis), hi = V3_IDX(box.max,axis);
+    if (d == 0) {
+      if (p < lo || p > hi) { far = -1; break; }
+    } else {
+      f32 a = (lo-p)/d, b = (hi-p)/d;
+      near = m_maxf(near,m_minf(a,b));
+      far = m_minf(far,m_maxf(a,b));
+      if (far < near) break;
     }
-    if (far >= near && near < best) best = near;
   }
-  return best;
+  return far >= near && near < limit ? near : limit;
 }
 
-static FfPick ff_interact_pick(FfPlay *p, EcsWorld *ecs, RendererState *renderer,
-                               v3 origin, v3 dir, f32 limit, const v3 *ground_hit) {
-  FfPick result = {.mob=-1};
+typedef struct { Transform transform; aabb bounds; } FfPickInstance;
+
+static b32 ff_draw_pick_instance(EcsWorld *ecs, RendererState *renderer, EcsEntity entity, FfPickInstance *out) {
+  const EcsModelInstance *model = ecs_component_get(ecs,entity,EcsModelInstance);
+  if (model) {
+    const RendererModelInstance *r = renderer_model_instance(renderer,model->instance);
+    if (!r || !r->visible || renderer_model_instance_culled(r)) return false;
+    *out = (FfPickInstance){r->transform,r->world_bounds};
+    return true;
+  }
+  const EcsSubMeshInstance *sub = ecs_component_get(ecs,entity,EcsSubMeshInstance);
+  const RendererSubMeshInstance *r = sub ? renderer_submesh_instance(renderer,sub->instance) : NULL;
+  const EcsVisibility *v = ecs_component_get(ecs,entity,EcsVisibility);
+  if (!r || (v && !v->visible) || !(r->view_mask & renderer_main_view_mask(renderer))) return false;
+  *out = (FfPickInstance){r->transform,r->world_bounds};
+  return true;
+}
+
+// Model.cpp:104–142 tests top, native front, bottom, back, left and right; the first
+// hit's parameter on the unnormalized view ray, not the nearest face, gates the pick.
+static b32 ff_pick_oriented_box(const aabb *box, Transform tr, v3 origin, v3 ray, f32 limit) {
+  if (!box || !tr.scale.x || !tr.scale.y || !tr.scale.z) return false;
+  m4 world = m4_from_transform(tr);
+  if (ff_interact_box(aabb_transform(*box,world),origin,ray,limit) >= limit) return false;
+  m4 inv = m4_inv(world);
+  v3 p = m4_mulv3(inv,origin,1), d = m4_mulv3(inv,ray,0);
+  static const u8 axes[] = {1,2,1,2,0,0}, high[] = {1,1,0,0,0,1};
+  for (u32 i=0; i<ARRAY_SIZE(axes); ++i) {
+    u32 axis = axes[i], b = (axis+1)%3, c = (axis+2)%3;
+    if (!V3_IDX(d,axis) || V3_IDX(box->min,b) >= V3_IDX(box->max,b) ||
+        V3_IDX(box->min,c) >= V3_IDX(box->max,c)) continue;
+    f32 v = high[i] ? V3_IDX(box->max,axis) : V3_IDX(box->min,axis);
+    f32 t = (v - V3_IDX(p,axis))/V3_IDX(d,axis);
+    v3 point = ray_at(p,d,t);
+    if (t >= 0 && V3_IDX(point,b) >= V3_IDX(box->min,b) && V3_IDX(point,b) <= V3_IDX(box->max,b) &&
+                  V3_IDX(point,c) >= V3_IDX(box->min,c) && V3_IDX(point,c) <= V3_IDX(box->max,c))
+      return t < limit;
+  }
+  return false;
+}
+
+static b32 ff_interact_model(EcsWorld *ecs, RendererState *renderer, const FfModelInstance *model,
+                             v3 origin, v3 ray, f32 limit) {
+  if (!model->pick_box) return false;
+  for (u32 j=0; j<model->count; j++) {
+    FfPickInstance instance;
+    if (ff_draw_pick_instance(ecs,renderer,model->draws[j].entity,&instance))
+      return ff_pick_oriented_box(model->pick_box,instance.transform,origin,ray,limit);
+  }
+  return false;
+}
+
+static b32 ff_highlight_model(EcsWorld *ecs, RendererState *renderer, const FfModelInstance *model,
+                              v3 position, v3 origin, v3 ray, f32 limit, f32 *nearest) {
+  f32 d = v3_distancesq(position,origin);
+  if (d >= *nearest || !ff_interact_model(ecs,renderer,model,origin,ray,limit)) return false;
+  *nearest = d;
+  return true;
+}
+
+static FfPick ff_interact_pick(FfPlay *p, EcsWorld *ecs, RendererState *renderer, v3 origin, v3 ray, f32 limit) {
+  FfPick result = {.mob=-1,.origin_sq=FLT_MAX};
   for (u32 i=0; i<p->count; i++) {
     FfPlayMob *m = p->mobs+i;
     if (!ff_play_targetable(m)) continue;
-    f32 t = ff_interact_model(ecs,renderer,&m->model,origin,dir,limit);
-    if (t < limit) { result.mob = (i32)i; limit = t; }
+    if (ff_highlight_model(ecs,renderer,&m->model,m->pos,origin,ray,limit,&result.origin_sq)) result.mob = (i32)i;
   }
   for (FfPlayCoin *c=p->coins; c; c=c->next) {
     if (!ff_play_coin_live(p,c)) continue;
-    f32 t = ff_interact_model(ecs,renderer,&c->model,origin,dir,limit);
-    if (t < limit) { result = (FfPick){.mob=-1,.coin=c->serial}; limit = t; }
-  }
-  if (ground_hit && result.mob < 0 && !result.coin)
-    for (FfPlayCoin *c=p->coins; c; c=c->next) {
-      f32 d = p->remote ? v3_distancesq(*ground_hit,c->pos) : ff_play_xz(*ground_hit,c->pos);
-      if (ff_play_coin_live(p,c) && d < .8f*.8f) { result.coin = c->serial; break; }
+    if (ff_highlight_model(ecs,renderer,&c->model,c->pos,origin,ray,limit,&result.origin_sq)) {
+      result.mob = -1;
+      result.coin = c->serial;
     }
+  }
   return result;
+}
+
+static u64 ff_interact_ground_item(FfPlay *p, v3 point) {
+  for (FfPlayCoin *c=p->coins; c; c=c->next) {
+    f32 d = p->remote ? v3_distancesq(point,c->pos) : ff_play_xz(point,c->pos);
+    if (ff_play_coin_live(p,c) && d < .8f*.8f) return c->serial;
+  }
+  return 0;
 }
 
 static void ff_interact_cancel(FfInteraction *i) {

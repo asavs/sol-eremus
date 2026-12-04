@@ -11,6 +11,7 @@
 // 785-795, 859-865, 1282-1297)
 typedef struct { u32 vert_first, vert_count, tri_first, tri_count; v3 lo, hi, bound_lo, bound_hi; } FfCollModel;
 typedef struct { u32 model; Transform transform; } FfCollInstance;
+typedef struct { i32 level, z, x; u32 first, count; b32 client_has_head; } FfCollBucket;
 
 #include "private/collision.inc"
 
@@ -133,7 +134,7 @@ static i32 ff_collision_process(v3 *out, v3 pos, v3 dir, i32 count) {
 
 // FindTouchTriLine on one instance's collision mesh, which is the mesh the omitted argument selects
 // (WorldIntersect.cpp:851-864, Object3D.h:360, Object3D.cpp:2042-2054): the first front face met with 0 <= t < 1
-static b32 ff_coll_mesh_line(u32 i, v3 from, v3 to, f32 *t) {
+static b32 ff_coll_mesh_line(u32 i, v3 from, v3 to, f32 *t, v3 *local_normal) {
   const FfCollInstance *inst = ff_coll_instances + i;
   const Transform *tr = &inst->transform;
   const FfCollModel *m = ff_coll_models + inst->model;
@@ -150,6 +151,7 @@ static b32 ff_coll_mesh_line(u32 i, v3 from, v3 to, f32 *t) {
     f32 u;
     if (!ff_coll_ray_tri(a, b, c, lp, ld, &u) || u < 0 || u >= 1) continue;
     *t = u;
+    if (local_normal) *local_normal = v3_normalize(v3_cross(v3_sub(b, a), v3_sub(c, a)));
     return true;
   }
   return false;
@@ -171,74 +173,108 @@ static b32 ff_collision_line(v3 from, v3 to, f32 *t) {
     v3 bl = ff_coll_box_lo[i], bh = ff_coll_box_hi[i];
     if (hi.x < bl.x || lo.x > bh.x || hi.y < bl.y || lo.y > bh.y || hi.z < bl.z || lo.z > bh.z) continue;
     f32 u;
-    if (!ff_coll_box_meets(i, from, to) || !ff_coll_mesh_line(i, from, to, &u)) continue;
+    if (!ff_coll_box_meets(i, from, to) || !ff_coll_mesh_line(i, from, to, &u, NULL)) continue;
     if (!hit || u < *t) *t = u;
     hit = true;
   }
   return hit;
 }
 
+typedef struct { v3 at; b32 server; u32 cell, member; const FfCollBucket *bucket; } FfCollLinks;
+
+static const FfCollBucket *ff_coll_bucket(i32 level, i32 z, i32 x) {
+  i32 lo = 0, hi = FF_COLL_BUCKETS;
+  while (lo < hi) {
+    i32 mid = lo + (hi-lo)/2;
+    const FfCollBucket *b = ff_coll_buckets + mid;
+    if (b->level == level && b->z == z && b->x == x) return b;
+    if (b->level < level || (b->level == level && (b->z < z || (b->z == z && b->x < x)))) lo = mid + 1;
+    else hi = mid;
+  }
+  return NULL;
+}
+
+// FOR_LINKMAP range zero (World.h:802–825,875–902): ascending level, native Z, X. Test the integer half-cell strictly.
+static b32 ff_coll_next(FfCollLinks *it, u32 *instance) {
+  for (;;) {
+    const FfCollBucket *b = it->bucket;
+    if (b && it->member < b->count && (!it->server || it->member < 1000)) {
+      u32 n = it->member++;
+      // InsNextNode leaves the first node alone and pushes the rest behind it (Obj.cpp:199–205).
+      b32 head = it->server || b->client_has_head;
+      u32 slot = head ? (n == 0 ? 0 : b->count - n) : b->count - 1 - n;
+      *instance = ff_coll_members[b->first + slot];
+      return true;
+    }
+    if (it->cell >= 7*4) return false;
+    u32 cell = it->cell++;
+    i32 level = (i32)(cell/4), span = FF_COLL_LINK_MPU << level;
+    i32 x = (i32)it->at.x, z = (i32)-it->at.z;
+    i32 bx = x/span - (x % span <= span/2) + (i32)(cell & 1);
+    i32 bz = z/span - (z % span <= span/2) + (i32)((cell >> 1) & 1);
+    it->bucket = bx < 0 || bz < 0 ? NULL : ff_coll_bucket(level, bz, bx);
+    it->member = 0;
+  }
+}
+
 // GetOverHeightForPlayer under __BOUND_BOX_COLLISION (WorldIntersect.cpp:356-400): the candidate is the first static
 // object whose box the 1 m segment meets without holding its start, else the last whose box holds it; only that
 // object's mesh is tested, so a miss there means no ceiling even when another object's mesh is crossed. The
-// prepared instance order stands in for the link map's.
-static b32 ff_collision_over(v3 from, f32 *t) {
+// prepared link buckets preserve the native candidate order.
+static b32 ff_collision_over(v3 from, b32 server, f32 *t) {
   if (!ff_coll_ready) ff_collision_init();
+  *t = 0;
   v3 to = {from.x, from.y + 1, from.z};
   i32 pick = -1;
-  for (u32 i = 0; i < FF_COLL_INSTANCES; ++i) {
+  FfCollLinks links = {.at = from, .server = server};
+  u32 i;
+  while (ff_coll_next(&links, &i)) {
     if (!ff_coll_box_meets(i, from, to)) continue;
     pick = (i32)i;
     if (!ff_coll_box_meets(i, from, from)) break;
   }
-  return pick >= 0 && ff_coll_mesh_line((u32)pick, from, to, t);
+  return pick >= 0 && ff_coll_mesh_line((u32)pick, from, to, t, NULL);
 }
 
-// The static-object half of CWorld::ProcessUnderCollision without __SLIDE_060502 (WorldIntersect.cpp:1233-1322):
-// the segment from 1.5 m down, per object CObject3D::SlideVectorUnder's first front face of the collision mesh with
-// 0 <= t < 1 (Object3D.cpp:1945-2027), and the highest such hit over every object. A face whose normal is more
-// than 101 degrees from straight down is stood on; a steeper one slides the feet CalcSlideVec of (0, -0.01, 0)
-// from the hit (xUtil3D.cpp:286-292). As in the source, a stand-on face leaves the slide the previous object
-// produced. Returns false when no object is hit; *slide is zero when there is no slide.
-static b32 ff_collision_under(v3 from, f32 *top, v3 *slide) {
+// 937ca24: WORLDSERVER/VersionCommon.h:26 enables __SLIDE_060502; Neuz/VersionCommon.h:255-262,400-405,465 does not on main.
+static b32 ff_collision_support(v3 from, b32 server, f32 *top, v3 *slide) {
   if (!ff_coll_ready) ff_collision_init();
-  v3 to = {from.x, from.y - 1.5f, from.z}, out = {0};
-  b32 hit = false;
-  for (u32 i = 0; i < FF_COLL_INSTANCES; ++i) {
+  v3 to = {from.x, from.y - 1.5f, from.z}, last = {0}, winner = {0};
+  f32 highest = -65535.0f;
+  FfCollLinks links = {.at = from, .server = server};
+  u32 i;
+  while (ff_coll_next(&links, &i)) {
     v3 bl = ff_coll_box_lo[i], bh = ff_coll_box_hi[i];
     if (from.x < bl.x || from.x > bh.x || from.z < bl.z || from.z > bh.z || from.y < bl.y || to.y > bh.y) continue;
-    if (!ff_coll_box_meets(i, from, to)) continue;
-    const FfCollInstance *inst = ff_coll_instances + i;
-    const Transform *tr = &inst->transform;
-    const FfCollModel *m = ff_coll_models + inst->model;
-    quat inv = quat_conjugate(tr->rotation);
-    v3 lp = quat_rotate(inv, v3_sub(from, tr->position)), ld = quat_rotate(inv, v3_sub(to, from));
-    lp = (v3){lp.x / tr->scale.x, lp.y / tr->scale.y, lp.z / tr->scale.z};
-    ld = (v3){ld.x / tr->scale.x, ld.y / tr->scale.y, ld.z / tr->scale.z};
-    const f32 *vb = ff_coll_verts + 3 * m->vert_first;
-    const u16 *ib = ff_coll_tris + 3 * m->tri_first;
-    for (u32 j = 0; j < m->tri_count; ++j, ib += 3) {
-      v3 a = {vb[3*ib[0]], vb[3*ib[0]+1], vb[3*ib[0]+2]};
-      v3 b = {vb[3*ib[1]], vb[3*ib[1]+1], vb[3*ib[1]+2]};
-      v3 c = {vb[3*ib[2]], vb[3*ib[2]+1], vb[3*ib[2]+2]};
-      f32 t;
-      if (!ff_coll_ray_tri(a, b, c, lp, ld, &t) || t < 0 || t >= 1) continue;
-      f32 y = from.y - 1.5f * t;
-      v3 n = v3_normalize(v3_cross(v3_sub(b, a), v3_sub(c, a)));
-      n = quat_rotate(tr->rotation, (v3){n.x*tr->scale.x, n.y*tr->scale.y, n.z*tr->scale.z});
-      if (n.y <= 0.19080f) {
-        v3 down = {0, -0.01f, 0};
-        out = v3_add((v3){from.x, y, from.z}, v3_sub(down, v3_scale(n, v3_dot(down, n))));
-      }
-      if (!hit || y > *top) {
-        *top = y;
-        *slide = out;
-      }
-      hit = true;
-      break;
+    f32 t;
+    v3 n;
+    if (!ff_coll_box_meets(i, from, to) || !ff_coll_mesh_line(i, from, to, &t, &n)) continue;
+    const Transform *tr = &ff_coll_instances[i].transform;
+    f32 y = from.y - 1.5f * t;
+    // Object3D.cpp:1926-1939 vs 2001-2021: server projects locally then transforms; client transforms the normal first.
+    if (server) last = (v3){0};
+    else n = quat_rotate(tr->rotation, (v3){n.x*tr->scale.x, n.y*tr->scale.y, n.z*tr->scale.z});
+    if (server ? n.y < 0.19080f : n.y <= 0.19080f) {
+      v3 down = {0, server ? -0.2f : -0.01f, 0};
+      v3 v = v3_sub(down, v3_scale(n, v3_dot(down, n)));
+      if (server) v = quat_rotate(tr->rotation, (v3){v.x*tr->scale.x, v.y*tr->scale.y, v.z*tr->scale.z});
+      last = v3_add((v3){from.x, y, from.z}, v);
+    }
+    if (y > highest) {
+      highest = y;
+      winner = last;
     }
   }
-  return hit;
+  if (highest == -65535.0f) return false;
+  // WorldIntersect.cpp:1197-1211 vs 1356-1379: only the server clamps an object's slide and gives a tie to terrain.
+  if (highest > *top || (!server && highest == *top)) {
+    if (server && winner.y != 0) winner.y = m_maxf(winner.y, *top);
+    *top = highest;
+    *slide = winner;
+    return true;
+  }
+  if (!server) *slide = last;
+  return false;
 }
 
 // the horizontal probe from knee height after colliding with static objects; the caller stretches the

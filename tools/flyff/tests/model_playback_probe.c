@@ -75,6 +75,7 @@ int main(void) {
   AssetSystem a = {0};
   FfModelInstance actor = {0};
   assert(ff_model_spawn_binding(NULL, &a, 5, 44, -1, (Transform){0}, &actor));
+  assert(actor.pick_box == &pick_box && actor.pick_box->max[2] == 5);
   actor.draws[0].entity = 1;
   actor.draws[1].entity = 2;
   loads = 0;
@@ -112,5 +113,8 @@ int main(void) {
   assert(ff_model_motion_id(NULL,&a,&actor,1) == -1);
   load_state[2] = ASSET_STATE_FAILED;
   assert(ff_model_play(NULL,&a,&actor,"strike",true,true) == -1);
+  ff_model_release(NULL,&a,&actor);
+  assert(!actor.pick_box);
+  assert(ff_model_spawn_asset(NULL,&a,"mesh",(Transform){0},&actor) && !actor.pick_box);
   ff_model_release(NULL,&a,&actor);
 }
