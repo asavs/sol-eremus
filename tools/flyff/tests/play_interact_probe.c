@@ -809,8 +809,9 @@ static void remote_drop(u32 item) {
 }
 
 // network play: the server's queued Action Slot command (FF_PLAY_FOLLOW) is OBJACT_USESKILL, which auto-attack never
-// replaces with a basic attack (WndWorld.cpp:8513); the pose holds 4 steps at each melee skill hit the server's swing
-// passes; a force death flies off the killer's facing and lies down where it lands
+// replaces with a basic attack, out of reach or arrived (WndWorld.cpp:8513); the pose holds 4 steps at each melee skill
+// hit the server's swing passes, then catches up with it; a force death flies off the killer's facing, either way along
+// z, and its corpse stays drawn until it lies down where it lands
 static void presentation(void) {
   AssetSystem assets = {0};
   FfPlay p;
@@ -818,18 +819,27 @@ static void presentation(void) {
   FfMotionWorld w;
   FfInteraction in;
   arena(&p, &assets, &m, &w, &in);
-  p.remote = true;
+  p.remote = true, p.bar_running = true;
   p.mobs[1].pos = (v3){0, 0, -15};
   p.cmd = FF_PLAY_FOLLOW, p.cmd_target = 1, p.cmd_serial = p.mobs[1].serial, p.dest_slot = 1;
   for (u32 step = 0; step < 20; ++step) {
     ff_play_step(&p, &in, &m, (FfMotionInput){0}, false, .1f, &w, NULL, &assets);
     assert(p.cmd == FF_PLAY_FOLLOW && p.dest_slot == 1 && p.request_slot < 0 && m.has_dest && in.mode == FF_INTERACT_AUTO);
   }
-  // with no queued command the same auto-attack does approach for a basic attack
-  p.cmd = -1;
-  ff_play_step(&p, &in, &m, (FfMotionInput){0}, false, .1f, &w, NULL, &assets);
-  assert(p.cmd == 0 && p.dest_slot == 0);
-  // a skill swing the server runs at 0.5 frames a step passes a hit: the pose stands 4 steps, then follows 4 behind
+  // arrived in both reaches while the server's approach=1 snapshot stands: the local arrival spends the follow, and
+  // still no basic command or request takes its place
+  p.mobs[1].pos = v3_add(m.pos, (v3){0, 0, -1.5f});
+  for (u32 step = 0; step < 4; ++step) {
+    ff_play_step(&p, &in, &m, (FfMotionInput){0}, false, .1f, &w, NULL, &assets);
+    assert(p.cmd != 0 && p.request_slot < 0 && in.mode == FF_INTERACT_AUTO);
+  }
+  // once the bar is over the same auto-attack asks for a basic attack
+  p.bar_running = false;
+  for (u32 step = 0; step < 2 && p.request_slot < 0; ++step)
+    ff_play_step(&p, &in, &m, (FfMotionInput){0}, false, .1f, &w, NULL, &assets);
+  assert(p.request_slot == 0 && p.request_target == 1);
+  // a skill swing the server runs at 0.5 frames a step passes a hit: the pose stands 4 steps, then runs at 1 a step
+  // until it meets the server's frame and stays on it
   p.swing = (FfSwing){.active = true, .skill = true, .frame = 4, .step = .5f};
   p.shown_frame = 4, p.swing_hold = 4;
   for (u32 step = 0; step < 4; ++step) {
@@ -837,28 +847,45 @@ static void presentation(void) {
     ff_play_present_swing(&p);
     assert(p.shown_frame == 4);
   }
-  for (u32 step = 0; step < 6; ++step) {
+  for (u32 step = 0; step < 4; ++step) {
     p.swing.frame += .5f;
     ff_play_present_swing(&p);
   }
-  assert(p.shown_frame == 7 && p.swing.frame == 9 && !p.swing_hold);
+  assert(p.shown_frame == 8 && p.swing.frame == 8 && !p.swing_hold);
+  for (u32 step = 0; step < 2; ++step) {
+    p.swing.frame += .5f;
+    ff_play_present_swing(&p);
+    assert(p.shown_frame == p.swing.frame);
+  }
   // a basic swing's hold is the server's own: the pose is its frame
   p.swing.skill = false;
   ff_play_present_swing(&p);
   assert(p.shown_frame == p.swing.frame);
-  // a force death facing 90 degrees: up at 0.2048 and along +x at 0.1434 a step, down onto the flat ground in
-  // MTI_DMGDIE some 82 steps and 11.7 m on; an ordinary death falls where it stands
+  // the killer faces its target with ff_motion_degree: one at +z throws the corpse on along +z, one at -z along -z
   FfPlayMob *mob = p.mobs + 1;
+  ff_play_mob_death(&p, mob, true, ff_motion_degree((v3){0}, (v3){0, 0, 5}));
+  assert(m_absf(mob->fly_v.z - .1434f) < 1e-3f && m_absf(mob->fly_v.x) < 1e-3f);
+  ff_play_mob_death(&p, mob, true, ff_motion_degree((v3){0}, (v3){0, 0, -5}));
+  assert(m_absf(mob->fly_v.z + .1434f) < 1e-3f && m_absf(mob->fly_v.x) < 1e-3f);
   ff_play_mob_death(&p, mob, false, 90);
   assert(!mob->flung && !strcmp(mob->motion, "MTI_DIE1"));
+  // a force death facing 90 degrees through the display tick, whose 0.7 s fly clip ends half way up: up at 0.2048 and
+  // along +x at 0.1434 a step, drawn all the way, down onto the flat ground in MTI_DMGDIE some 82 steps and 11.7 m on,
+  // and gone once that clip has played
+  mob->state = FF_MOB_CORPSE;
   ff_play_mob_death(&p, mob, true, 90);
-  assert(mob->flung && !strcmp(mob->motion, "MTI_DMGFLY"));
+  assert(mob->flung && !strcmp(mob->motion, "MTI_DMGFLY") && mob->model.count);
   assert(m_absf(mob->fly_v.y - .2048f) < 1e-3f && m_absf(mob->fly_v.x - .1434f) < 1e-3f && m_absf(mob->fly_v.z) < 1e-6f);
   u32 steps = 0;
   f32 top = 0;
-  while (mob->flung && steps < 400) ff_play_fling(&p, mob), top = m_maxf(top, mob->fly.y), ++steps;
-  assert(!mob->flung && !strcmp(mob->motion, "MTI_DMGDIE") && mob->fly.y == 0);
+  while (mob->flung && steps < 400) {
+    ff_play_tick(&p, NULL, &assets, mob->pos, FF_STEP_SECONDS), top = m_maxf(top, mob->fly.y), ++steps;
+    assert(mob->state == FF_MOB_CORPSE && mob->model.count);
+  }
+  assert(!mob->flung && !strcmp(mob->motion, "MTI_DMGDIE") && mob->fly.y == 0 && mob->model.count);
   assert(steps > 75 && steps < 90 && top > 3.8f && top < 4.4f && m_absf(mob->fly.x - .1434f * steps) < 1e-2f);
+  for (u32 step = 0; step < 50; ++step) ff_play_tick(&p, NULL, &assets, mob->pos, FF_STEP_SECONDS);
+  assert(mob->state == FF_MOB_EMPTY && !mob->model.count);
   ff_play_destroy(&p, NULL, &assets);
 }
 

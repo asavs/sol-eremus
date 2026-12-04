@@ -44,8 +44,9 @@ class PlayInteractTests(unittest.TestCase):
         self.run_probe("attacks")
 
     def test_network_presentation_follow_hit_stop_and_force_death(self):
-        # auto-attack leaves the server's queued skill command alone; the pose holds 4 steps at a melee skill hit the
-        # server never holds; a force death flies off the killer's facing and lies in MTI_DMGDIE where it lands
+        # auto-attack leaves the server's queued skill command alone, arrived or not; the pose holds 4 steps at a melee
+        # skill hit the server never holds, then catches up; a force death flies off the killer's facing, +z or -z,
+        # and stays drawn past a short fly clip until it lies in MTI_DMGDIE where it lands
         # (WndWorld.cpp:8513; ActionMoverState.cpp:478-497, 656-658; ActionMoverMsg.cpp:953-960; ActionMover.cpp:279-330)
         self.run_probe("presentation")
 

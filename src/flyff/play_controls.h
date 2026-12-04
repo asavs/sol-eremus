@@ -232,6 +232,7 @@ static void ff_town_client_bar(FlyffRuntime *s) {
   hud->count = 0;
   for (i32 i = 0; i < FF_TOWN_ACTION_SLOTS && bar->slot[i]; ++i) hud->queue[hud->count++] = ff_town_slot_of_job(bar->slot[i]);
   hud->action_point = bar->action_point;
+  p->bar_running = bar->queue >= 0;
   ff_hud_remote_intent(hud, p, bar->queue >= 0, s->seen.attack_request != 0, ff_town_ask_stop, &s->asks);
   // the server runs each later slot from where the avatar stands: out of the skill's reach it follows the target
   // until the server's arrival test starts it (MoverMsg.cpp:389-419, MoverMove.cpp:279-325)

@@ -154,8 +154,9 @@ static b32 ff_interact_step(FfInteraction *i, FfPlay *p, b32 held, v3 *destinati
   }
   // UseFocusObj refuses a jumping mover, then CMD_SetMeleeAttack an attack in progress (WndWorld.cpp:6197-6205,
   // 6248-6256, 8518-8526; MoverMsg.cpp:427-445)
-  // and never over a skill command, the server's queued one included (GetCmd() != OBJACT_USESKILL, WndWorld.cpp:8513)
-  if (!p->jumping && !ff_play_movement_locked(p) && p->cmd == -1) ff_play_command(p,0);
+  // and never over a skill command, the server's queued one included, arrived or not (GetCmd() != OBJACT_USESKILL,
+  // WndWorld.cpp:8513)
+  if (!p->jumping && !ff_play_movement_locked(p) && p->cmd == -1 && !p->bar_running) ff_play_command(p,0);
   return false;
 }
 

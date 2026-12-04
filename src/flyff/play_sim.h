@@ -59,6 +59,7 @@ typedef struct {
   b32 clean_hit;
   i32 slot_rank[5]; // network play: the learned level of each shortcut's job skill, as the server holds it
   i32 queue_slot;   // network play: the shortcut whose next request starts the Action Slot, 0 none
+  b32 bar_running;  // network play: the server runs the Action Slot, whose commands auto-attack never replaces
   i32 job, sex; // the character's, as the quest and item rules read them
   b32 remote; // the server owns the mobs, the pools and every hit: the sim only animates what it replicates
   f32 server_time; // remote: the server's seconds, which a replicated drop's expiry counts in
@@ -392,15 +393,16 @@ static void ff_play_mob_motion(FfPlay *s, FfPlayMob *m, CString token) {
 // MTI_DMGFLY and DoDamageFly(the killer's angle, 145, 0.25) throws it (ActionMover.cpp:445-452), any other falls in
 // MTI_DIE1
 static void ff_play_mob_death(FfPlay *s, FfPlayMob *m, b32 force, f32 angle) {
+  m->fly = (v3){0};
+  m->flung = force;
   if (!force) {
     ff_play_mob_motion(s, m, "MTI_DIE1");
     return;
   }
   ff_play_mob_motion(s, m, "MTI_DMGFLY");
   f32 xz = angle * (M_PI / 180.0f), y = 145.0f * (M_PI / 180.0f), level = m_sinf(y) * 0.25f;
-  m->fly_v = (v3){m_sinf(xz) * level, -m_cosf(y) * 0.25f, -m_cosf(xz) * level};
-  m->fly = (v3){0};
-  m->flung = true;
+  // native heading 0 looks down -z, the port's down +z (ff_motion_degree), so z keeps cos's sign
+  m->fly_v = (v3){m_sinf(xz) * level, -m_cosf(y) * 0.25f, m_cosf(xz) * level};
 }
 
 // one 16 ms step of that flight (ActionMover.cpp:212-215, 279-330): gravity takes 0.005 a step down to -0.5, the
@@ -419,14 +421,15 @@ static void ff_play_fling(FfPlay *s, FfPlayMob *m) {
 }
 
 // one 16 ms step of the remote pose: the server never holds a melee skill at its hit, the client does for 4 steps
-// (ActionMoverState.cpp:656-658 is __CLIENT), so the pose stops there and runs on behind the server's clip
+// (ActionMoverState.cpp:656-658 is __CLIENT), so the pose stops there, then runs at twice the clip's rate until it
+// meets the server's frame again
 static void ff_play_present_swing(FfPlay *s) {
   if (!s->swing.active || !s->swing.skill) {
     s->shown_frame = s->swing.frame, s->swing_hold = 0;
     return;
   }
   if (s->swing_hold > 0) --s->swing_hold;
-  else s->shown_frame = m_minf(s->shown_frame + s->swing.step, s->swing.frame);
+  else s->shown_frame = m_minf(s->shown_frame + 2 * s->swing.step, s->swing.frame);
 }
 
 static void ff_play_player_reaction(FfPlay *s, CString token) {
@@ -747,7 +750,8 @@ static void ff_play_brain(FfPlay *s,FfPlayMob *m,f32 dt) {
 }
 
 static void ff_play_display(FfPlay *s, FfPlayMob *m, EcsWorld *w, AssetSystem *assets) {
-  if (m->state==FF_MOB_CORPSE && s->time>=m->motion_end) m->state=FF_MOB_EMPTY;
+  // a flung corpse stays until it lands and its MTI_DMGDIE has played
+  if (m->state==FF_MOB_CORPSE && !m->flung && s->time>=m->motion_end) m->state=FF_MOB_EMPTY;
   if (m->state==FF_MOB_EMPTY || ff_play_xz(s->position,m->pos)>192*192) {
     if (m->model.count) ff_model_release(w,assets,&m->model);
     return;

@@ -139,7 +139,7 @@ static void ff_town_client_combat(FfTownSeen *view, FfTownAsks *asks, FfPlay *p,
   p->swing = ff_town_swing_of(t);
   // each melee skill hit the server's swing passed holds the client's pose 4 steps (ff_play_present_swing)
   if (fresh) p->shown_frame = p->swing.frame, p->swing_hold = 0;
-  else if (p->swing.skill) p->swing_hold += 4 * (i32)(t->contacts - view->contacts_seen);
+  if (p->swing.skill) p->swing_hold += 4 * (i32)(t->contacts - view->contacts_seen);
   view->contacts_seen = t->contacts;
   p->player_motion = p->swing.active ? ff_motion_defs[t->clip - 1].token : NULL;
   p->pending_slot = p->swing.active ? (p->swing.skill ? ff_town_slot_of_job(t->skill) : 0) : -1;
