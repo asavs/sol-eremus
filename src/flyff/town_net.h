@@ -90,6 +90,9 @@ enum {
   FF_TID_HAND,              // the hand holds no weapon this port resolves (ff_hand_specs)
   FF_TID_SLOTFULL,          // AddBankIsFull: TID_GAME_SLOTFULL, the bank or the bag cannot take the stack
   FF_TID_REQFP,             // TID_GAME_REQFP: the skill needs more FP than the character has
+  FF_TID_BLOCKTARGETING,    // TID_GAME_BLOCKTARGETING: something stands between the arrived avatar and its target
+  FF_TID_RESKILLPOINT,      // TID_RESKILLPOINT_ERROR: a rank past ExpertMax, below the current one, or short of points
+  FF_TID_SKILLLEVEL1,       // DoUseSkill's AddText("SkillLevel1 "): the prerequisite skill's rank is short
 };
 
 // a connection before it plays: it names its key, the server binds it to a character or says why not
@@ -308,6 +311,8 @@ typedef struct FfSkillBar {
   u8 slot[FF_TOWN_ACTION_SLOTS]; // a job skill + 1, 0 empty
   i32 action_point;              // 0..100
   i32 queue;                     // the running slot, -1 while the bar is not running
+  u32 target, serial;            // CUser::m_idSetTarget: the mob slot and spawn serial the running bar strikes
+  b32 approach;                  // the running slot's command waits to arrive in reach (ProcessMoveArrival)
 } FfSkillBar;
 
 // the server's bookkeeping of an avatar: never sent
@@ -327,9 +332,7 @@ typedef struct FfAvatar {
                     // spawned from and published to the character's roster entry, so a rejoin keeps it
   u32 buff_phase;   // where its 64-tick buff check falls: m_nCount starts at xRandom(128) (Mover.cpp:232)
   b32 dead;         // the hit points were at 0 when the buffs last looked
-  u32 queue_target, queue_serial; // CUser::m_idSetTarget: the mob the running Action Slot strikes
   u32 point_tick;   // m_tmActionPoint as the tick + 1 of the last Action Point gain or start, 0 before any
-  u32 struck;       // the stride's swing count when its melee skill last landed
 } FfAvatar;
 
 // a spawn region's mob: the server owns its life; every viewer animates what changes
@@ -349,6 +352,8 @@ typedef struct FfMob {
   u32 strike_avatar[FF_MOB_STRIKES]; // the swinging avatar's roster slot + 1
   i32 strike_damage[FF_MOB_STRIKES]; // the HP it took, after the cap to what was left
   u32 strike_flags[FF_MOB_STRIKES];  // FF_AF_*
+  b32 death_force;   // it died to OBJMSG_DAMAGE_FORCE: MTI_DMGFLY, flung by DoDamageFly (ActionMoverMsg.cpp:953-960)
+  f32 death_angle;   // the killer's facing in degrees as it struck, the flight's heading
 } FfMob;
 
 NET_GHOST(.mode = NET_GHOST_OWNER_PREDICTED, .input = FfInput, .position = body.pos)

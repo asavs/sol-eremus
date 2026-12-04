@@ -6,6 +6,7 @@
 
 enum { FF_CUE_ATTACK, FF_CUE_HIT, FF_CUE_DIE, FF_CUE_LEVEL };
 enum { FF_MOB_EMPTY, FF_MOB_IDLE, FF_MOB_CHASE, FF_MOB_RETURN, FF_MOB_CORPSE };
+enum { FF_PLAY_FOLLOW = -2 };
 
 typedef struct {
   FfModelInstance model;
@@ -71,7 +72,7 @@ typedef struct {
   // next_action is m_dwNextSkill, a shortcut slot reserved while an attack plays (-1 none), and cmd the command
   // ProcessMove runs on reaching cmd_target (SetCmd: -1 none, 0 melee, 1-2 skill slots). cmd_target is the destination
   // object m_idDest (-1 none), which outlives a spent command; dest_slot picks its arrival range
-  i32 next_action, cmd, cmd_target, dest_slot;
+  i32 next_action, cmd, cmd_target, dest_slot; // cmd FF_PLAY_FOLLOW: follow cmd_target and stop in dest_slot's reach
   u32 cmd_serial;
   i32 pending_slot, pending_target;
   u32 pending_serial;
@@ -213,6 +214,7 @@ static f32 ff_play_attack_speed(const FfPlay *s) { return ff_combat_attack_speed
 // frames and its last key is frame m_nFrameMax-1 (Model.cpp:13-55, Bone.cpp:462, ActionMoverMsg.cpp:660-661)
 static void ff_play_swing_start(FfPlay *s, const FfMotionDef *clip, f32 speed, i32 slot) {
   s->swing = ff_swing_start(clip->marks,clip->mark_count,clip->frames,clip->rate,speed,slot!=0);
+  s->swing.hold = true;
 }
 
 static CString ff_play_attack_motion(const FfPlay *s) {
@@ -222,7 +224,7 @@ static CString ff_play_attack_motion(const FfPlay *s) {
 }
 
 static b32 ff_play_reaches(const FfPlay *s, i32 slot, i32 target, v3 player) {
-  if (slot < 0 || slot > 2 || target < 0 || (u32)target >= s->count) return false;
+  if (slot < 0 || slot > 4 || target < 0 || (u32)target >= s->count) return false;
   const FfPlayMob *m = &s->mobs[target];
   return ff_play_reach(player,m->pos,
       slot ? ff_skill_specs[slot-1].reach : ff_job_specs[s->assist != 0].reach,ff_player_spec.radius,m->spec->radius);

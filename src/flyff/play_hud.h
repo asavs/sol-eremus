@@ -33,6 +33,10 @@ typedef struct {
   u32 hidden;
   b32 approach, sent;
   b32 bar_dirty, launch, stop; // network play: an edit, a start and a stop of the Action Slot to ask the server for
+  b32 intent;                  // network play: a start asked for that the server has not answered yet
+  b32 halting;                 // network play: a stop sent that the server has not shown yet
+  b32 drafting;                // network play: an edit on its way, which later edits build on
+  i32 draft[5], draft_count;   // network play: the edit; queue and count stay the bar the server holds
   i32 action_point;            // network play: the server's Action Points
   FfHudNotice notices[FF_HUD_NOTICES];
   u32 notice_seq;
@@ -66,8 +70,7 @@ static i32 ff_hud_slot_hit(const InputSystem *in, f32 w, f32 h, i32 row) {
 }
 
 static b32 ff_hud_bound(const FfPlayHud *hud, const FfPlay *play, i32 slot) {
-  return slot >= 0 && hud->page == 0 && !(hud->item_slots & (1u << slot)) && (slot == 0 || (slot == 1 && !play->assist) || (slot == 2 && play->assist) ||
-          ((slot == 3 || slot == 4) && !play->assist && play->remote));
+  return slot >= 0 && hud->page == 0 && !(hud->item_slots & (1u << slot)) && (slot == 0 || (slot == 1 && !play->assist) || (slot == 2 && play->assist));
 }
 
 static void ff_hud_message(FfPlayHud *hud, const FfPlay *p, CString text) {
@@ -83,11 +86,38 @@ static void ff_hud_buff_said(FfPlayHud *hud, const FfPlay *p, u32 kind, u32 skil
 // (WndWorld.cpp:6976 m_dwNextSkill / SendEndSkillQueue) and A/S/D/W clears auto-attack
 // (WndWorld.cpp:7739). The loaded shortcut slots stay; only execution stops.
 static void ff_play_hud_interrupt(FfPlayHud *hud) {
-  hud->stop = hud->running;
+  hud->stop = hud->stop || hud->running || hud->intent;
   hud->running = false;
   hud->next = 0;
   hud->target = -1;
   hud->drag = hud->down = 0;
+}
+
+// the Action Slot is busy from the start the player asked for until the server shows the bar stopped
+static b32 ff_hud_busy(const FfPlayHud *hud) { return hud->running || hud->intent || hud->stop; }
+
+// the bar an edit changes: local play edits its own; network play a draft of the bar the server holds, or of the edit
+// still on its way, which the server must accept before it is drawn or launched
+static i32 *ff_hud_edit(FfPlayHud *hud, const FfPlay *p, i32 **count) {
+  if (!p->remote) {
+    *count = &hud->count;
+    return hud->queue;
+  }
+  if (!hud->drafting) {
+    mem_cpy(hud->draft, hud->queue, sizeof hud->draft);
+    hud->draft_count = hud->count;
+  }
+  hud->drafting = hud->bar_dirty = true;
+  *count = &hud->draft_count;
+  return hud->draft;
+}
+
+// CWndSkillTreeEx::OnLButtonDblClk: a trained skill joins the Action Slot after its last skill while the bar is idle
+// (WndField.cpp:8337-8346; SetSkillQueue, WndTaskBar.cpp:1784-1788)
+static void ff_hud_place(FfPlayHud *hud, FfPlay *p, i32 action) {
+  if (action <= 0 || ff_hud_busy(hud)) return;
+  i32 *count, *queue = ff_hud_edit(hud,p,&count);
+  if (*count < 5) queue[(*count)++] = action;
 }
 
 // a shortcut only commands or reserves; the action starts in a later world step
@@ -106,8 +136,9 @@ static void ff_hud_use(FfPlayHud *hud, FfPlay *play, i32 slot) {
 static b32 ff_play_hud_input(FfPlayHud *hud, FfPlay *p, const InputSystem *in, f32 w, f32 h) {
   b32 over = ff_play_hud_over(in,w,h,hud->hidden);
   if (hud->confirm_reset) { hud->running = false; hud->drag = 0; return true; }
+  // while the bar runs no other shortcut is taken (WndManager.cpp:6819-6831)
   for (i32 i=0; i<9; ++i)
-    if (in->buttons[KEY_F1+i].pressed_this_frame && ff_hud_bound(hud,p,i))
+    if (in->buttons[KEY_F1+i].pressed_this_frame && ff_hud_bound(hud,p,i) && !ff_hud_busy(hud))
       ff_hud_use(hud,p,i);
   i32 hot = ff_hud_slot_hit(in,w,h,0), queued = ff_hud_slot_hit(in,w,h,1);
   hud->button = 0;
@@ -118,19 +149,21 @@ static b32 ff_play_hud_input(FfPlayHud *hud, FfPlay *p, const InputSystem *in, f
     hud->drag = ff_hud_bound(hud,p,hot) ? hot+1 : 0;
     hud->down = launcher ? -1 : hud->button;
   }
-  b32 launch = in->buttons[KEY_C].pressed_this_frame;
+  // C runs the bar as the key comes up (WndWorld.cpp:7615, 7712-7728)
+  b32 launch = in->buttons[KEY_C].released_this_frame;
   if (in->buttons[MOUSE_LEFT].released_this_frame) {
     if (hud->drag && queued >= 0) {
       i32 action = hud->drag-1;
+      i32 *count, *queue = action && !ff_hud_busy(hud) ? ff_hud_edit(hud,p,&count) : NULL;
       if (action == 0)
         ff_hud_message(hud,p,"The action slot accepts skills, not basic attacks.");
-      else if (queued <= hud->count) {
-        hud->running = false;
-        hud->queue[queued] = action;
-        if (queued == hud->count) ++hud->count;
-        hud->bar_dirty = p->remote;
+      else if (!queue)
+        ;
+      else if (queued <= *count) {
+        queue[queued] = action;
+        if (queued == *count) ++*count;
       } else ff_hud_message(hud,p,"Place skills in consecutive action slots.");
-    } else if (hud->drag && hot == hud->drag-1) ff_hud_use(hud,p,hot);
+    } else if (hud->drag && hot == hud->drag-1 && !ff_hud_busy(hud)) ff_hud_use(hud,p,hot);
     else if (hud->button && hud->down == hud->button) {
       switch (hud->button) {
       case 1: hud->start_menu = true; break;
@@ -143,17 +176,19 @@ static b32 ff_play_hud_input(FfPlayHud *hud, FfPlay *p, const InputSystem *in, f
     } else if (launcher && hud->down == -1) launch = true;
     hud->drag = hud->down = 0;
   }
-  if (in->buttons[MOUSE_RIGHT].pressed_this_frame && queued >= 0 && queued < hud->count) {
-    hud->running = false;
-    for (i32 i=queued+1; i<hud->count; ++i) hud->queue[i-1] = hud->queue[i];
-    --hud->count;
-    hud->bar_dirty = p->remote;
+  if (in->buttons[MOUSE_RIGHT].pressed_this_frame && queued >= 0 && queued < hud->count && !ff_hud_busy(hud)) {
+    i32 *count, *queue = ff_hud_edit(hud,p,&count);
+    if (queued < *count) {
+      for (i32 i=queued+1; i<*count; ++i) queue[i-1] = queue[i];
+      --*count;
+    }
   }
+  // UseSkillQueue refuses a bar already running, an attack in progress or a jump without a word (WndTaskBar.cpp:2213-2216)
+  if (launch && (ff_hud_busy(hud) || p->swing.active || p->jumping)) launch = false;
   if (launch) {
-    hud->running = false;
     if (!hud->count) ff_hud_message(hud,p,"Drag a skill from the shortcut bar into the action slot.");
     else if (p->target < 0 || (u32)p->target >= p->count) ff_hud_message(hud,p,"Select a target for the action slot.");
-    else if (p->remote) hud->launch = true;
+    else if (p->remote) hud->launch = hud->intent = true;
     else {
       hud->next = 0;
       hud->sent = false;
@@ -163,6 +198,26 @@ static b32 ff_play_hud_input(FfPlayHud *hud, FfPlay *p, const InputSystem *in, f
     }
   }
   return over;
+}
+
+// network play, each frame: the Action Slot's start and stop against the bar the server shows (running) and whether a
+// request of the start is still unanswered (pending). The start stays the player's intent until it is answered or
+// given up; a stop given while it is in flight is still sent, after it, and kept until the request queue takes it
+static void ff_hud_remote_intent(FfPlayHud *hud, FfPlay *p, b32 running, b32 pending, b32 (*ask_stop)(void *), void *ctx) {
+  hud->running = running;
+  if (hud->halting && !running && !pending) hud->halting = false;
+  // the start's approach was given up before its request left (a click, a move, a new target): its queue tag must not
+  // ride a later standalone use of the skill
+  if (p->queue_slot && p->cmd != p->queue_slot && p->request_slot != p->queue_slot) p->queue_slot = 0;
+  if (hud->intent && !p->queue_slot && !hud->launch && !pending) hud->intent = false;
+  if (!hud->stop) return;
+  if (hud->launch || p->queue_slot) {
+    hud->launch = false, p->queue_slot = 0, p->cmd = p->cmd_target = -1;
+    hud->stop = hud->intent = false;
+  } else if (ask_stop(ctx)) {
+    hud->stop = hud->intent = false;
+    hud->halting = true;
+  }
 }
 
 // NEXTSKILL_ACTIONSLOT, once per 16 ms step before the world: the running slot keeps its current skill reserved as the

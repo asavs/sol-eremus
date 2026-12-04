@@ -313,7 +313,7 @@ typedef struct FfMotionMark {
 // m_fPerSlerp times m_fAniSpeed, m_nPause and m_bEndFrame (Model.h:125-134, Model.cpp:13-55), and the clip's hit
 // markers; fired is the key whose marker last called contact
 typedef struct {
-  b32 active, end, skill;
+  b32 active, end, skill, hold;
   f32 old, frame, last, step;
   i32 pause, fired;
   const FfMotionMark *marks;
@@ -343,8 +343,8 @@ static void ff_swing_advance(FfSwing *w) {
 }
 
 // IsAttrHit: only the key under the current frame is read, and its marker hits when the last advance crossed it
-// (Bone.h:162-168). Contact holds a basic swing 5 steps and a skill 4 (ActionMoverState.cpp:632-657, 1080-1088,
-// MoverActEvent.cpp:1693-1696); a key calls contact once, so the held frame does not hit again.
+// (Bone.h:162-168). Contact holds a basic swing 5 steps (MoverActEvent.cpp:1693-1696, both sides) and a skill 4 only
+// where hold is set, the client's presentation (ActionMoverState.cpp:656-658 is __CLIENT); a key calls contact once.
 static void ff_swing_hit(FfSwing *w, b32 (*contact)(void *context), void *context) {
   i32 key = (i32)w->frame;
   for (u32 i = 0; i < w->mark_count; ++i) {
@@ -352,7 +352,7 @@ static void ff_swing_hit(FfSwing *w, b32 (*contact)(void *context), void *contex
     if (k->key != key || key == w->fired || !(w->old < k->frame && k->frame <= w->frame)) continue;
     w->fired = key;
     b32 touched = contact(context);
-    w->pause = w->skill ? 4 : touched ? 5 : 0;
+    w->pause = w->skill ? (w->hold ? 4 : 0) : touched ? 5 : 0;
     return;
   }
 }

@@ -210,7 +210,7 @@ static b32 ff_play_step(FfPlay *p, FfInteraction *i, FfMotion *m, FfMotionInput 
     // SetDestObj: the process reads the object where it is now before it advances (MoverMove.cpp:400-446); once the
     // command is spent, a ClearDest from the messages (an accepted move key) has dropped the object as well
     v3 to = p->mobs[p->cmd_target].pos;
-    if (arrival == FF_ARRIVE_NONE && p->cmd < 0 && !m->has_dest) p->cmd_target = -1;
+    if (arrival == FF_ARRIVE_NONE && p->cmd == -1 && !m->has_dest) p->cmd_target = -1;
     else if (!m->has_dest || m->dest.x != to.x || m->dest.z != to.z) ff_motion_set_dest(m, to);
   }
   ff_play_face(p, m);

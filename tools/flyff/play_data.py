@@ -24,7 +24,7 @@ SCHEMA = {
         "const char *": "model_key name",
         "int": "level hp str sta dex hr er armor atk_min atk_max reattack_ms xp scan "
         "npc_atk_bp pc_def_bp pc_atk_bp npc_def_bp gold_min gold_max max_item random_opts correction unowned "
-        "kind_once",
+        "kind_once fly_by_attack",
         "float": "speed radius scale attack_range",
     },
     "Spawn": {"int": "spec count rgn_time seconds attack_count", "float": "x y z xmin zmin xmax zmax angle"},
@@ -605,6 +605,8 @@ def prepare_play(pack, selection):
                 "unowned": int(drop["rank"] == "RANK_SUPER" or symbol in ("MI_DEMIAN5", "MI_KEAKOON5", "MI_MUFFRIN5")),
                 # a RANK_SUPER mover stops after its first DropKind drop (Mover.cpp:8068-8072)
                 "kind_once": int(drop["rank"] == "RANK_SUPER"),
+                # CanFlyByAttack: a walking mover outside RANK_SUPER, RANK_MATERIAL and RANK_MIDBOSS (MoverAttack.cpp:141-154)
+                "fly_by_attack": int(m["dwClass"] not in ("RANK_SUPER", "RANK_MATERIAL", "RANK_MIDBOSS")),
             }
         )
         add_clips(key, MOTIONS)
@@ -685,6 +687,9 @@ def prepare_play(pack, selection):
             level_row, _, _ = _row(ranks, "skillRank", next_id)
             if level_row["dwName"] != skill or level_row["dwSkillLvl"] != rows["SkillRank"][-1]["rank"] + 1:
                 break
+        # a learned level without its row would fall back to the first (combat.h): every level to ExpertMax is here
+        learned = [r["rank"] for r in rows["SkillRank"] if r["skill"] == sid["id"]]
+        _need(learned == list(range(1, _count(s["ExpertMax"]) + 1)), f"{skill}: rank rows short of ExpertMax")
         return motion
 
     vagrant = None

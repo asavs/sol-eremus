@@ -117,6 +117,10 @@ static void ff_town_refused(FlyffRuntime *s, u32 tid, i32 op) {
                  : tid == FF_TID_PRIORITY      ? "Another player has priority on this item."
                  : tid == FF_TID_HAND          ? "This weapon cannot attack yet."
                  : tid == FF_TID_REQFP         ? (CString)ff_skill_reqfp_text
+                 : tid == FF_TID_BLOCKTARGETING ? (CString)ff_skill_block_text
+                 : tid == FF_TID_RESKILLPOINT  ? (CString)ff_skill_points_text
+                 // DoUseSkill's AddText of a raw string, never looked up in textClient (MoverSkill.cpp:638-646)
+                 : tid == FF_TID_SKILLLEVEL1   ? "SkillLevel1 "
                                                : NULL;
   if (text) ff_hud_message(&s->hud, &s->play, text);
 }
@@ -204,36 +208,45 @@ static b32 ff_town_predicted(FlyffRuntime *s, FfMotion *m) {
   return true;
 }
 
+static b32 ff_town_ask_stop(void *asks) { return ff_town_ask(asks, FF_REQ_SKILL_STOP, 0, 0, 0, 0) != 0; }
+
 // main lane, before the netcode samples input: the owned avatar's input, then what the server says it holds
 // the Action Slot as the server holds it: the HUD draws its slots and points, and an edit, a start or a stop of it is
 // a request (OnSkillTaskBar, OnUseSkill's SUT_QUEUESTART, OnEndSkillQueue)
 static void ff_town_client_bar(FlyffRuntime *s) {
   FfPlayHud *hud = &s->hud;
+  FfPlay *p = &s->play;
   const FfSkillBar *bar = &s->seen.said.skill_bar;
   if (hud->bar_dirty) {
     u32 packed = 0;
     b32 jobs = true;
-    for (i32 i = 0; i < hud->count; ++i) {
-      u32 job = ff_town_job_of_slot(hud->queue[i]);
+    for (i32 i = 0; i < hud->draft_count; ++i) {
+      u32 job = ff_town_job_of_slot(hud->draft[i]);
       jobs = jobs && job, packed |= job << (3 * i);
     }
-    if (!jobs) ff_hud_message(hud, &s->play, "The action slot accepts Vagrant skills.");
+    if (!jobs) ff_hud_message(hud, p, "The action slot accepts Vagrant skills.");
     if (!jobs || ff_town_ask(&s->asks, FF_REQ_SKILL_BAR, packed, 0, 0, 0)) hud->bar_dirty = false;
   }
-  if (!hud->bar_dirty && !ff_town_asking(&s->asks, FF_REQ_SKILL_BAR)) {
-    hud->count = 0;
-    for (i32 i = 0; i < FF_TOWN_ACTION_SLOTS && bar->slot[i]; ++i) hud->queue[hud->count++] = ff_town_slot_of_job(bar->slot[i]);
-  }
+  hud->drafting = hud->bar_dirty || ff_town_asking(&s->asks, FF_REQ_SKILL_BAR);
+  hud->count = 0;
+  for (i32 i = 0; i < FF_TOWN_ACTION_SLOTS && bar->slot[i]; ++i) hud->queue[hud->count++] = ff_town_slot_of_job(bar->slot[i]);
   hud->action_point = bar->action_point;
-  hud->running = bar->queue >= 0;
-  if (hud->stop && bar->queue >= 0) ff_town_ask(&s->asks, FF_REQ_SKILL_STOP, 0, 0, 0, 0);
-  if (hud->stop) s->play.queue_slot = 0;
-  hud->stop = false;
+  ff_hud_remote_intent(hud, p, bar->queue >= 0, s->seen.attack_request != 0, ff_town_ask_stop, &s->asks);
+  // the server runs each later slot from where the avatar stands: out of the skill's reach it follows the target
+  // until the server's arrival test starts it (MoverMsg.cpp:389-419, MoverMove.cpp:279-325)
+  if (bar->queue >= 0 && bar->approach && !hud->halting && !hud->stop && p->cmd_target < 0 && p->hp > 0 &&
+      bar->target < p->count && p->mobs[bar->target].serial == bar->serial && ff_play_targetable(&p->mobs[bar->target])) {
+    p->cmd = FF_PLAY_FOLLOW, p->cmd_target = (i32)bar->target, p->cmd_serial = bar->serial;
+    p->dest_slot = ff_town_slot_of_job(bar->slot[bar->queue]);
+  }
   if (!hud->launch) return;
   hud->launch = false;
   // the approach runs as the slot's own shortcut, and its request is the one that starts the bar
-  if (bar->queue < 0 && hud->count && ff_play_use(&s->play, hud->queue[0])) s->play.queue_slot = hud->queue[0];
-  else ff_hud_message(hud, &s->play, "Action unavailable: check target, skill and resources.");
+  if (bar->queue < 0 && hud->count && ff_play_use(p, hud->queue[0])) p->queue_slot = hud->queue[0];
+  else {
+    hud->intent = false;
+    ff_hud_message(hud, p, "Action unavailable: check target, skill and resources.");
+  }
 }
 
 static void ff_town_client(FlyffRuntime *s) {

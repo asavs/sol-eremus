@@ -16,6 +16,9 @@ typedef struct {
   FfPlayBuffs buffs;
   b32 character_open, skill_open;
   FfTownAsks *asks; // spending goes to the server, which answers with the character
+  i32 place;        // a skill icon double-clicked for the Action Slot: its job skill + 1
+  i32 click_icon;   // the icon the last click focused, + 1
+  f32 time, click_time;
 } FfBuild;
 
 static const char *const ff_build_stat_names[FF_STAT_COUNT] = {"STR", "STA", "DEX", "INT"};
@@ -123,6 +126,11 @@ static b32 ff_build_click(FfBuild *b, FfApplets *a, FfPlay *p, f32 x, f32 y) {
     if (ff_build_hit(ff_build_skill_icon(f, id, i), x, y)) {
       b32 ok = ff_skills_select(sk, p, i);
       log_info("Flaris: skill icon % %", fmt_cstr(ff_job_skills[i].symbol), fmt_cstr(ok ? "focused" : "refused"));
+      // a second click within the double-click time puts it in the Action Slot (OnLButtonDblClk, WndField.cpp:8337-8346)
+      b32 twice = b->click_icon == i + 1 && b->time - b->click_time < 0.5f;
+      if (ok && twice) b->place = i + 1;
+      b->click_icon = twice ? 0 : i + 1;
+      b->click_time = b->time;
       return true;
     }
   b32 close = ff_build_hit(ff_applet_close_rect(f), x, y);
@@ -147,6 +155,7 @@ static b32 ff_build_click(FfBuild *b, FfApplets *a, FfPlay *p, f32 x, f32 y) {
 
 // per frame, before the applets take input: window open edges reset the staging, closed dialogs answer no
 static void ff_build_input(FfBuild *b, FfApplets *a, FfPlay *p, InputSystem *in, f32 dt, b32 clicks) {
+  b->time += dt;
   if (!p->remote) ff_buffs_tick(&b->buffs, p, dt);
   b32 character = ff_applet_find_open(a, ff_build_window("APP_CHARACTER3"), NULL) >= 0;
   b32 skill = ff_applet_find_open(a, ff_build_window("APP_SKILL3"), NULL) >= 0;

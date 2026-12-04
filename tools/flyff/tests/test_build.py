@@ -67,15 +67,21 @@ class BuildPack:
             ("server", "propSkill.txt.txt"): table("locale", {"strings": names}),
             ("client", "defineText.h"): table("definitions", {"symbols": {"TID_GAME_NPCBUFF_LEVELLIMIT": 3573,
                                                                           "TID_GAME_NPCBUFF_FAILED": 3500,
-                                                                          "TID_GAME_REQFP": 615}}),
+                                                                          "TID_GAME_REQFP": 615,
+                                                                          "TID_GAME_BLOCKTARGETING": 2069,
+                                                                          "TID_RESKILLPOINT_ERROR": 3001}}),
             ("client", "textClient.inc"): table("resourceDeclarations", {"tokens": [
                 "TID_GAME_NPCBUFF_FAILED", "0xffffffff", "{", "IDS_TEXTCLIENT_INC_003500", "}",
                 "TID_GAME_NPCBUFF_LEVELLIMIT", "0xffffffff", "{", "IDS_TEXTCLIENT_INC_003573", "}",
-                "TID_GAME_REQFP", "0xffff0000", "{", "IDS_TEXTCLIENT_INC_000169", "}"]}),
+                "TID_GAME_REQFP", "0xffff0000", "{", "IDS_TEXTCLIENT_INC_000169", "}",
+                "TID_GAME_BLOCKTARGETING", "0xffff0000", "{", "IDS_TEXTCLIENT_INC_002069", "}",
+                "TID_RESKILLPOINT_ERROR", "0xffff0000", "{", "IDS_TEXTCLIENT_INC_003001", "}"]}),
             ("client", "textClient.txt.txt"): table("locale", {"strings": {
                 "IDS_TEXTCLIENT_INC_003500": "You cannot use %s right now.",
                 "IDS_TEXTCLIENT_INC_003573": "Only level %s~%s character can get buffs.",
-                "IDS_TEXTCLIENT_INC_000169": "Not enough FP."}}),
+                "IDS_TEXTCLIENT_INC_000169": "Not enough FP.",
+                "IDS_TEXTCLIENT_INC_002069": "Blocked.",
+                "IDS_TEXTCLIENT_INC_003001": "Skill points error."}}),
         }
 
 
