@@ -1122,6 +1122,13 @@ ecs_system(ff_town_stride, EcsIn(FfInput), EcsInOut(FfBody), EcsInOut(FfStride),
     keys.clear = (in->keys & FF_KEY_CLEAR) != 0;
     const FfBuffs *buffs = ecs_sys_get_component(FfBuffs, i);
     f32 speed = ff_town_run_speed(buffs);
+    // ProcessAniSpeed: a running ATKn advances at this tick's GetAttackSpeed, cursor, pause and markers kept
+    // (Mover.cpp:3084-3097, 3862)
+    if (w.active && !w.skill && t->clip) {
+      FfFighter f = ff_town_gear_fighter(ecs_sys_get_component(FfCharacter, i), ecs_sys_get_component(FfProgress, i),
+                                         ecs_sys_get_component(FfGear, i), buffs);
+      w.step = ff_swing_rate(ff_motion_defs[t->clip - 1].rate, ff_combat_attack_speed(&f));
+    }
     for (u32 s = 0; s < steps; ++s) {
       ff_motion_process(&m, speed, &ff_motion_world);
       m.died = m.blocked = false;
@@ -1922,11 +1929,11 @@ static void ff_town_schedule(EcsWorld *w, b32 server) {
     ecs_schedule_single(w, ff_town_claim);  // claim each saved character once
     ecs_schedule_single(w, ff_town_mobs);   // advance the shared spawn waves
     ecs_schedule_single(w, ff_town_ground); // expire the ground registry before pickups
+    ecs_schedule(w, ff_town_buffs);         // ProcessBuff before the mover and the swing clock (Mover.cpp:3786-3807)
   }
   ecs_schedule(w, ff_town_stride);
   if (!server) return;
   ecs_schedule(w, ff_town_arrival);
-  ecs_schedule(w, ff_town_buffs); // expire and death before this tick's requests
   ecs_schedule_single(w, ff_town_markers); // append reached markers in order before a request can change its target
   ecs_schedule(w, ff_town_requests);
   ecs_schedule_single(w, ff_town_pickups); // award each ground entity to only one claimant

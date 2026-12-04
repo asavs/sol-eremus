@@ -324,9 +324,11 @@ enum { FF_SWING_IDLE, FF_SWING_RUNNING, FF_SWING_RELEASED };
 
 // CModel::SetMotion keeps the clip's rate to three decimals (ModelObject.cpp:579-582) and InitAnimate starts the old
 // frame at -1 (Model.h:125-134)
+static f32 ff_swing_rate(f32 rate, f32 speed) { return (f32)(i32)(rate * 1000.0f) / 1000.0f * speed; }
+
 static FfSwing ff_swing_start(const FfMotionMark *marks, u32 mark_count, i32 frames, f32 rate, f32 speed, b32 skill) {
   return (FfSwing){.active = true, .skill = skill, .old = -1, .fired = -1, .last = (f32)(frames - 1),
-                   .step = (f32)(i32)(rate * 1000.0f) / 1000.0f * speed, .marks = marks, .mark_count = mark_count};
+                   .step = ff_swing_rate(rate, speed), .marks = marks, .mark_count = mark_count};
 }
 
 // CModel::FrameMove: no advance while paused; a one-play clip stops on its last key with the end flag set
