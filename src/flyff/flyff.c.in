@@ -384,7 +384,7 @@ static void scene_step(FlyffRuntime *s, AppMemory *memory) {
   ff_build_input(&s->build, &s->applets, &s->play, in, memory->dt, !play_blocked && !tutorial_over);
   if (s->build.place) ff_hud_place(&s->hud, &s->play, ff_town_slot_of_job(s->build.place));
   s->build.place = 0;
-  ff_party_ui_input(&s->party, &s->applets, &s->seen.said.party, in, &s->asks, cw, ch);
+  ff_party_ui_input(&s->party, &s->applets, &s->seen.said.party, in, &s->asks, cw, ch, party_box);
   ff_item_ui_frame(&s->items, &s->applets, &s->play, &s->hud, &view, in, cw, ch, memory->dt,
                    ff_item_ui_presses(&memory->input_events), !play_blocked || funds_box, play_blocked, tutorial_over,
                    item_keys || party_box);

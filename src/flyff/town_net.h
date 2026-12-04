@@ -376,6 +376,7 @@ typedef struct FfParty {
   u32 share_item, share_exp;
   u32 invite_from; // the inviting leader's roster slot + 1, 0 when no invite waits
   i32 invite_level, invite_job;
+  u32 invite_seq; // counts the invites this character has been sent: which one waits, so a client can always answer it
 } FfParty;
 
 // who a character is to every viewer: its roster slot + 1, the id a party request names (m_idPlayer)

@@ -79,19 +79,21 @@ static FfAppletRect ff_party_no_rect(FfAppletRect c) { return ff_applet_at(c, 16
 
 // ---------- input ----------
 
-// the confirm takes Yes/No by click, Enter or Escape and spends every click while it shows; on the party window a click
-// is spent only by a party control, so its title bar still closes and drags it
+// the confirm takes Yes/No by click, Enter or Escape on a frame that began with it owning the input (held), and spends
+// every click while it shows; on the party window a click is spent only by a party control, so its title bar still
+// closes and drags it
 static void ff_party_ui_input(FfPartyUi *u, const FfApplets *a, const FfParty *v, InputSystem *in, FfTownAsks *asks, f32 w,
-                              f32 h) {
+                              f32 h, b32 held) {
   if (!u->online) return;
   f32 x = in->mouse_pos.x, y = in->mouse_pos.y;
   b32 click = in->buttons[MOUSE_LEFT].pressed_this_frame;
-  if (ff_party_ui_holds(u, v)) {
+  if (held || ff_party_ui_holds(u, v)) {
     FfAppletRect c = ff_party_confirm_rect(w, h);
     b32 yes = in->buttons[KEY_ENTER].pressed_this_frame || (click && ff_applet_inside(ff_party_yes_rect(c), x, y));
     b32 no = in->buttons[KEY_ESCAPE].pressed_this_frame || (click && ff_applet_inside(ff_party_no_rect(c), x, y));
-    if (yes || no) ff_party_confirm_answer(&u->confirm, v, asks, yes);
-    in->buttons[MOUSE_LEFT].pressed_this_frame = false;
+    u32 answer = ff_party_confirm_key(&u->confirm, v, held, yes, no);
+    if (answer) ff_party_confirm_answer(&u->confirm, v, asks, answer == 1);
+    if (held) in->buttons[MOUSE_LEFT].pressed_this_frame = false;
     return;
   }
   if (!click) return;
@@ -129,7 +131,6 @@ static void ff_party_note(FfPartyUi *u, FfPlayHud *hud, const FfPlay *p, String 
 // a party feed entry as the v15 client words it (DPClient.cpp:4338-4481, 4531-4582, 4929-4941; TID_GAME_REAPITEM)
 static void ff_party_said(FfPartyUi *u, FfPlayHud *hud, const FfPlay *p, u32 kind, u32 a, i32 b) {
   if (kind != FF_FEED_PARTY && kind != FF_FEED_REAP_FROM) return;
-  ff_party_confirm_said(&u->confirm, kind, a, b);
   TempAllocator ta = tctx_temp_allocator_begin(NULL);
   Allocator *al = &ta.allocator;
   String who = ff_party_name(al, (u32)b), text = {0};

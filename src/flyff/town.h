@@ -1634,7 +1634,8 @@ static void ff_party_tell_all(EcsWorld *w, const FfPartyRow *r, u32 event, i32 b
 // AddPartyMember(NULL…): the character's view holds no party; an invite waiting on it stays
 static void ff_party_unview(EcsWorld *w, EcsEntity e) {
   FfParty *v = ff_party_live(w, e) ? ecs_component_get_mut(w, e, FfParty) : NULL;
-  if (v) *v = (FfParty){.invite_from = v->invite_from, .invite_level = v->invite_level, .invite_job = v->invite_job};
+  if (v) *v = (FfParty){.invite_from = v->invite_from, .invite_level = v->invite_level, .invite_job = v->invite_job,
+                        .invite_seq = v->invite_seq};
 }
 
 // CParty::Serialize to every member online (party.cpp:169-223), each one's level and job as last seen
@@ -1653,7 +1654,7 @@ static void ff_party_publish(EcsWorld *w, FfPartyRow *r) {
     // a member back this tick whose avatar the world has not made yet takes the view on a later tick
     unborn |= r->avatar[i] && !v;
     if (!v) continue;
-    view.me = r->member[i], view.invite_from = v->invite_from, view.invite_level = v->invite_level;
+    view.me = r->member[i], view.invite_from = v->invite_from, view.invite_level = v->invite_level, view.invite_seq = v->invite_seq;
     view.invite_job = v->invite_job;
     *v = view;
   }
@@ -1727,24 +1728,28 @@ static void ff_party_back(EcsWorld *w, FfParties *ps, u32 slot, EcsEntity e) {
 
 // the regular party requests in the core's order (DPSrvr.cpp:9787-9840; DPCacheSrvr.cpp:720-1102). A refusal v15 sends
 // the requester comes back as its own; one it sends the leader lands in the leader's feed; "silent" changes nothing
-// client: the invite confirm (CWndPartyConfirm, DPClient.cpp:4483-4518): each INVITED the server sends opens it for that
-// leader, one answer closes it, and it shows only while the server's view still holds that leader's invite
+// client: the invite confirm (CWndPartyConfirm, DPClient.cpp:4483-4518) for the invite the server's view holds: it shows
+// until this client answers that invite, so a pending invite shows on the first snapshot and a new one from the same
+// leader shows again, with no feed entry needed
 typedef struct {
-  u32 from; // the inviting leader's roster slot + 1
-  b32 open;
+  u32 answered; // the invite_seq this client last answered
 } FfPartyConfirm;
 
-static void ff_party_confirm_said(FfPartyConfirm *c, u32 kind, u32 a, i32 b) {
-  if (kind == FF_FEED_PARTY && a == FF_PARTY_INVITED) c->from = (u32)b, c->open = true;
+static b32 ff_party_confirming(const FfPartyConfirm *c, const FfParty *v) {
+  return v->invite_from && v->invite_seq != c->answered;
 }
 
-static b32 ff_party_confirming(const FfPartyConfirm *c, const FfParty *v) {
-  return c->open && v->invite_from && v->invite_from == c->from;
+// a frame's answer to the confirm, 1 YES and 2 NO: only a frame that began with the confirm owning the input takes one,
+// so the keys and click of the frame it arrives in stay with whoever owned them then
+static u32 ff_party_confirm_key(const FfPartyConfirm *c, const FfParty *v, b32 held, b32 yes, b32 no) {
+  if (!held || !ff_party_confirming(c, v)) return 0;
+  return yes ? 1u : no ? 2u : 0u;
 }
 
 // YES joins, NO declines with reason 0 (WndParty.cpp CWndPartyConfirm::OnChildNotify)
 static void ff_party_confirm_answer(FfPartyConfirm *c, const FfParty *v, FfTownAsks *asks, b32 yes) {
-  if (ff_party_confirming(c, v) && ff_town_ask(asks, yes ? FF_REQ_PARTY_ACCEPT : FF_REQ_PARTY_DECLINE, 0, 0, 0, 0)) c->open = false;
+  if (ff_party_confirming(c, v) && ff_town_ask(asks, yes ? FF_REQ_PARTY_ACCEPT : FF_REQ_PARTY_DECLINE, 0, 0, 0, 0))
+    c->answered = v->invite_seq;
 }
 
 #define FF_PARTY_BATTLE_TICKS 600u // attack mode's 150 world frames at 15 a second, as ticks (spec 04 §9)
@@ -1768,7 +1773,7 @@ static u32 ff_party_request(EcsWorld *w, FfParties *ps, EcsEntity self, const Ff
     FfParty *invited = ecs_component_get_mut(w, to, FfParty);
     if (invited->invite_from) return 0;
     const FfCharacter *c = ecs_component_get(w, self, FfCharacter);
-    invited->invite_from = me, invited->invite_level = c->level, invited->invite_job = c->job;
+    invited->invite_from = me, invited->invite_level = c->level, invited->invite_job = c->job, ++invited->invite_seq;
     ff_party_tell(w, to, FF_FEED_PARTY, FF_PARTY_INVITED, (i32)me);
     return 0;
   }
