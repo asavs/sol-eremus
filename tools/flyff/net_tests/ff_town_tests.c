@@ -52,6 +52,7 @@ typedef struct FtClient {
   b32 modified;   // a modified client: it never sends the bank's close on a move (ff_town_client_bank)
   u32 closes;     // the bank closes ff_town_client_bank has queued
   u32 repress;    // input ticks left on which it presses its waiting request again under the same sequence
+  b32 leave_bank; // its bank window closed this frame (FfItemUi.bank_closing)
 } FtClient;
 
 typedef struct FtSim {
@@ -241,7 +242,8 @@ hz_internal void ft_client_frame(FtSim *s, u32 k) {
       v3 pos = ecs_component_get(c->w, own, FfBody)->pos;
       if (c->modified) c->view.bank_at = pos;
       u32 close = c->view.bank_close;
-      if (!c->modified) ff_town_client_bank(&c->view, &c->asks, pos);
+      if (!c->modified) ff_town_client_bank(&c->view, &c->asks, pos, c->leave_bank);
+      c->leave_bank = false;
       c->closes += !close && c->view.bank_close;
       NetTick written = c->view.input_tick;
       b32 sent = c->asks.sent;
@@ -1526,6 +1528,7 @@ hz_internal void ft_bank_unchanged(FtSim *s, u32 k, const FtBankState *was, u32 
   test_check_true(a->bank_pin == was->pin && a->bank_npc == was->npc);
   u32 at = (f->seq - 1) % FF_TOWN_FEED;
   test_check_true(f->seq == was->feed + 1 && f->kind[at] == FF_FEED_REFUSED && f->a[at] == tid && f->b[at] == (i32)op);
+  test_check_true(f->req[at] == FT_SERVER(s, k, FfAvatar)->applied && FT_CLIENT(s, k, FfFeed)->req[at] == f->req[at]);
 }
 
 // every lane: one request that must change nothing but the feed
@@ -4641,6 +4644,29 @@ void test_ff_town_bank_reach(void) {
     v3 d = v3_sub(FT_SERVER(s, 0, FfBody)->pos, ff_npcs[banker].position);
     test_check_true(v3_dot(d, d) < 16.0f && s->c[0].closes == 1 && !s->c[0].asks.count);
     test_check_true(FT_SERVER(s, 0, FfAvatar)->applied == ff_town_next_seq(last) && !s->c[0].view.bank_leave);
+    ft_bank_open_is(s, 0, 0);
+  }
+  lane_sync();
+  // 23c. standing still, the bank window closes (the inventory closed it: FfItemUi.bank_closing) on a frame the queue is
+  // full: the close takes the same retried path, and is sent once
+  ft_pin_ask(s, 0, FF_REQ_BANK_OPEN, B, 0);
+  if (is_main_thread()) {
+    ft_bank_open_is(s, 0, B + 1);
+    s->drop_snapshots = true, s->c[0].closes = 0;
+    while (s->c[0].asks.count < ARRAY_SIZE(s->c[0].asks.op)) last = ff_town_ask(&s->c[0].asks, FF_REQ_BANK_PENYA, B, 1, 1, 0);
+    s->c[0].leave_bank = true;
+  }
+  lane_sync();
+  ft_run(s, 10);
+  if (is_main_thread()) {
+    test_check_true(s->c[0].view.bank_leave && !s->c[0].view.bank_close && !s->c[0].leave_bank);
+    test_check_true(FT_SERVER(s, 0, FfBank)->open == B + 1);
+    s->drop_snapshots = false;
+  }
+  lane_sync();
+  ft_run(s, 240);
+  if (is_main_thread()) {
+    test_check_true(s->c[0].closes == 1 && !s->c[0].asks.count && FT_SERVER(s, 0, FfAvatar)->applied == ff_town_next_seq(last));
     ft_bank_open_is(s, 0, 0);
   }
   lane_sync();

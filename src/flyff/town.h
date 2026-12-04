@@ -664,7 +664,7 @@ static b32 ff_town_quests_store(const FfQuests *q, FfQuestLog *l) {
 
 static void ff_town_feed(FfFeed *f, u32 kind, u32 a, i32 b) {
   u32 at = f->seq % FF_TOWN_FEED;
-  f->kind[at] = kind, f->a[at] = a, f->b[at] = b;
+  f->kind[at] = kind, f->a[at] = a, f->b[at] = b, f->req[at] = 0;
   ++f->seq;
 }
 
@@ -1758,7 +1758,9 @@ ecs_system(ff_town_requests, EcsIn(FfInput), EcsInOut(FfAvatar), EcsInOut(FfBody
     if (in->op == FF_REQ_PICKUP || !ff_town_requested(in, ecs_sys_get_component(FfAvatar, i)->applied)) continue;
     FfTownCtx x = {.p = FF_TOWN_PARTS_OF(i), .world = it->world, .self = it->entities[i], .now = now, .tick = tick,
                    .mobs = ecs_sys_get_resource(FfTownMobs), .stride = ecs_sys_get_component_mut(FfStride, i)};
+    u32 from = x.p.feed->seq;
     ff_town_ack(x.p.avatar, x.p.feed, in, ff_town_request(&x, in));
+    for (u32 n = from; n != x.p.feed->seq; ++n) x.p.feed->req[n % FF_TOWN_FEED] = in->seq;
   }
 }
 

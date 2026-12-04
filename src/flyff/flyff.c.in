@@ -273,6 +273,7 @@ static void scene_step(FlyffRuntime *s, AppMemory *memory) {
   ++s->tut_report;
   __typeof__(in->buttons) typed_keys;
   b32 typing = funds_box || s->applets.typing || s->items.typing;
+  b32 item_keys = ff_item_ui_holds_keys(&s->items, &s->applets); // before ff_town_client can close an editor
   if (typing) {
     memcpy(typed_keys, in->buttons, sizeof typed_keys);
     memset(in->buttons, 0, sizeof in->buttons);
@@ -378,7 +379,8 @@ static void scene_step(FlyffRuntime *s, AppMemory *memory) {
   FfAppletView view = ff_applet_view(s);
   ff_build_input(&s->build, &s->applets, &s->play, in, memory->dt, !play_blocked && !tutorial_over);
   ff_item_ui_frame(&s->items, &s->applets, &s->play, &s->hud, &view, in, cw, ch, memory->dt,
-                   ff_item_ui_presses(&memory->input_events), !play_blocked || funds_box, play_blocked, tutorial_over);
+                   ff_item_ui_presses(&memory->input_events), !play_blocked || funds_box, play_blocked, tutorial_over,
+                   item_keys);
   const FfGuideStep *gstep = ff_tut_step(&s->tutorial);
   v3 juria_at;
   if (gstep && gstep->condition == 7 && gstep->input == (i32)ff_guide_bank.window && s->tut_report % 5 == 0 &&

@@ -197,6 +197,7 @@ typedef struct FfFeed {
   u32 kind[FF_TOWN_FEED];
   u32 a[FF_TOWN_FEED];
   i32 b[FF_TOWN_FEED];
+  u32 req[FF_TOWN_FEED]; // the request sequence an entry answers, 0 for one no request made
 } FfFeed;
 
 // where the avatar stands and faces: the server's motion step moves it, its owner predicts it

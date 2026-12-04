@@ -253,7 +253,8 @@ static void ff_town_client(FlyffRuntime *s) {
     }
   }
   ff_town_client_combat(&s->seen, &s->asks, &s->play, &s->interact);
-  if (ff_town_client_bank(&s->seen, &s->asks, body->pos)) ff_item_ui_moved(&s->items, &s->applets);
+  if (ff_town_client_bank(&s->seen, &s->asks, body->pos, s->items.bank_closing)) ff_item_ui_moved(&s->items, &s->applets);
+  s->items.bank_closing = false;
   ff_town_client_input(&s->seen, &s->asks, in, netcode_client_input_tick(netcode_client(s->net)));
   f32 fraction = 0;
   s->play.server_time = (f32)netcode_client_server_tick(netcode_client(s->net), &fraction) / 60.0f;
@@ -281,7 +282,7 @@ static void ff_town_client(FlyffRuntime *s) {
       refused = true;
       ff_town_refused(s, feed->a[at], feed->b[at]);
     }
-    ff_item_ui_bank_said(&s->items, &s->applets, feed->kind[at], feed->a[at], feed->b[at]);
+    ff_item_ui_bank_said(&s->items, &s->applets, feed->kind[at], feed->a[at], feed->b[at], feed->req[at]);
     if (feed->kind[at] == FF_FEED_QUEST)
       log_info("Flaris: server quest % state %", fmt_u32(feed->a[at]), fmt_i32(feed->b[at]));
     if (feed->kind[at] == FF_FEED_BUFF) log_info("Flaris: npc buff % level % landed", fmt_u32(feed->a[at]), fmt_i32(feed->b[at]));

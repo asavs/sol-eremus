@@ -139,12 +139,30 @@ static void shop(void) {
 
 static b32 is_open(const FfApplets *a, i32 id) { return ff_applet_find_open(a, id, NULL) >= 0; }
 
-// one frame through the app's window dispatch (ff_item_ui_frame: the item windows, then the applets and chat); an open
-// message box blocks the applets as flyff.c.in's funds_box does
-static void ui_frame(FfItemUi *u, FfApplets *a, InputSystem *in, u32 presses) {
+// one app frame in flyff.c.in's order: which editor held the keys as it began (ff_item_ui_holds_keys), then the
+// snapshot's handling (step, as ff_town_client runs it), then the window dispatch (ff_item_ui_frame: the item windows,
+// then the applets and chat); an open message box blocks the applets as funds_box does
+static void app_frame(FfItemUi *u, FfApplets *a, InputSystem *in, u32 presses, void (*step)(FfItemUi *, FfApplets *)) {
   FfPlay p = {.hp=230};
   FfPlayHud hud = {0};
-  ff_item_ui_frame(u,a,&p,&hud,NULL,in,1280,720,.1f,presses,true,is_open(a,FF_APP_MESSAGEBOX),false);
+  b32 held = ff_item_ui_holds_keys(u,a), blocked = is_open(a,FF_APP_MESSAGEBOX);
+  if (step) step(u,a);
+  ff_item_ui_frame(u,a,&p,&hud,NULL,in,1280,720,.1f,presses,true,blocked,false,held);
+}
+
+static void ui_frame(FfItemUi *u, FfApplets *a, InputSystem *in, u32 presses) { app_frame(u,a,in,presses,NULL); }
+
+// snapshot steps: the avatar moved (ff_town_client_bank), the session opened (ff_item_ui_bank)
+static void step_moved(FfItemUi *u, FfApplets *a) { ff_item_ui_moved(u,a); ff_item_ui_bank(u,a,0,true); }
+static void step_opened(FfItemUi *u, FfApplets *a) { ff_item_ui_bank(u,a,1,true); }
+
+// Enter, the inventory's hotkey and a character on the frame a snapshot step closes the editor
+static void dismissed(FfItemUi *u, FfApplets *a, void (*step)(FfItemUi *, FfApplets *)) {
+  InputSystem in = frame(KEY_ENTER);
+  in.buttons[KEY_I].pressed_this_frame = true;
+  in.mouse_pos = (v2){-100,-100};
+  in.chars[in.chars_len++] = 'i';
+  app_frame(u,a,&in,0,step);
 }
 
 // the characters typed this frame, then Enter when asked, the mouse over no window
@@ -227,6 +245,10 @@ static void bank(void) {
   set_pin(&u,&a,"12a34","12a34");
   assert(is_open(&a,FF_APP_MESSAGEBOX) && !strcmp(u.message,FF_ITEM_PIN_DIGITS) && asks.count==0);
   bank_key(&u,&a,KEY_ENTER);
+  // a good new PIN with no confirmation is not sent either (:633-634: all three need four characters)
+  set_pin(&u,&a,"1234","");
+  assert(is_open(&a,FF_APP_MESSAGEBOX) && !strcmp(u.message,FF_ITEM_PIN_DIGITS) && asks.count==0 && !u.pin[1][0]);
+  bank_key(&u,&a,KEY_ENTER);
   // the new PIN typed twice differently: TID_DIAG_0022 clears those two and keeps the old (:664-668)
   set_pin(&u,&a,"1234","4321");
   assert(!strcmp(u.message,FF_ITEM_PIN_DIFFERENT) && asks.count==0 && !strcmp(u.pin[0],"0000") && !u.pin[1][0] &&
@@ -249,7 +271,7 @@ static void bank(void) {
   bank_key(&u,&a,KEY_ENTER);
   assert(asks.count==2 && asks.op==FF_REQ_BANK_PIN && asks.b==1234);
   // AddChangeBankPass(1) asks for the PIN (DPClient.cpp:3038-3043)
-  ff_item_ui_bank_said(&u,&a,FF_FEED_BANK_PIN,FF_TOWN_BANK_ASK_PIN,FF_REQ_BANK_PIN);
+  ff_item_ui_bank_said(&u,&a,FF_FEED_BANK_PIN,FF_TOWN_BANK_ASK_PIN,FF_REQ_BANK_PIN,asks.count);
   assert(is_open(&a,FF_APP_CONFIRM_BANK) && !is_open(&a,FF_APP_BANK_PASSWORD) && !is_open(&a,FF_APP_MESSAGEBOX));
   // the confirm right after the set: malformed entries send nothing (:473-510)
   bank_keys(&u,&a,"12345",true);
@@ -267,7 +289,7 @@ static void bank(void) {
   bank_key(&u,&a,KEY_ENTER);
   assert(asks.count==4 && asks.op==FF_REQ_BANK_OPEN && asks.b==1234);
   // AddconfirmBankPass(0) reopens the PIN prompt with TID_DIAG_0028 (:3072-3078)
-  ff_item_ui_bank_said(&u,&a,FF_FEED_REFUSED,FF_TOWN_BANK_ASK_PIN,FF_REQ_BANK_OPEN);
+  ff_item_ui_bank_said(&u,&a,FF_FEED_REFUSED,FF_TOWN_BANK_ASK_PIN,FF_REQ_BANK_OPEN,asks.count);
   assert(is_open(&a,FF_APP_CONFIRM_BANK) && is_open(&a,FF_APP_MESSAGEBOX) && !strcmp(u.message,FF_ITEM_PIN_WRONG));
   bank_key(&u,&a,KEY_ENTER);
   // the banker's menu again with a PIN form up keeps the form and says BANKSTILLUSING (WndWorld.cpp:5488-5499)
@@ -279,6 +301,19 @@ static void bank(void) {
   // WIDC_CHANGE_PASS opens APP_BANK_PASSWORD with flag 1: the old PIN is typed (:513-519)
   bank_click(&u,&a,FF_APP_CONFIRM_BANK,"WIDC_CHANGE_PASS");
   assert(is_open(&a,FF_APP_BANK_PASSWORD) && !is_open(&a,FF_APP_CONFIRM_BANK) && u.pin_change && u.pin_field==0 && !u.pin[0][0]);
+  // a good old and new PIN with a confirmation of 0, 3, 5 or 7 characters: TID_DIAG_0025, all three reset, nothing sent
+  static const char *const confirms[4] = {"", "567", "56789", "5678567"};
+  for (u32 i = 0; i < 4; ++i) {
+    bank_click(&u,&a,FF_APP_BANK_PASSWORD,"WIDC_EDIT1");
+    bank_keys(&u,&a,"1111",false);
+    bank_click(&u,&a,FF_APP_BANK_PASSWORD,"WIDC_EDIT2");
+    bank_keys(&u,&a,"5678",false);
+    bank_click(&u,&a,FF_APP_BANK_PASSWORD,"WIDC_EDIT3");
+    bank_keys(&u,&a,confirms[i],true);
+    assert(!strcmp(u.message,FF_ITEM_PIN_DIGITS) && asks.count==4 && !u.pin[0][0] && !u.pin[1][0] && !u.pin[2][0]);
+    bank_key(&u,&a,KEY_ENTER);
+  }
+  assert(u.pin_field==0);
   bank_keys(&u,&a,"1111",false);
   bank_click(&u,&a,FF_APP_BANK_PASSWORD,"WIDC_EDIT2");
   bank_keys(&u,&a,"5678",false);
@@ -292,7 +327,7 @@ static void bank(void) {
   bank_keys(&u,&a,"5678",true);
   assert(asks.count==5 && asks.op==FF_REQ_BANK_PIN && asks.a==1111 && asks.b==5678);
   // AddChangeBankPass(0) reopens the change with TID_DIAG_0028 (:3044-3052)
-  ff_item_ui_bank_said(&u,&a,FF_FEED_REFUSED,FF_TOWN_BANK_ASK_CHANGE,FF_REQ_BANK_PIN);
+  ff_item_ui_bank_said(&u,&a,FF_FEED_REFUSED,FF_TOWN_BANK_ASK_CHANGE,FF_REQ_BANK_PIN,asks.count);
   assert(is_open(&a,FF_APP_BANK_PASSWORD) && u.pin_change && !strcmp(u.message,FF_ITEM_PIN_WRONG));
   bank_key(&u,&a,KEY_ENTER);
   no_chat(&a,lines);
@@ -304,7 +339,7 @@ static void bank(void) {
   assert(asks.count==6 && is_open(&a,FF_APP_CONFIRM_BANK));
   ff_item_ui_moved(&u,&a);
   assert(!is_open(&a,FF_APP_CONFIRM_BANK) && !is_open(&a,FF_APP_BANK_PASSWORD) && !u.typing);
-  ff_item_ui_bank_said(&u,&a,FF_FEED_REFUSED,FF_TOWN_BANK_ASK_PIN,FF_REQ_BANK_OPEN);
+  ff_item_ui_bank_said(&u,&a,FF_FEED_REFUSED,FF_TOWN_BANK_ASK_PIN,FF_REQ_BANK_OPEN,asks.count);
   assert(!is_open(&a,FF_APP_CONFIRM_BANK) && !is_open(&a,FF_APP_MESSAGEBOX));
   no_chat(&a,lines);
   // the session opens: the bank and the inventory replace the prompt; Enter is chat's again
@@ -352,13 +387,78 @@ static void bank(void) {
   bank_key(&u,&a,0);
   assert(!is_open(&a,FF_APP_BANK) && !is_open(&a,FF_APP_TRADE_GOLD) && !is_open(&a,FF_APP_INVENTORY) && !u.typing &&
          asks.count==sent+3);
-  // closing the inventory closes the bank, which asks the server once (WndField.cpp:1099-1101)
+  // closing the inventory closes the bank and its amount prompt (WndField.cpp:1099-1101); the server's close is owed to
+  // ff_town_client_bank's retried path, not asked here where a full queue would drop it
   ff_item_ui_bank(&u,&a,1,true);
-  bank_key(&u,&a,0);
+  bank_drag(&u,&a,bag,vault1);
+  assert(is_open(&a,FF_APP_TRADE_GOLD));
   ff_applets_close(&a,FF_APP_INVENTORY);
   bank_key(&u,&a,0);
   bank_key(&u,&a,0);
-  assert(!is_open(&a,FF_APP_BANK) && asks.count==sent+4 && asks.op==FF_REQ_BANK_CLOSE);
+  assert(!is_open(&a,FF_APP_BANK) && !is_open(&a,FF_APP_TRADE_GOLD) && u.bank_closing && asks.count==sent+3 && !u.typing);
+  u.bank_closing = false;
+  ff_item_ui_bank(&u,&a,0,true);
+  no_chat(&a,lines);
+  // a snapshot that opens the session closes the PIN form before the dispatch: that frame's Enter, hotkey and character
+  // still belong to the form, so chat stays shut and the inventory stays as it was
+  ff_item_ui_npc(&u,&a,0,FF_MMI_BANKING);
+  bank_keys(&u,&a,"1234",true);
+  dismissed(&u,&a,step_opened);
+  assert(!is_open(&a,FF_APP_CONFIRM_BANK) && is_open(&a,FF_APP_BANK) && is_open(&a,FF_APP_INVENTORY));
+  no_chat(&a,lines);
+  ff_item_ui_bank(&u,&a,0,true);
+  // the same for a move that closes the form
+  ff_item_ui_npc(&u,&a,0,FF_MMI_BANKING);
+  bank_keys(&u,&a,"12",false);
+  dismissed(&u,&a,step_moved);
+  assert(!is_open(&a,FF_APP_CONFIRM_BANK) && is_open(&a,FF_APP_INVENTORY));
+  no_chat(&a,lines);
+  // chat editing when the amount prompt opens lets go of the keyboard, and a move closing the prompt sends it nothing
+  ff_item_ui_bank(&u,&a,1,true);
+  bank_key(&u,&a,KEY_ENTER);
+  bank_keys(&u,&a,"hi",false);
+  assert(a.typing && !strcmp(a.chat,"hi"));
+  bank_drag(&u,&a,bag,vault1);
+  assert(is_open(&a,FF_APP_TRADE_GOLD) && u.typing);
+  no_chat(&a,lines);
+  u32 queued = asks.count;
+  dismissed(&u,&a,step_moved);
+  assert(!is_open(&a,FF_APP_TRADE_GOLD) && !is_open(&a,FF_APP_BANK) && asks.count==queued);
+  no_chat(&a,lines);
+  // an answer is taken by the request it names (FfFeed.req): after a move, a reopen and a new PIN, the old answer
+  // leaves the new form as it is, still waiting; its own answer replaces it
+  ff_item_ui_npc(&u,&a,0,FF_MMI_BANKING);
+  bank_keys(&u,&a,"1234",true);
+  u32 old = asks.count;
+  dismissed(&u,&a,step_moved);
+  ff_item_ui_npc(&u,&a,0,FF_MMI_BANKING);
+  bank_keys(&u,&a,"4321",true);
+  u32 now = asks.count;
+  assert(now==old+1 && asks.b==4321);
+  ff_item_ui_bank_said(&u,&a,FF_FEED_REFUSED,FF_TOWN_BANK_ASK_PIN,FF_REQ_BANK_OPEN,old);
+  assert(is_open(&a,FF_APP_CONFIRM_BANK) && !is_open(&a,FF_APP_MESSAGEBOX) && !strcmp(u.entry,"4321"));
+  bank_key(&u,&a,KEY_ENTER);
+  assert(asks.count==now);
+  ff_item_ui_bank_said(&u,&a,FF_FEED_REFUSED,FF_TOWN_BANK_ASK_PIN,FF_REQ_BANK_OPEN,now);
+  assert(is_open(&a,FF_APP_CONFIRM_BANK) && !strcmp(u.message,FF_ITEM_PIN_WRONG) && !u.entry[0]);
+  bank_key(&u,&a,KEY_ENTER);
+  // Escape, Cancel or the X drop the request: its answer reopens nothing, and nothing after a reopen
+  bank_keys(&u,&a,"1234",true);
+  bank_key(&u,&a,KEY_ESCAPE);
+  ff_item_ui_bank_said(&u,&a,FF_FEED_REFUSED,FF_TOWN_BANK_ASK_PIN,FF_REQ_BANK_OPEN,asks.count);
+  assert(!is_open(&a,FF_APP_CONFIRM_BANK) && !is_open(&a,FF_APP_MESSAGEBOX));
+  ff_item_ui_npc(&u,&a,0,FF_MMI_BANKING);
+  bank_keys(&u,&a,"1234",true);
+  bank_click(&u,&a,FF_APP_CONFIRM_BANK,"WIDC_CANCEL");
+  ff_item_ui_npc(&u,&a,0,FF_MMI_BANKING);
+  ff_item_ui_bank_said(&u,&a,FF_FEED_REFUSED,FF_TOWN_BANK_ASK_PIN,FF_REQ_BANK_OPEN,asks.count);
+  assert(is_open(&a,FF_APP_CONFIRM_BANK) && !is_open(&a,FF_APP_MESSAGEBOX));
+  bank_keys(&u,&a,"1234",true);
+  ff_applets_close(&a,FF_APP_CONFIRM_BANK);
+  bank_key(&u,&a,0);
+  ff_item_ui_bank_said(&u,&a,FF_FEED_REFUSED,FF_TOWN_BANK_ASK_PIN,FF_REQ_BANK_OPEN,asks.count);
+  assert(!is_open(&a,FF_APP_CONFIRM_BANK) && !is_open(&a,FF_APP_MESSAGEBOX));
+  no_chat(&a,lines);
 }
 
 int main(int argc, char **argv) {
