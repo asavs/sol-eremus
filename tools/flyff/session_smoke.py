@@ -59,6 +59,9 @@ SCRIPT_1 = ";".join([
     drag(41.5, SWORD, *TO_BAG), "43.2:screenshot:shots/c2_buyconfirm.png",
     taps((43.5, *BUY_OK)), "45:screenshot:shots/c2_bought.png", "46:quit"])
 SCRIPT_2 = "8:screenshot:shots/c2_rejoin.png;9:quit"
+# check 13: the guide, then Luda's shop, then the Long Sword dragged into the bag at 0 Penya
+SCRIPT_13 = ";".join([SHOP, "32.5:screenshot:shots/c13_shop.png", drag(33, SWORD, *TO_BAG),
+                     "34.6:screenshot:shots/c13_refused.png", "36:quit"])
 
 # check 3 in fixed-dt game time: guide Next, a half turn, then land clicks east to the Small Aibatt field
 FIELD = ";".join(["0.2:max_dpr:1", "0.5:frame_rate:60", taps((1.5, 1068, 676)), "3:key_down:Left", "3.7:key_up:Left",
@@ -139,6 +142,21 @@ def check_12(s):
     }
 
 
+def check_13(s):
+    t = s.start_server("server")
+    s.client("client", s.binary, t[0], SCRIPT_13, ["--offscreen"]).wait()
+    time.sleep(1)
+    s.stop_server()
+    c = s.text("client")
+    opened = [app for w in parity(c, "windows") for app in w.get("open", [])]
+    return {
+        "13 refused the drag at 0 Penya": "notice Not enough penya." in c,
+        "13 opened no buy confirm": not any(app.startswith("APP_CONFIRM_BUY") for app in opened),
+        "13 nothing bought": all(p.get("penya", 0) == 0 for p in parity(c, "player")) and
+                             last(c, "inventory").get("bag", {}).get("II_WEA_SWO_LONG") is None,
+    }
+
+
 def check_3(s, a_delay):
     b_binary = s.binary.with_name(s.binary.name + "-b")
     shutil.copy2(s.binary, b_binary)
@@ -177,7 +195,7 @@ def main():
             os.chmod(out, 0o700)
             (out / "roster.bin").unlink(missing_ok=True)
             s = Session(project, out)
-            got = check_12(s) if check == "12" else check_3(s, args.a_delay)
+            got = {"12": check_12, "13": check_13}.get(check, lambda s: check_3(s, args.a_delay))(s)
             (out / "shots").mkdir(exist_ok=True)
             for shot in (project / "shots").glob("c[123]_*.png"):
                 shutil.move(str(shot), str(out / "shots" / shot.name))

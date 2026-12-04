@@ -721,6 +721,62 @@ void test_ff_town_refusals(void) {
   lane_sync();
 }
 
+// the shop's read-only client preflight (WndField.cpp:1774-1801, ff_items_shop_preflight): a shop item dropped in the
+// bag asks for what it costs only while GetGold() - GetCost() is at or above zero, and for room for one before it;
+// neither opens anything or sends a request, and the server refuses the same buy when the client's purse is stale
+void test_ff_town_shop_preflight(void) {
+  local_shared FtSim *s;
+  local_shared FfPurse before;
+  local_shared i32 luda, sword;
+  if (is_main_thread()) {
+    const u32 long_sword = ff_item_id("II_WEA_SWO_LONG"), boots = ff_item_id("II_ARM_M_VAG_BOOTS01");
+    const FfItemProp *p = ff_item_prop(long_sword);
+    luda = ft_npc("MaFl_Luda"), sword = ft_stock("MaFl_Luda", "II_WEA_SWO_LONG");
+    test_check_true(p && p->cost == 190 && p->pack_max == 1 && luda >= 0 && sword >= 0);
+    FfItemContainer bag = {0};
+    bag.size = FF_TOWN_BAG; // the mirrored bag: every slot free
+    // one Penya short of the 190 is the retail message box, the price itself asks (shop.buy.longsword.189)
+    test_check_true(ff_items_shop_preflight(189, &bag, p) == FF_SHOP_PREFLIGHT_PAY);
+    test_check_true(ff_items_shop_preflight(0, &bag, p) == FF_SHOP_PREFLIGHT_PAY);
+    test_check_true(ff_items_shop_preflight(190, &bag, p) == FF_SHOP_PREFLIGHT_ASK);
+    test_check_true(ff_items_shop_preflight(1000, &bag, p) == FF_SHOP_PREFLIGHT_ASK);
+    // a bag holding one per slot has no room for the one the drag asks about (shop.buy.longsword.fullbag)
+    for (u32 i = 0; i < FF_TOWN_BAG; ++i) bag.slots[i] = (FfItemElem){.item = boots, .count = 1};
+    test_check_true(ff_items_shop_preflight(1000, &bag, p) == FF_SHOP_PREFLIGHT_ROOM);
+    test_check_true(ff_items_shop_preflight(189, &bag, p) == FF_SHOP_PREFLIGHT_PAY);
+    bag.slots[FF_TOWN_BAG - 1] = (FfItemElem){0};
+    test_check_true(ff_items_shop_preflight(1000, &bag, p) == FF_SHOP_PREFLIGHT_ASK);
+  }
+  lane_sync();
+  if (is_main_thread()) {
+    s = ft_create(NULL);
+    ft_client_open(s, 0, 5301u, 0x9e3779b97f4a7c15ull * 5301u);
+  }
+  lane_sync();
+  ft_run(s, 60);
+  if (is_main_thread()) test_check_true(luda >= 0 && sword >= 0);
+  // ft_walk and ft_ask are taken by every lane: each holds its own syncs
+  ft_walk(s, 0, ft_at_npc(luda));
+  ft_run(s, 2);
+  if (is_main_thread()) {
+    // the client's copy of its purse holds Penya the server never gave it: the preflight would ask, the server refuses
+    before = *FT_SERVER(s, 0, FfPurse);
+    test_check_true(before.penya == 0 && ft_bag_count(&before, ff_item_id("II_WEA_SWO_LONG")) == 0);
+    ecs_component_get_mut(s->c[0].w, ft_own(s, 0), FfPurse)->penya = 1000;
+  }
+  lane_sync();
+  ft_ask(s, 0, FF_REQ_BUY, (u32)luda, (u32)sword, 0, 1);
+  ft_run(s, 6);
+  if (is_main_thread()) {
+    test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_LACKMONEY);
+    test_check_true(memcmp(FT_SERVER(s, 0, FfPurse), &before, sizeof before) == 0);
+    test_check_true(FT_CLIENT(s, 0, FfPurse)->penya == 0 &&
+                    ft_bag_count(FT_CLIENT(s, 0, FfPurse), ff_item_id("II_WEA_SWO_LONG")) == 0);
+    ft_destroy(s);
+  }
+  lane_sync();
+}
+
 // one character, start to finish: the guide's chapter, S300-S302 from Lui to Luda, points spent on the server, the
 // Long Sword bought and worn, a Small Aibatt fought down by server-resolved swings, its drop picked up, the bag
 // filled until a purchase is refused, and all of it back after the connection leaves and joins again

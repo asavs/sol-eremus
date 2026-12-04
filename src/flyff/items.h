@@ -110,6 +110,16 @@ static b32 ff_items_full(const FfItemContainer *c, const FfItemProp *p, i32 coun
   return true;
 }
 
+// what a shop item dropped in the bag asks before anything opens (WndField.cpp:1774-1801): the retail client refuses
+// with TID_DIAG_0048 while GetGold() - GetCost() is below zero, and opens nothing at all while the bag has no room for
+// one; the server checks both again on FF_REQ_BUY (ff_town_buy)
+enum { FF_SHOP_PREFLIGHT_PAY, FF_SHOP_PREFLIGHT_ROOM, FF_SHOP_PREFLIGHT_ASK };
+
+static u32 ff_items_shop_preflight(i64 penya, const FfItemContainer *bag, const FfItemProp *p) {
+  if (penya < (i64)MAX(1, (i32)p->cost)) return FF_SHOP_PREFLIGHT_PAY;
+  return ff_items_full(bag, p, 1) ? FF_SHOP_PREFLIGHT_ROOM : FF_SHOP_PREFLIGHT_ASK;
+}
+
 // CItemContainer::Add (Item.h:660): tops up existing stacks, then fills empty slots; all or nothing
 static b32 ff_items_add(FfItemContainer *c, u32 item, i32 count, i32 hitpoint) {
   const FfItemProp *p = ff_item_prop(item);

@@ -307,11 +307,22 @@ static b32 ff_item_ui_trading(const FfApplets *a) {
   return ff_applet_find_open(a, FF_APP_SHOP, NULL) >= 0 || ff_applet_find_open(a, FF_APP_BANK, NULL) >= 0;
 }
 
-static void ff_item_ui_drop(FfItemUi *u, FfApplets *a, FfPlay *p, f32 x, f32 y, f32 w, f32 h) {
+static void ff_item_ui_drop(FfItemUi *u, FfApplets *a, FfPlay *p, FfPlayHud *hud, f32 x, f32 y, f32 w, f32 h) {
   i32 target = ff_item_top_id(a, x, y);
   i32 src = u->press_src, index = u->press_index;
   if (src == FF_ITEM_SRC_SHOP && target == FF_APP_INVENTORY) {
-    // CWndInventory::OnChildNotify (WndField.cpp:1756): a shop item dropped in the bag asks how many to buy
+    // CWndInventory::OnChildNotify (WndField.cpp:1756-1803): a shop item dropped in the bag asks how many to buy, but
+    // only with GetGold() - GetCost() >= 0, else a message box says TID_DIAG_0048 ("Not enough penya."); with no room
+    // in the bag for one nothing opens and nothing is sent (oracle shop.buy.longsword.fullbag). Both read the client's
+    // copy only: the server checks both again on FF_REQ_BUY
+    const FfItemProp *ip = index >= 0 ? ff_item_prop(ff_shop_items[index].item) : NULL;
+    if (!ip) return;
+    const u32 pre = ff_items_shop_preflight(u->items.penya, &u->items.bag, ip);
+    if (pre == FF_SHOP_PREFLIGHT_PAY) {
+      ff_hud_message(hud, p, "Not enough penya.");
+      return;
+    }
+    if (pre == FF_SHOP_PREFLIGHT_ROOM) return;
     u->buy_entry = index;
     u->buy_count = 1;
     ff_item_open_centered(a, FF_APP_CONFIRM_BUY);
@@ -519,7 +530,7 @@ static b32 ff_item_ui_input(FfItemUi *u, FfApplets *a, FfPlay *p, FfPlayHud *hud
   }
   if (in->buttons[MOUSE_LEFT].released_this_frame && u->press_src != FF_ITEM_SRC_NONE) {
     f32 dx = x - u->press_at[0], dy = y - u->press_at[1];
-    if (dx * dx + dy * dy > 16) ff_item_ui_drop(u, a, p, x, y, w, h);
+    if (dx * dx + dy * dy > 16) ff_item_ui_drop(u, a, p, hud, x, y, w, h);
     u->press_src = FF_ITEM_SRC_NONE;
     return true;
   }
