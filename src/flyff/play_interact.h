@@ -44,7 +44,7 @@ static f32 ff_interact_model(EcsWorld *ecs, RendererState *renderer, const FfMod
 }
 
 static FfPick ff_interact_pick(FfPlay *p, EcsWorld *ecs, RendererState *renderer,
-                               v3 origin, v3 dir, f32 limit) {
+                               v3 origin, v3 dir, f32 limit, const v3 *ground_hit) {
   FfPick result = {.mob=-1};
   for (u32 i=0; i<p->count; i++) {
     FfPlayMob *m = p->mobs+i;
@@ -57,6 +57,11 @@ static FfPick ff_interact_pick(FfPlay *p, EcsWorld *ecs, RendererState *renderer
     f32 t = ff_interact_model(ecs,renderer,&c->model,origin,dir,limit);
     if (t < limit) { result = (FfPick){.mob=-1,.coin=c->serial}; limit = t; }
   }
+  if (ground_hit && result.mob < 0 && !result.coin)
+    for (FfPlayCoin *c=p->coins; c; c=c->next) {
+      f32 d = p->remote ? v3_distancesq(*ground_hit,c->pos) : ff_play_xz(*ground_hit,c->pos);
+      if (ff_play_coin_live(p,c) && d < .8f*.8f) { result.coin = c->serial; break; }
+    }
   return result;
 }
 

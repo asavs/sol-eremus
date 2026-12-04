@@ -4,7 +4,7 @@
 
 Every action is a scripted engine command at a fixed time (touch, key, screenshot); nothing reads the
 screen and decides what to do next. Run it in a private prepared project (see README.md): it starts
---server --offscreen on a fresh roster in OUT_DIR, joins windowed clients on its tickets and judges the
+--server --offscreen on a fresh roster in OUT_DIR, joins clients on its tickets and judges the
 run from the server log and the clients' "Flaris: parity" lines. Its logs and screenshots show pack
 content, so keep OUT_DIR private.
 
@@ -12,6 +12,7 @@ Checks (each needs fresh level-one characters, which a fresh roster gives):
   12  dragging a sword into the bag at 0 Penya is refused with "Not enough penya."; then sell the
       biscuit (+8), buy the Wooden Sword (-8), restart the server on the same roster and rejoin on a new
       ticket: the same character comes back with the sword and 0 Penya
+  13  dragging a Long Sword at 0 Penya shows the notice without opening a buy confirmation or buying it
   3   client A kills a Small Aibatt and both clients see its Penya; client B clicks it inside the 7 s loot
       priority and is refused with "Another player has priority on this item.", then takes it after 7 s
 

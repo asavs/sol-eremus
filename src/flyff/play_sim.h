@@ -405,7 +405,7 @@ static b32 ff_play_coin_in_range(const FfPlay *s, const FfPlayCoin *c) {
 }
 
 static b32 ff_play_take_coin(FfPlay *s, FfPlayCoin *c) {
-  if (!c || ff_play_movement_locked(s) || !ff_play_coin_live(s,c) || !ff_play_coin_in_range(s,c) ||
+  if (!c || c->asked || ff_play_movement_locked(s) || !ff_play_coin_live(s,c) || !ff_play_coin_in_range(s,c) ||
       s->picked_count == ARRAY_SIZE(s->picked)) return false;
   s->picked[s->picked_count++] = (u32)c->serial;
   if (s->remote) c->asked = true;

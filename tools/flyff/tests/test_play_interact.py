@@ -27,6 +27,9 @@ class PlayInteractTests(unittest.TestCase):
     def test_click_targeting_and_loot(self):
         self.run_probe()
 
+    def test_replicated_gold_and_item_keep_the_server_height_when_local_terrain_loads(self):
+        self.run_probe("drop")
+
     def test_coarse_and_fine_render_frames_step_identically(self):
         # ff_play_step at 16, 80 and 160 ms render frames with W pressed at 0.83 s, off every render boundary: identical
         # steps (fractional swing frames) and animation-layer samples until each rate's press, level-1 ATK1 restarts

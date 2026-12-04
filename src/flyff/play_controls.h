@@ -224,7 +224,8 @@ static void ff_town_client(FlyffRuntime *s) {
         else own = it.entities[k];
       }
   }
-  if (!own && waiting) ff_town_waiting(s, waiting, ecs_component_get(s->ecs, waiting, FfSession));
+  FfSession session;
+  if (!own && ff_town_read_session(s->ecs, waiting, netcode_client(s->net), &session)) ff_town_waiting(s, waiting, &session);
   s->seen.own = own;
   if (!own) return;
   FfInput *in = ecs_component_get_mut(s->ecs, own, FfInput);
@@ -256,26 +257,9 @@ static void ff_town_client(FlyffRuntime *s) {
   }
   ff_town_client_combat(&s->seen, &s->asks, &s->play, &s->interact);
   ff_town_client_input(&s->seen, &s->asks, in, netcode_client_input_tick(netcode_client(s->net)));
-  // what lies on the ground is the server's: each Penya pile or item where and until when it says; new ones appear once
-  // the ground under them is loaded, taken or expired ones go
   f32 fraction = 0;
   s->play.server_time = (f32)netcode_client_server_tick(netcode_client(s->net), &fraction) / 60.0f;
-  for (FfPlayCoin *c = s->play.coins; c; c = c->next) {
-    if (c->request && c->request == feed->ack && feed->refused) c->asked = false, c->request = 0;
-    c->seen = false;
-  }
-  ecs_query_foreach(ecs_query(s->ecs, EcsIn(FfGround)), it) {
-    const FfGround *g = ecs_iter_get_component(&it, FfGround, 0);
-    for (i32 i = 0; i < it.count; i++) {
-      if (!g[i].serial) continue;
-      FfPlayCoin *c = s->play.coins;
-      while (c && c->serial != g[i].serial) c = c->next;
-      if (!c) c = ff_play_place_coin(&s->play, g[i].serial, g[i].item, g[i].amount, g[i].pos, g[i].expires);
-      c->seen = true;
-    }
-  }
-  for (FfPlayCoin *c = s->play.coins; c; c = c->next)
-    if (!c->seen) c->amount = 0;
+  ff_town_client_ground(s->ecs, &s->play, feed);
   ff_town_mobs_client(s);
   // a returning character's guide resumes after the chapter the server kept, which the quest precheck reads
   if (progress->tutorial > s->tutorial.completed)
@@ -496,10 +480,7 @@ static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_ov
     // the retail far plane, not the render camera's longer draw distance (World3D.cpp:106)
     b32 ground = flyff_ground_click(origin,dir,FF_CAMERA_FAR,&hit);
     f32 limit = ground ? v3_length(v3_sub(hit,origin)) : s->camera.far_plane;
-    FfPick pick = ff_interact_pick(p,s->ecs,s->renderer,origin,dir,limit);
-    // a Penya pile is a few centimetres tall, so a click on the ground beside it also takes it
-    for (FfPlayCoin *c=p->coins; ground && pick.mob < 0 && !pick.coin && c; c=c->next)
-      if (ff_play_coin_live(p,c) && ff_play_xz(hit,c->pos) < .8f*.8f) pick.coin = c->serial;
+    FfPick pick = ff_interact_pick(p,s->ecs,s->renderer,origin,dir,limit,ground ? &hit : NULL);
     f32 npc_limit = limit;
     i32 npc = pick.mob < 0 && !pick.coin ? ff_npc_pick(&s->field,s->ecs,s->renderer,origin,dir,&npc_limit) : -1;
     if (npc >= 0) {

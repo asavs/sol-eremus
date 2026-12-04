@@ -1096,6 +1096,9 @@ void test_ff_town_restart(void) {
   if (is_main_thread()) {
     const FfSession *busy = ecs_component_get(s->c[1].w, ft_owned(s->c[1].w, 1u, true), FfSession);
     test_check_true(busy && busy->state == FF_SESSION_REFUSED && busy->refused == FF_TID_BUSY && !ft_avatar(s, 1));
+    FfSession shown;
+    test_check_true(ff_town_read_session(s->c[1].w, ft_owned(s->c[1].w, 1u, true), s->c[1].cl, &shown));
+    test_check_true(shown.state == FF_SESSION_REFUSED && shown.refused == FF_TID_BUSY);
   }
   lane_sync();
   ft_leave(s, 1);
@@ -1301,6 +1304,9 @@ void test_ff_town_capacity(void) {
   if (is_main_thread()) {
     const FfSession *full = ecs_component_get(s->c[1].w, ft_owned(s->c[1].w, 1u, true), FfSession);
     test_check_true(full && full->refused == FF_TID_FULL && !ft_avatar(s, 1));
+    FfSession shown;
+    test_check_true(ff_town_read_session(s->c[1].w, ft_owned(s->c[1].w, 1u, true), s->c[1].cl, &shown));
+    test_check_true(shown.state == FF_SESSION_REFUSED && shown.refused == FF_TID_FULL);
     ft_client_close(s, 1);
     ft_client_open(s, 1, 9003u, 0x1000ull + FF_TOWN_ROSTER - 1);
   }
@@ -2716,6 +2722,39 @@ void test_ff_town_lossless(void) {
   lane_sync();
   ft_run(s, 60);
   if (is_main_thread()) {
+    v3 slope = v3_add(FT_SERVER(s, 0, FfBody)->pos, (v3){6, 0, 6});
+    test_check_true(flyff_world_height(slope.x, slope.z, &slope.y));
+    far_serial = ft_drop(s, (FfGround){.amount = 50, .pos = slope});
+  }
+  lane_sync();
+  ft_run(s, 45);
+  if (is_main_thread()) {
+    TempAllocator ta = tctx_temp_allocator_begin(NULL);
+    FfPlay *p = ALLOC(&ta.allocator, FfPlay);
+    *p = (FfPlay){.hp = 1, .remote = true, .allocator = &ta.allocator, .server_time = (f32)ft_server_now(s)};
+    ff_town_client_ground(s->c[0].w, p, &s->c[0].view.said.feed);
+    const FfGround *g = ft_ground(s->sw, far_serial);
+    FfPlayCoin *c = p->coins;
+    test_check_true(g && c && c->serial == far_serial && c->amount == g->amount && v3_distancesq(c->pos, g->pos) == 0);
+    f32 limit = ff_equipment_gold_radius(50) * .8f + ff_player_spec.radius * .8f + 1.0f;
+    v3 outside = v3_add(g->pos, (v3){limit + .05f, 0, 0});
+    ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfBody)->pos = p->position = outside;
+    test_check_true(!ff_play_pickup(p));
+    p->position.x -= .10f;
+    test_check_true(ff_play_pickup(p) && p->picked_count == 1 && p->picked[0] == far_serial);
+    tctx_temp_allocator_end(ta);
+  }
+  lane_sync();
+  ft_ask(s, 0, FF_REQ_PICKUP, far_serial, 0, 0, 0);
+  if (is_main_thread()) {
+    test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_RANGE && ft_ground(s->sw, far_serial));
+    f32 limit = ff_equipment_gold_radius(50) * .8f + ff_player_spec.radius * .8f + 1.0f;
+    ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfBody)->pos = v3_add(ft_ground(s->sw, far_serial)->pos, (v3){limit - .05f, 0, 0});
+  }
+  lane_sync();
+  ft_ask(s, 0, FF_REQ_PICKUP, far_serial, 0, 0, 0);
+  if (is_main_thread()) {
+    test_check_true(!ft_ground(s->sw, far_serial) && FT_SERVER(s, 0, FfPurse)->penya == 50);
     v3 at = FT_SERVER(s, 0, FfBody)->pos;
     for (u32 i = 0; i < 100; ++i) test_check_true(ft_drop(s, (FfGround){.amount = 1 + (i32)i, .pos = at}) != 0);
     test_check_true(ft_ground_count(s->sw) == 100);
@@ -2731,24 +2770,6 @@ void test_ff_town_lossless(void) {
     tctx_temp_allocator_end(ta);
     const FfGround *g = ft_ground(s->sw, held);
     test_check_true(g && g->holder == FT_SERVER(s, 0, FfAvatar)->slot + 1 && g->amount == 2 && ft_ground_count(s->sw) == 101);
-    // a drop on a slope, where the server keeps it: reached inside IsRangeObj's limit for its mesh, refused past it
-    v3 slope = v3_add(at, (v3){6.0f, 0.0f, 6.0f});
-    flyff_world_height(slope.x, slope.z, &slope.y);
-    far_serial = ft_drop(s, (FfGround){.amount = 50, .pos = slope});
-    f32 limit = ff_equipment_gold_radius(50) * .8f + ff_player_spec.radius * .8f + 1.0f;
-    ecs_component_get_mut(s->sw, e, FfBody)->pos = v3_add(slope, (v3){limit + 0.05f, 0.0f, 0.0f});
-  }
-  lane_sync();
-  ft_ask(s, 0, FF_REQ_PICKUP, far_serial, 0, 0, 0);
-  if (is_main_thread()) {
-    test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_RANGE && ft_ground(s->sw, far_serial));
-    f32 limit = ff_equipment_gold_radius(50) * .8f + ff_player_spec.radius * .8f + 1.0f;
-    ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfBody)->pos = v3_add(ft_ground(s->sw, far_serial)->pos, (v3){limit - 0.05f, 0.0f, 0.0f});
-  }
-  lane_sync();
-  ft_ask(s, 0, FF_REQ_PICKUP, far_serial, 0, 0, 0);
-  if (is_main_thread()) {
-    test_check_true(!ft_ground(s->sw, far_serial) && FT_SERVER(s, 0, FfPurse)->penya == 50);
     luda = ft_npc("MaFl_Luda"), boots = ft_stock("MaFl_Luda", "II_ARM_M_VAG_BOOTS01");
     test_check_true(luda >= 0 && boots >= 0);
     ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfPurse)->penya = 1000;

@@ -1,5 +1,30 @@
 #pragma once
 
+static void ff_town_client_ground(EcsWorld *w, FfPlay *p, const FfFeed *feed) {
+  for (FfPlayCoin *c = p->coins; c; c = c->next) {
+    if (c->request && c->request == feed->ack && feed->refused) c->asked = false, c->request = 0;
+    c->seen = false;
+  }
+  ecs_query_foreach(ecs_query(w, EcsIn(FfGround)), it) {
+    const FfGround *g = ecs_iter_get_component(&it, FfGround, 0);
+    for (i32 i = 0; i < it.count; i++) {
+      if (!g[i].serial) continue;
+      FfPlayCoin *c = p->coins;
+      while (c && c->serial != g[i].serial) c = c->next;
+      if (!c) c = ff_play_place_coin(p, g[i].serial, g[i].item, g[i].amount, g[i].pos, g[i].expires);
+      c->seen = true;
+    }
+  }
+  for (FfPlayCoin *c = p->coins; c; c = c->next)
+    if (!c->seen) c->amount = 0;
+}
+
+static b32 ff_town_read_session(EcsWorld *w, EcsEntity e, NetcodeClient *cl, FfSession *out) {
+  const NetGhost *ghost = e ? ecs_component_get(w, e, NetGhost) : NULL;
+  NetTick at;
+  return ghost && netcode_client_snapshot_component(cl, ghost->id, &FfSession_net_desc, out, &at);
+}
+
 static b32 ff_town_read_avatar(NetcodeClient *cl, u32 id, FfTownSeen *view) {
   NetTick at;
   return netcode_client_snapshot_component(cl, id, &FfPurse_net_desc, &view->said.purse, &at) &&
