@@ -514,7 +514,7 @@ typedef struct FfTownAsks {
 // the next request sequence: one past the last, never 0, which means no request
 static u32 ff_town_next_seq(u32 seq) { return seq + 1 ? seq + 1 : 1; }
 
-_Static_assert(FF_REQ_COUNT == 23 && (FF_KEY_DEST << 1) == 1024, "FfInput wire bounds");
+_Static_assert(FF_REQ_COUNT == 31 && (FF_KEY_DEST << 1) == 1024, "FfInput wire bounds");
 
 static b32 ff_town_requested(const FfInput *in, u32 applied) {
   return in->action.count == 1 && in->seq == ff_town_next_seq(applied);
@@ -548,6 +548,12 @@ static b32 ff_town_valid_payload(const FfInput *in) {
   case FF_REQ_BANK_OPEN: return a < FF_NPC_COUNT + FF_TOWN_EVENT_NPCS && b <= 9999 && !c && !d;
   case FF_REQ_BANK_PIN: return a <= 9999 && b <= 9999 && !c && !d;
   case FF_REQ_NPC_BUFF: return !b && !c && !d;
+  case FF_REQ_PARTY_INVITE: case FF_REQ_PARTY_KICK: case FF_REQ_PARTY_LEADER:
+    return a && a <= FF_TOWN_ROSTER && !b && !c && !d;
+  case FF_REQ_PARTY_ACCEPT: case FF_REQ_PARTY_LEAVE: return !a && !b && !c && !d;
+  // a client sends the reasons 0 and 3 (DPClient.cpp:4496-4500; WndPartyConfirm.cpp:113-118), the modes 0-3
+  case FF_REQ_PARTY_DECLINE: return (a == 0 || a == 3) && !b && !c && !d;
+  case FF_REQ_PARTY_ITEM: case FF_REQ_PARTY_EXP: return a <= 3 && !b && !c && !d;
   default: return false;
   }
 }
@@ -648,6 +654,7 @@ typedef struct FfTownSeen {
     FfStride stride;
     FfBuffs buffs;
     FfSkillBar skill_bar;
+    FfParty party;
   } said;
 } FfTownSeen;
 
@@ -715,7 +722,8 @@ static i64 ff_town_next_xp(const FfCharacter *c) { return c->level < ff_town_cap
 
 // CMover::AddExperience over the level table, as ff_play_gain: points per level, the excess carried over
 static void ff_town_gain(FfCharacter *c, FfProgress *g, FfFeed *f, i64 amount) {
-  if (amount <= 0 || c->level >= ff_town_cap(c)) return;
+  // a dead character gains nothing (MoverParam.cpp:1075-1079)
+  if (amount <= 0 || c->hp <= 0 || c->level >= ff_town_cap(c)) return;
   g->xp += amount;
   ff_town_feed(f, FF_FEED_EXP, 0, (i32)amount);
   for (i64 next = ff_town_next_xp(c); next > 0 && g->xp >= next; next = ff_town_next_xp(c)) {
@@ -897,9 +905,21 @@ ECS_COMPONENT_TYPEDEF(FfTownGround);
 typedef struct FfTownGround {
   DynArray(EcsEntity) entity;
   u32 next_serial;
+  u32 crt; // the C library's rand() state: random(n) is rand() % n (xUtil.h:28), apart from xRandom's stream
 } FfTownGround;
 
-#define FF_TOWN_LOOT_SECONDS 7.0f // IsLoot: after SEC(7) anyone may take another's drop (MoverActEvent.cpp:2231)
+// the world server's rand() (MSVC's: holdrand * 214013 + 2531011, bits 16-30) modulo bound
+static u32 ff_town_crt_random(u32 *state, u32 bound) {
+  *state = *state * 214013u + 2531011u;
+  return ((*state >> 16) & 0x7fffu) % bound;
+}
+
+// PickupGoldCore's AddGold (Mover.cpp:576-596): a pickup saturates at INT_MAX and is told in full
+static void ff_town_gold_pick(i32 *penya, i32 amount) { *penya = (i32)MIN((i64)*penya + amount, (i64)2147483647); }
+
+#define FF_TOWN_LOOT_TICKS 420u // IsLoot: SEC(7) after it fell anyone may take another's drop (MoverActEvent.cpp:2234)
+// IsLoot's age on whole ticks, unsigned, so neither a long-running tick count nor its wrap moves the boundary
+static b32 ff_town_loot_locked(u32 tick, u32 drop_tick) { return tick - drop_tick < FF_TOWN_LOOT_TICKS; }
 
 typedef struct {
   EcsEntity avatar;
@@ -931,6 +951,38 @@ typedef struct FfTownFight {
   u32 count, kill_count;
   u32 dice; // xRand's g_next (xUtil.h:14-23): every swing advances the one stream
 } FfTownFight;
+
+// ---------- parties ----------
+
+#define FF_PARTIES FF_TOWN_PLAYERS // a party keeps one member online, or it is gone (party.cpp:1242-1252)
+#define FF_PARTY_LEVEL_MAX 10      // MAX_PARTYLEVEL (ProjectCmn.h:28): a regular party's EXP stops there
+_Static_assert(FF_PARTYLEVEL_SPEC_COUNT >= FF_PARTY_LEVEL_MAX, "expParty holds a row for every party level below the cap");
+#define FF_PARTY_CLOCK 60u         // the core's party worker, every 1000 ms (party.cpp:1100)
+#define FF_PARTY_TIMEOUT 36000u    // an away member goes after more than 600 s (party.cpp:1117)
+#define FF_PARTY_LOOT_RANGE 32.0f  // IsValidArea(pMember, 32.0f) (MoverEquip.cpp:2340; MoverActEvent.cpp:2350)
+
+// server only: one CParty (party.h:37-90, party.cpp:46-65): its members by roster slot + 1, the leader first; a row
+// with id 0 is free. Each spawned party row stays for the server's life, as CPartyMng's parties live in core memory
+ECS_COMPONENT_TYPEDEF(FfPartyRow);
+typedef struct FfPartyRow {
+  u32 id, size;
+  u32 member[FF_PARTY_MEMBERS];
+  EcsEntity avatar[FF_PARTY_MEMBERS];  // the avatar playing it, 0 while it is away (m_bRemove)
+  u32 away_since[FF_PARTY_MEMBERS];    // m_tTime as the tick it went
+  i32 level_of[FF_PARTY_MEMBERS], job_of[FF_PARTY_MEMBERS]; // as last seen, for the views while it is away
+  i32 level, exp, point;               // m_nLevel, m_nExp, m_nPoint
+  u32 share_item, share_exp;           // m_nTroupeShareItem, m_nTroupsShareExp (a regular party keeps 0)
+  u32 last_item;                       // m_nGetItemPlayerId: roster slot + 1
+  b32 dirty;                           // changed this tick: ff_town_party_clock republishes the members' views
+} FfPartyRow;
+
+// server: CPartyMng's ids, the party rows, and the avatar playing each roster slot, so a request names a character
+ECS_COMPONENT_TYPEDEF(FfParties);
+typedef struct FfParties {
+  EcsEntity entity[FF_PARTIES];
+  u32 next_id;       // m_id: the first party is 1 (party.cpp:888-891)
+  EcsEntity *avatar; // by roster slot, 0 when nobody plays it
+} FfParties;
 
 // ---------- avatar component rows ----------
 
@@ -969,6 +1021,7 @@ typedef struct {
   const FfTownMobs *mobs;
   FfTownFight *fight;
   FfTownGround *ground;
+  FfParties *parties;
   FfStride *stride;
   FfQuestPayment *payment;
   f32 now;
@@ -1014,7 +1067,7 @@ static u32 ff_town_drop(FfTownCtx *x, FfGround g, b32 scatter) {
     g.pos.x += (f32)(h & 0xffffu) / 32768.0f - 1.0f;
     g.pos.z += (f32)(h >> 16) / 32768.0f - 1.0f;
   }
-  g.dropped = x->now, g.expires = x->now + FF_TOWN_DROP_SECONDS;
+  g.drop_tick = (u32)x->tick, g.expires = x->now + FF_TOWN_DROP_SECONDS;
   ff_town_ground_add(x->world, x->ground, slot, g);
   return g.serial;
 }
@@ -1087,11 +1140,28 @@ static void ff_town_qh_event(void *c, CString kind, u32 quest, i32 a, i32 b) {
 }
 static i32 ff_town_qh_tutorial(void *c) { return ((FfTownCtx *)c)->p.progress->tutorial; }
 
+// g_PartyMng's party of the character: the server's row as this tick's party requests left it, away members counted
+static i32 ff_town_qh_party(void *ctx, b32 *leader) {
+  FfTownCtx *x = ctx;
+  const FfAvatar *a = ecs_component_get(x->world, x->self, FfAvatar);
+  const FfParties *ps = ecs_resource_get(x->world, FfParties);
+  u32 me = a ? a->slot + 1 : 0;
+  for (u32 k = 0; me && ps && k < FF_PARTIES; ++k) {
+    const FfPartyRow *r = ecs_component_get(x->world, ps->entity[k], FfPartyRow);
+    for (u32 i = 0; r && r->id && i < r->size; ++i) {
+      if (r->member[i] != me) continue;
+      *leader = r->member[0] == me;
+      return (i32)r->size;
+    }
+  }
+  return 0;
+}
+
 static FfQuestHost ff_town_host(FfTownCtx *x) {
   return (FfQuestHost){x, ff_town_qh_level, ff_town_qh_job, ff_town_qh_sex, ff_town_qh_gold, ff_town_qh_exp_percent,
                        ff_town_qh_item_count, ff_town_qh_skill_level, ff_town_qh_empty_slots, ff_town_qh_create_item,
                        ff_town_qh_remove_item, ff_town_qh_add_gold, ff_town_qh_add_exp, ff_town_qh_add_skill_points,
-                       ff_town_qh_random, ff_town_qh_event, ff_town_qh_tutorial};
+                       ff_town_qh_random, ff_town_qh_event, ff_town_qh_tutorial, ff_town_qh_party};
 }
 
 
@@ -1424,7 +1494,7 @@ static u32 ff_town_attack(FfTownCtx *x, u32 slot, u32 serial, u32 skill, u32 use
   ff_town_swing_begin(t, at, m->pos, clip, k ? 1 : ff_combat_attack_speed(&f), k != NULL);
   t->target = slot, t->serial = serial, t->skill = (i32)skill, t->rank = learned, t->combo = 0;
   // the attacker's m_nAtkCnt = 1 on OBJMSG_ATK (ActionMoverMsg.cpp:685): IsAttackMode for ten seconds (Mover.cpp:9227-9233)
-  x->p.avatar->atk_cnt = 1;
+  x->p.avatar->atk_cnt = 1, x->p.avatar->battle_tick = (u32)x->tick;
   // SUT_QUEUESTART starts the Action Slot at its first slot against this mob (DPSrvrLux.cpp:84-87; m_idSetTarget)
   if (use == FF_SKILL_USE_QUEUESTART) {
     FfSkillBar *bar = x->p.bar;
@@ -1523,18 +1593,378 @@ static void ff_town_contacts(FfTownCtx *x) {
   FfAvatar *a = x->p.avatar;
   if (a->releases == t->releases) return;
   a->releases = t->releases;
-  if (t->combo && (t->flags & FF_STRIDE_SWING)) a->atk_cnt = 1;
+  if (t->combo && (t->flags & FF_STRIDE_SWING)) a->atk_cnt = 1, a->battle_tick = (u32)x->tick;
   if (t->skill && !(t->flags & FF_STRIDE_SWING) && x->p.bar->queue >= 0) ff_town_next_skill(x);
 }
 
-// AddExperienceSolo for one enemy's part of fExpValue (Mover.cpp:6150): its share of all the damage, 70%, 40% or 10% at
-// one to two, three to four, five or more levels above the mob, capped at the level's nLimitExp (:6198-6222)
-static i64 ff_town_exp_share(i32 xp, i32 hit, i32 total, i32 level, i32 mob_level, i64 cap) {
-  if (hit <= 0 || total <= 0) return 0;
-  i32 gap = level - mob_level;
-  f32 fraction = gap <= 0 ? 1 : gap <= 2 ? .7f : gap <= 4 ? .4f : .1f;
-  return MIN((i64)((f32)xp * ((f32)hit / (f32)total) * fraction), cap);
+
+// ---------- parties: membership ----------
+
+static EcsEntity ff_party_live(EcsWorld *w, EcsEntity e) { return e && ecs_entity_is_alive(w, e) ? e : 0; }
+
+static u32 ff_party_slot(EcsWorld *w, EcsEntity e) {
+  const FfAvatar *a = e ? ecs_component_get(w, e, FfAvatar) : NULL;
+  return a ? a->slot + 1 : 0;
 }
+
+static i32 ff_party_index(const FfPartyRow *r, u32 who) {
+  for (u32 i = 0; r && who && i < r->size; ++i)
+    if (r->member[i] == who) return (i32)i;
+  return -1;
+}
+
+// the party listing a character, the core's IsMember on m_uPartyId (party.cpp:115-141)
+static FfPartyRow *ff_party_of(EcsWorld *w, const FfParties *ps, u32 who) {
+  for (u32 k = 0; who && k < FF_PARTIES; ++k) {
+    FfPartyRow *r = ecs_component_get_mut(w, ps->entity[k], FfPartyRow);
+    if (r && r->id && ff_party_index(r, who) >= 0) return r;
+  }
+  return NULL;
+}
+
+static void ff_party_tell(EcsWorld *w, EcsEntity e, u32 kind, u32 a, i32 b) {
+  FfFeed *f = ff_party_live(w, e) ? ecs_component_get_mut(w, e, FfFeed) : NULL;
+  if (f) ff_town_feed(f, kind, a, b);
+}
+
+static void ff_party_tell_all(EcsWorld *w, const FfPartyRow *r, u32 event, i32 b) {
+  for (u32 i = 0; i < r->size; ++i) ff_party_tell(w, r->avatar[i], FF_FEED_PARTY, event, b);
+}
+
+// AddPartyMember(NULL…): the character's view holds no party; an invite waiting on it stays
+static void ff_party_unview(EcsWorld *w, EcsEntity e) {
+  FfParty *v = ff_party_live(w, e) ? ecs_component_get_mut(w, e, FfParty) : NULL;
+  if (v) *v = (FfParty){.invite_from = v->invite_from, .invite_level = v->invite_level, .invite_job = v->invite_job,
+                        .invite_seq = v->invite_seq};
+}
+
+// CParty::Serialize to every member online (party.cpp:169-223), each one's level and job as last seen
+static void ff_party_publish(EcsWorld *w, FfPartyRow *r) {
+  FfParty view = {.id = r->id, .size = r->size, .level = r->level, .exp = r->exp, .point = r->point,
+                  .share_item = r->share_item, .share_exp = r->share_exp};
+  for (u32 i = 0; i < r->size; ++i) {
+    const FfCharacter *c = ff_party_live(w, r->avatar[i]) ? ecs_component_get(w, r->avatar[i], FfCharacter) : NULL;
+    if (c) r->level_of[i] = c->level, r->job_of[i] = c->job;
+    view.member[i] = r->member[i], view.member_level[i] = r->level_of[i], view.member_job[i] = r->job_of[i];
+    if (!r->avatar[i]) view.offline |= 1u << i;
+  }
+  b32 unborn = false;
+  for (u32 i = 0; i < r->size; ++i) {
+    FfParty *v = ff_party_live(w, r->avatar[i]) ? ecs_component_get_mut(w, r->avatar[i], FfParty) : NULL;
+    // a member back this tick whose avatar the world has not made yet takes the view on a later tick
+    unborn |= r->avatar[i] && !v;
+    if (!v) continue;
+    view.me = r->member[i], view.invite_from = v->invite_from, view.invite_level = v->invite_level, view.invite_seq = v->invite_seq;
+    view.invite_job = v->invite_job;
+    *v = view;
+  }
+  r->dirty = unborn;
+}
+
+// a member here whose level or job moved since its view was published
+static b32 ff_party_moved(EcsWorld *w, const FfPartyRow *r) {
+  for (u32 i = 0; i < r->size; ++i) {
+    const FfCharacter *c = ff_party_live(w, r->avatar[i]) ? ecs_component_get(w, r->avatar[i], FfCharacter) : NULL;
+    if (c && (c->level != r->level_of[i] || c->job != r->job_of[i])) return true;
+  }
+  return false;
+}
+
+static void ff_party_swap(FfPartyRow *r, u32 i, u32 j) {
+  u32 member = r->member[i], away = r->away_since[i];
+  EcsEntity avatar = r->avatar[i];
+  i32 level = r->level_of[i], job = r->job_of[i];
+  r->member[i] = r->member[j], r->avatar[i] = r->avatar[j], r->away_since[i] = r->away_since[j];
+  r->level_of[i] = r->level_of[j], r->job_of[i] = r->job_of[j];
+  r->member[j] = member, r->avatar[j] = avatar, r->away_since[j] = away, r->level_of[j] = level, r->job_of[j] = job;
+}
+
+// DeleteMember (party.cpp:143-161) and what the worlds tell (DPCoreClient.cpp:913-994): the ones after it move up;
+// under two members the party is deleted, the last one hearing PARTYDESTROY (DPCacheSrvr.cpp:927-933); a leader who
+// leaves is followed by the old second (:934-951)
+static void ff_party_drop(EcsWorld *w, FfPartyRow *r, u32 at) {
+  u32 gone = r->member[at];
+  EcsEntity e = r->avatar[at];
+  for (u32 i = at; i + 1 < r->size; ++i) ff_party_swap(r, i, i + 1);
+  --r->size;
+  r->member[r->size] = 0, r->avatar[r->size] = 0;
+  ff_party_unview(w, e);
+  ff_party_tell(w, e, FF_FEED_PARTY, FF_PARTY_EXIT, 0);
+  if (r->size < 2) {
+    ff_party_unview(w, r->avatar[0]);
+    ff_party_tell(w, r->avatar[0], FF_FEED_PARTY, FF_PARTY_DESTROY, 0);
+    *r = (FfPartyRow){0};
+    return;
+  }
+  r->dirty = true;
+  ff_party_tell_all(w, r, FF_PARTY_REMOVE, (i32)gone);
+  if (at == 0) ff_party_tell_all(w, r, FF_PARTY_LEADER, (i32)r->member[0]);
+}
+
+// RemoveConnection (party.cpp:1191-1255; DPCoreClient.cpp:1022-1099): the member is away from this tick; a leader who
+// goes hands the party to the first member still here, and a party with nobody here is deleted
+static void ff_party_away(EcsWorld *w, FfPartyRow *r, u32 at, u32 tick) {
+  r->avatar[at] = 0, r->away_since[at] = tick, r->dirty = true;
+  ff_party_tell_all(w, r, FF_PARTY_OFFLINE, (i32)r->member[at]);
+  if (at != 0) return;
+  for (u32 j = 1; j < r->size; ++j) {
+    if (!r->avatar[j]) continue;
+    ff_party_swap(r, 0, j);
+    return;
+  }
+  *r = (FfPartyRow){0};
+}
+
+// AddConnection (party.cpp:1165-1189; DPCoreClient.cpp:996-1020): a returning member is here again
+static void ff_party_back(EcsWorld *w, FfParties *ps, u32 slot, EcsEntity e) {
+  ps->avatar[slot] = e;
+  FfPartyRow *r = ff_party_of(w, ps, slot + 1);
+  if (!r) return;
+  ff_party_tell_all(w, r, FF_PARTY_ONLINE, (i32)(slot + 1));
+  i32 at = ff_party_index(r, slot + 1);
+  r->avatar[at] = e, r->away_since[at] = 0;
+  r->dirty = true;
+}
+
+// the regular party requests in the core's order (DPSrvr.cpp:9787-9840; DPCacheSrvr.cpp:720-1102). A refusal v15 sends
+// the requester comes back as its own; one it sends the leader lands in the leader's feed; "silent" changes nothing
+// client: the invite confirm (CWndPartyConfirm, DPClient.cpp:4483-4518) for the invite the server's view holds: it shows
+// until this client answers that invite, so a pending invite shows on the first snapshot and a new one from the same
+// leader shows again, with no feed entry needed
+typedef struct {
+  u32 answered; // the invite_seq this client last answered
+} FfPartyConfirm;
+
+static b32 ff_party_confirming(const FfPartyConfirm *c, const FfParty *v) {
+  return v->invite_from && v->invite_seq != c->answered;
+}
+
+// a frame's answer to the confirm, 1 YES and 2 NO: only a frame that began with the confirm owning the input takes one,
+// so the keys and click of the frame it arrives in stay with whoever owned them then
+static u32 ff_party_confirm_key(const FfPartyConfirm *c, const FfParty *v, b32 held, b32 yes, b32 no) {
+  if (!held || !ff_party_confirming(c, v)) return 0;
+  return yes ? 1u : no ? 2u : 0u;
+}
+
+// YES joins, NO declines with reason 0 (WndParty.cpp CWndPartyConfirm::OnChildNotify)
+static void ff_party_confirm_answer(FfPartyConfirm *c, const FfParty *v, FfTownAsks *asks, b32 yes) {
+  if (ff_party_confirming(c, v) && ff_town_ask(asks, yes ? FF_REQ_PARTY_ACCEPT : FF_REQ_PARTY_DECLINE, 0, 0, 0, 0))
+    c->answered = v->invite_seq;
+}
+
+#define FF_PARTY_BATTLE_TICKS 600u // attack mode's 150 world frames at 15 a second, as ticks (spec 04 §9)
+
+static u32 ff_party_request(EcsWorld *w, FfParties *ps, EcsEntity self, const FfInput *in, u32 tick) {
+  u32 me = ff_party_slot(w, self);
+  FfPartyRow *mine = ff_party_of(w, ps, me);
+  FfParty *view = ecs_component_get_mut(w, self, FfParty);
+  switch (in->op) {
+  case FF_REQ_PARTY_INVITE: {
+    // the client's own checks, which the server repeats (WndWorld.cpp:11227-11247): only its leader adds, up to 8
+    if (mine && mine->member[0] != me) return FF_TID_PARTY_LEADER;
+    if (mine && mine->size + 1 > FF_PARTY_MEMBERS) return FF_TID_FULLPARTY3;
+    EcsEntity to = ff_party_live(w, in->a <= FF_TOWN_ROSTER ? ps->avatar[in->a - 1] : 0);
+    if (!to) return FF_TID_PARTY_OTHERSVR;
+    FfPartyRow *theirs = ff_party_of(w, ps, in->a);
+    if (theirs) return theirs == mine ? FF_TID_PARTY_EXISTCHR : FF_TID_PARTY_OTHER;
+    // IsAttackMode (Mover.cpp:9227-9233) measured on ticks: a hit or swing 599 ticks back still refuses, 600 does not
+    const FfAvatar *ta = ecs_component_get(w, to, FfAvatar);
+    if (ta->atk_cnt && tick - ta->battle_tick < FF_PARTY_BATTLE_TICKS) return FF_TID_BATTLE_NOTPARTY;
+    FfParty *invited = ecs_component_get_mut(w, to, FfParty);
+    if (invited->invite_from) return 0;
+    const FfCharacter *c = ecs_component_get(w, self, FfCharacter);
+    invited->invite_from = me, invited->invite_level = c->level, invited->invite_job = c->job, ++invited->invite_seq;
+    ff_party_tell(w, to, FF_FEED_PARTY, FF_PARTY_INVITED, (i32)me);
+    return 0;
+  }
+  case FF_REQ_PARTY_ACCEPT: case FF_REQ_PARTY_DECLINE: {
+    u32 from = view->invite_from;
+    if (!from) return 0;
+    view->invite_from = 0, view->invite_level = view->invite_job = 0;
+    EcsEntity leader = ff_party_live(w, ps->avatar[from - 1]);
+    if (!leader) return 0;
+    // AddPartyRequestCancel names the invitee to the leader (User.cpp:1367; DPClient.cpp:4531-4578)
+    if (in->op == FF_REQ_PARTY_DECLINE) {
+      ff_party_tell(w, leader, FF_FEED_PARTY, in->a == 3 ? FF_PARTY_DENIED : FF_PARTY_DECLINED, (i32)me);
+      return 0;
+    }
+    if (mine) {
+      ff_party_tell(w, leader, FF_FEED_REFUSED, FF_TID_PARTY_DIFFERENT, (i32)in->op);
+      return 0;
+    }
+    FfPartyRow *r = ff_party_of(w, ps, from);
+    if (r) {
+      u32 full = r->level <= 5 ? FF_TID_FULLPARTY1 : r->level <= 9 ? FF_TID_FULLPARTY2 : FF_TID_FULLPARTY3;
+      u32 refused = r->member[0] != from ? FF_TID_PARTY_NOINVITE : r->size >= FF_PARTY_MEMBERS ? full : 0;
+      if (refused) {
+        ff_party_tell(w, leader, FF_FEED_REFUSED, refused, (i32)in->op);
+        return 0;
+      }
+      // an add goes to every member, the newcomer too, each told JOIN1 of it (DPCoreClient.cpp:848-868;
+      // DPClient.cpp:4418-4424)
+      r->member[r->size] = me, r->avatar[r->size++] = self;
+      ff_party_tell_all(w, r, FF_PARTY_JOIN1, (i32)me);
+      r->dirty = true;
+      return 0;
+    }
+    {
+      // NewParty: a self-invite fails without a word (party.cpp:916-922)
+      if (from == me) return 0;
+      for (u32 k = 0; k < FF_PARTIES && !r; ++k) {
+        FfPartyRow *free = ecs_component_get_mut(w, ps->entity[k], FfPartyRow);
+        if (free && !free->id) r = free;
+      }
+      if (!r) return 0;
+      *r = (FfPartyRow){.id = ++ps->next_id, .size = 2, .level = 1, .last_item = from};
+      r->member[0] = from, r->avatar[0] = leader, r->member[1] = me, r->avatar[1] = self;
+      // a new party: the leader is told PARTYCREATE and JOIN1, the member JOIN2 (DPClient.cpp:4377-4395)
+      ff_party_tell(w, leader, FF_FEED_PARTY, FF_PARTY_CREATE, 0);
+      ff_party_tell(w, leader, FF_FEED_PARTY, FF_PARTY_JOIN1, (i32)me);
+    }
+    ff_party_tell(w, self, FF_FEED_PARTY, FF_PARTY_JOIN2, (i32)from);
+    r->dirty = true;
+    return 0;
+  }
+  case FF_REQ_PARTY_LEAVE: case FF_REQ_PARTY_KICK: {
+    if (!mine) return 0;
+    u32 target = in->op == FF_REQ_PARTY_LEAVE ? me : in->a;
+    if (target != me && mine->member[0] != me) return 0;
+    i32 at = ff_party_index(mine, target);
+    if (at < 0) return FF_TID_PARTY_DIFFERENT;
+    ff_party_drop(w, mine, (u32)at);
+    mine->dirty = true;
+    return 0;
+  }
+  case FF_REQ_PARTY_LEADER: {
+    if (!mine) return 0;
+    if (in->a == me) return FF_TID_PARTY_MASTER;
+    if (mine->member[0] != me) return 0;
+    i32 at = ff_party_index(mine, in->a);
+    if (at < 0) return FF_TID_PARTY_NOTMEMBER;
+    if (!ff_party_live(w, mine->avatar[at])) return 0;
+    ff_party_swap(mine, 0, (u32)at);
+    ff_party_tell_all(w, mine, FF_PARTY_LEADER, (i32)in->a);
+    mine->dirty = true;
+    return 0;
+  }
+  case FF_REQ_PARTY_ITEM: case FF_REQ_PARTY_EXP:
+    if (!mine) return FF_TID_PARTY_NONE;
+    // the EXP mode applies only to an advanced party (DPCacheSrvr.cpp:1088-1096)
+    if (mine->member[0] != me || in->op == FF_REQ_PARTY_EXP) return 0;
+    mine->share_item = in->a;
+    mine->dirty = true;
+    return 0;
+  default: return FF_TID_INVALID;
+  }
+}
+
+// ---------- parties: a death's EXP ----------
+
+// AddExperienceSolo's part (Mover.cpp:6168-6255): 70%, 40% or 10% at one to two, three to four, five or more levels
+// above the mob, capped at the level's nLimitExp
+static i64 ff_town_solo_exp(f32 value, i32 level, i32 mob_level, i64 cap) {
+  i32 gap = level - mob_level;
+  f64 exp = gap <= 0 ? (f64)value : (f64)value * (f64)(gap <= 2 ? .7f : gap <= 4 ? .4f : .1f);
+  return (i64)MIN(exp, (f64)cap);
+}
+
+// GetExperienceReduceFactor (Mover.cpp:6441-6462) for the world server's LANG_ENG (WorldServer.rc:137-138)
+static f32 ff_party_reduce(i32 mob_level, i32 max_level) {
+  static const f32 factor[10] = {0.8f, 0.8f, 0.6f, 0.35f, 0.2f, 0.12f, 0.08f, 0.04f, 0.02f, 0.01f};
+  i32 delta = max_level - mob_level;
+  return delta <= 0 ? 1.0f : factor[MIN(delta, 9)];
+}
+
+// AddPartyMemberExperience / AddExperienceSolo's AddExperience (Mover.cpp:5819-5844; MoverParam.cpp:1054-1493): a
+// level gained refills the pools
+static void ff_party_award(EcsWorld *w, EcsEntity e, i64 exp) {
+  FfCharacter *c = ecs_component_get_mut(w, e, FfCharacter);
+  FfProgress *g = ecs_component_get_mut(w, e, FfProgress);
+  FfFeed *f = ecs_component_get_mut(w, e, FfFeed);
+  if (!c || !g || !f) return;
+  i32 level = c->level;
+  ff_town_gain(c, g, f, exp);
+  if (c->level > level) ff_town_pools(c, g, ecs_component_get(w, e, FfGear), ecs_component_get(w, e, FfBuffs), true);
+  ecs_component_get_mut(w, e, FfAvatar)->save_dirty = true;
+}
+
+static b32 ff_party_near(EcsWorld *w, EcsEntity e, v3 at, f32 range) {
+  const FfBody *b = ff_party_live(w, e) ? ecs_component_get(w, e, FfBody) : NULL;
+  return b && v3_distancesq(b->pos, at) < range * range;
+}
+
+// AddExperienceKillMember (Mover.cpp:6085-6168): the enemies by ascending OBJID (m_idEnemies is a map), each inside
+// 64 m of the corpse taking its part of fExpValue; a party member's part pools the later in-range members' damage and
+// is shared among the members inside 64 m of that member. A party of one there takes it as AddExperienceSolo
+static void ff_party_kill(EcsWorld *w, const FfParties *ps, const FfTownKill *k) {
+  const FfMobSpec *m = &ff_mob_specs[k->spec];
+  if (k->total <= 0) return;
+  TempAllocator ta = tctx_temp_allocator_begin(NULL);
+  EcsEntity *enemy = ALLOC_ARRAY(&ta.allocator, EcsEntity, FF_TOWN_ENEMIES);
+  i32 *hit = ALLOC_ARRAY(&ta.allocator, i32, FF_TOWN_ENEMIES);
+  EcsEntity *member = ALLOC_ARRAY(&ta.allocator, EcsEntity, FF_PARTY_MEMBERS);
+  u32 n = 0;
+  for (u32 j = 0; j < FF_TOWN_ENEMIES; ++j) {
+    if (k->hit[j] <= 0 || !k->enemy[j]) continue;
+    u32 at = n++;
+    for (; at > 0 && enemy[at - 1] > k->enemy[j]; --at) enemy[at] = enemy[at - 1], hit[at] = hit[at - 1];
+    enemy[at] = k->enemy[j], hit[at] = k->hit[j];
+  }
+  // nExpValue * m_fExp_Rate (Mover.cpp:6006), both at 1 here
+  f64 value = (f64)m->xp;
+  for (u32 j = 0; j < n; ++j) {
+    if (!enemy[j] || !ff_party_near(w, enemy[j], k->pos, FF_TOWN_SHARE_RANGE)) continue;
+    FfPartyRow *r = ff_party_of(w, ps, ff_party_slot(w, enemy[j]));
+    i32 pooled = hit[j];
+    for (u32 q = j + 1; r && q < n; ++q) {
+      if (!enemy[q]) continue;
+      if (!ff_party_near(w, enemy[q], k->pos, FF_TOWN_SHARE_RANGE)) enemy[q] = 0;
+      else if (ff_party_index(r, ff_party_slot(w, enemy[q])) >= 0) pooled += hit[q], enemy[q] = 0;
+    }
+    f32 person = (f32)(value * (f64)((f32)pooled / (f32)k->total));
+    const FfCharacter *c = ecs_component_get(w, enemy[j], FfCharacter);
+    i32 count = 0, total_level = 0, max_level = 0;
+    // GetPartyMemberFind (Mover.cpp:6049-6083): online members inside 64 m of this one, in party order
+    for (u32 i = 0; r && i < r->size; ++i) {
+      if (!ff_party_near(w, r->avatar[i], ecs_component_get(w, enemy[j], FfBody)->pos, FF_TOWN_SHARE_RANGE)) continue;
+      i32 level = ecs_component_get(w, r->avatar[i], FfCharacter)->level;
+      member[count++] = r->avatar[i], total_level += level, max_level = MAX(max_level, level);
+    }
+    if (count < 2) {
+      ff_party_award(w, enemy[j], ff_town_solo_exp(person, c->level, m->level, ff_level_specs[c->level].cap));
+      continue;
+    }
+    // AddExperienceParty (Mover.cpp:6258-6294), GetPoint (party.cpp:260-298) and the core's OnAddPartyExp
+    // (DPCoreSrvr.cpp:744-784): one step up the expParty row of its level, at PartyExpRate 1
+    f64 exp = (f64)person * (f64)ff_party_reduce(m->level, max_level);
+    if (total_level / count - m->level < 5 && r->level < FF_PARTY_LEVEL_MAX) {
+      r->exp += (m->level / 25 + 1) * 10;
+      if (r->exp >= ff_partylevel_specs[r->level].exp) {
+        r->exp -= ff_partylevel_specs[r->level].exp;
+        r->point += ff_partylevel_specs[r->level].point;
+        ++r->level;
+        ff_party_tell_all(w, r, FF_PARTY_LEVEL, r->level);
+      }
+      r->dirty = true;
+    }
+    // AddExperiencePartyLevel (Mover.cpp:6395-6438): the level-squared shares above nMaxLevel10
+    i32 floor = MAX(max_level - 20, 0);
+    f32 squares = 0;
+    for (i32 i = 0; i < count; ++i) {
+      f32 level = (f32)ecs_component_get(w, member[i], FfCharacter)->level;
+      squares += level * level;
+    }
+    f32 add = (f32)((exp * 0.2f) * (count - 1));
+    for (i32 i = 0; i < count; ++i) {
+      i32 level = ecs_component_get(w, member[i], FfCharacter)->level;
+      if (level <= floor) continue;
+      i64 share = (i64)((exp + add) * (((f32)level * (f32)level) / squares));
+      ff_party_award(w, member[i], MIN(share, ff_level_specs[level].cap));
+    }
+  }
+  tctx_temp_allocator_end(ta);
+}
+
 
 typedef struct {
   u32 item;
@@ -1592,25 +2022,48 @@ static u32 ff_town_loot(u64 *rng, i32 delta, const FfMobSpec *m, const FfMobDrop
   return n;
 }
 
-// one avatar's part of a death, in AttackArbiter.cpp:786-791 order: its EXP share (SubExperience), then the drop if it is
+static i32 ff_town_quest_at(const FfQuestLog *l, u32 quest) {
+  for (u32 j = 0; j < l->count; ++j)
+    if (l->id[j] == quest) return (i32)j;
+  return -1;
+}
+
+// every component of another avatar, for a death or a pickup that reaches its party
+static FfTownParts ff_town_parts(EcsWorld *w, EcsEntity e) {
+  return (FfTownParts){.body = ecs_component_get_mut(w, e, FfBody), .gear = ecs_component_get_mut(w, e, FfGear),
+                       .character = ecs_component_get_mut(w, e, FfCharacter),
+                       .progress = ecs_component_get_mut(w, e, FfProgress), .purse = ecs_component_get_mut(w, e, FfPurse),
+                       .bank = ecs_component_get_mut(w, e, FfBank), .log = ecs_component_get_mut(w, e, FfQuestLog),
+                       .feed = ecs_component_get_mut(w, e, FfFeed), .buffs = ecs_component_get_mut(w, e, FfBuffs),
+                       .bar = ecs_component_get_mut(w, e, FfSkillBar), .avatar = ecs_component_get_mut(w, e, FfAvatar)};
+}
+
+// one avatar's part of a death after its EXP (ff_party_kill), in AttackArbiter.cpp:786-791 order: the drop if it is
 // the loot owner (DropItemByDied, rolled at the level the EXP left it), then the quest kill counters if it killed
 // (Mover.cpp:5288-5330)
-static void ff_town_die(FfTownCtx *x, const FfTownKill *k, i32 hit, b32 loot, b32 killer) {
+static void ff_town_die(FfTownCtx *x, const FfTownKill *k, b32 loot, b32 killer) {
   const FfMobSpec *m = &ff_mob_specs[k->spec];
   FfCharacter *c = x->p.character;
-  i32 level = c->level;
-  i64 share = ff_town_exp_share(m->xp, hit, k->total, c->level, m->level, ff_level_specs[c->level].cap);
-  if (share > 0) ff_town_gain(c, x->p.progress, x->p.feed, share);
+  FfPartyRow *party = ff_party_of(x->world, x->parties, x->p.avatar->slot + 1);
   if (loot) {
-    // the quest items first, by the drop owner's quests (QuestItemGenerator, Mover.cpp:7408-7525), then the generator
+    // the quest items first, by the drop owner's quests (QuestItemGenerator, Mover.cpp:7408-7525): one roll, then in a
+    // party each member inside 64 m of the corpse on that quest step gets it (__IMPROVE_QUEST_INTERFACE, :7449-7497)
     FfQuestHost host = ff_town_host(x);
     for (u32 i = 0; i < FF_QUEST_DROP_COUNT; ++i) {
       const FfQuestDrop *d = &ff_quest_drops[i];
-      if (d->mover != m->id) continue;
-      for (u32 j = 0; j < x->p.log->count; ++j) {
-        if (x->p.log->id[j] != d->quest) continue;
-        if (x->p.log->state[j] == d->state) ff_quest_roll_drop(&host, d);
-        break;
+      i32 j = d->mover == m->id ? ff_town_quest_at(x->p.log, d->quest) : -1;
+      if (j < 0 || x->p.log->state[j] != d->state) continue;
+      i32 n = ff_quest_roll_count(&host, d);
+      for (u32 g = 0; n && g < (party ? party->size : 1); ++g) {
+        EcsEntity e = party ? party->avatar[g] : x->self;
+        if (party && !ff_party_near(x->world, e, k->pos, FF_TOWN_SHARE_RANGE)) continue;
+        FfTownCtx mx = *x;
+        mx.self = e, mx.p = ff_town_parts(x->world, e);
+        i32 at = ff_town_quest_at(mx.p.log, d->quest);
+        if (at < 0 || mx.p.log->state[at] != d->state) continue;
+        FfQuestHost give = ff_town_host(&mx);
+        ff_quest_give_drop(&give, d, n);
+        mx.p.avatar->save_dirty = true;
       }
     }
     TempAllocator ta = tctx_temp_allocator_begin(NULL);
@@ -1620,7 +2073,7 @@ static void ff_town_die(FfTownCtx *x, const FfTownKill *k, i32 hit, b32 loot, b3
     for (u32 i = 0; i < n; ++i) {
       // bJJim: a RANK_SUPER or event mover's drop is anyone's (Mover.cpp:7797-7802, 7898-7902, 8027-8032)
       ff_town_drop(x, (FfGround){.item = found[i].item, .amount = found[i].amount, .owner = m->unowned ? 0 : x->self,
-                                .pos = k->pos}, found[i].scatter);
+                                .mob = true, .pos = k->pos}, found[i].scatter);
     }
     tctx_temp_allocator_end(ta);
   }
@@ -1630,13 +2083,92 @@ static void ff_town_die(FfTownCtx *x, const FfTownKill *k, i32 hit, b32 loot, b3
       const FfQuestProp *q = ff_quest_prop(l->id[i]);
       if (ff_quest_counts_kill(q, m->id, 0, l->kills0[i])) ++l->kills0[i];
       if (ff_quest_counts_kill(q, m->id, 1, l->kills1[i])) ++l->kills1[i];
+      // a party quest (m_nBeginCondParty 2) counts for every member inside 64 m of the corpse on that quest, the killer
+      // in a party only (Mover.cpp:5296-5318)
+      for (u32 slot = 0; q && q->party == 2 && party && slot < 2; ++slot) {
+        if (q->kill_npc[slot] != m->id) continue;
+        for (u32 g = 0; g < party->size; ++g) {
+          if (!ff_party_near(x->world, party->avatar[g], k->pos, FF_TOWN_SHARE_RANGE)) continue;
+          FfQuestLog *ml = ecs_component_get_mut(x->world, party->avatar[g], FfQuestLog);
+          i32 at = ff_town_quest_at(ml, l->id[i]);
+          i16 *kills = at < 0 ? NULL : slot ? &ml->kills1[at] : &ml->kills0[at];
+          if (!kills || *kills >= q->kill_num[slot]) continue;
+          ++*kills;
+          ecs_component_get_mut(x->world, party->avatar[g], FfAvatar)->save_dirty = true;
+        }
+      }
     }
   }
-  if (c->level > level) ff_town_pools(c, x->p.progress, x->p.gear, x->p.buffs, true);
+}
+
+// the members inside 32 m of the picker, in party order (MoverEquip.cpp:2334-2341; MoverActEvent.cpp:2334-2352)
+static u32 ff_party_around(EcsWorld *w, const FfPartyRow *r, v3 at, EcsEntity *out) {
+  u32 n = 0;
+  for (u32 i = 0; i < r->size; ++i)
+    if (ff_party_near(w, r->avatar[i], at, FF_PARTY_LOOT_RANGE)) out[n++] = r->avatar[i];
+  return n;
+}
+
+// PickupGold (MoverEquip.cpp:2304-2386): a party member's pick of a death's Penya is split evenly among the members
+// around it, the rest to random(k) of them; anyone else keeps it all
+static u32 ff_party_gold(FfTownCtx *x, FfPartyRow *r, const FfGround *g) {
+  if (!r || !g->mob) {
+    ff_town_gold_pick(&x->p.purse->penya, g->amount);
+    ff_town_feed(x->p.feed, FF_FEED_PENYA, 0, g->amount);
+    return 0;
+  }
+  TempAllocator ta = tctx_temp_allocator_begin(NULL);
+  EcsEntity *list = ALLOC_ARRAY(&ta.allocator, EcsEntity, FF_PARTY_MEMBERS);
+  u32 k = ff_party_around(x->world, r, x->p.body->pos, list);
+  i32 share = g->amount / (i32)k, rest = g->amount % (i32)k;
+  for (u32 i = 0; share && i < k; ++i) {
+    ff_town_gold_pick(&ecs_component_get_mut(x->world, list[i], FfPurse)->penya, share);
+    ff_party_tell(x->world, list[i], FF_FEED_PENYA, 0, share);
+    ecs_component_get_mut(x->world, list[i], FfAvatar)->save_dirty = true;
+  }
+  EcsEntity lucky = rest ? list[ff_town_crt_random(&x->ground->crt, k)] : 0;
+  if (lucky) {
+    ff_town_gold_pick(&ecs_component_get_mut(x->world, lucky, FfPurse)->penya, rest);
+    ff_party_tell(x->world, lucky, FF_FEED_PENYA, 0, rest);
+    ecs_component_get_mut(x->world, lucky, FfAvatar)->save_dirty = true;
+  }
+  tctx_temp_allocator_end(ta);
+  return 0;
+}
+
+// SubLootDropMobParty (MoverActEvent.cpp:2320-2487): the share mode picks who among the members around the picker gets
+// a death's item, mode 3 by xRandom (:2400-2403), and the party remembers that one whether or not its bag takes it; a
+// full bag leaves it on the ground
+static u32 ff_party_item(FfTownCtx *x, FfPartyRow *r, const FfGround *g) {
+  TempAllocator ta = tctx_temp_allocator_begin(NULL);
+  EcsEntity *list = ALLOC_ARRAY(&ta.allocator, EcsEntity, FF_PARTY_MEMBERS);
+  u32 k = ff_party_around(x->world, r, x->p.body->pos, list);
+  EcsEntity to = x->self;
+  if (r->share_item == 1) {
+    to = list[0];
+    for (u32 i = 0; i < k; ++i)
+      if (ff_party_slot(x->world, list[i]) == r->last_item) to = list[i + 1 < k ? i + 1 : 0], i = k;
+  }
+  if (r->share_item == 2 && ff_party_slot(x->world, list[0]) == r->member[0]) to = list[0];
+  if (r->share_item == 3) to = list[ff_town_roll(&x->p.avatar->rng, k)];
+  r->last_item = ff_party_slot(x->world, to);
+  u32 refused = 0;
+  if (!ff_town_create_item(ecs_component_get_mut(x->world, to, FfPurse), g->item, g->amount)) {
+    if (to == x->self) refused = FF_TID_LACKSPACE;
+    else ff_party_tell(x->world, to, FF_FEED_REFUSED, FF_TID_LACKSPACE, FF_REQ_PICKUP), refused = ~0u;
+  } else {
+    ecs_component_get_mut(x->world, to, FfAvatar)->save_dirty = true;
+    for (u32 i = 0; i < k; ++i) {
+      if (list[i] == to) ff_party_tell(x->world, to, FF_FEED_ITEM, g->item, g->amount);
+      else ff_party_tell(x->world, list[i], FF_FEED_REAP_FROM, g->item, (i32)r->last_item);
+    }
+  }
+  tctx_temp_allocator_end(ta);
+  return refused;
 }
 
 // CUser::DoPickItem (User.cpp:7055) after CMover::IsLoot (MoverActEvent.cpp:2193-2236): a held item is only ever its
-// holder's; another's drop is refused for SEC(7) unless its owner has left the world. Party members are not ported
+// holder's; another's drop is refused for SEC(7) unless its owner has left the world or the picker is in its party
 static u32 ff_town_pickup(FfTownCtx *x, u32 serial) {
   for (u32 i = 0; serial && i < x->ground->entity.len; ++i) {
     EcsEntity e = x->ground->entity.items[i];
@@ -1648,11 +2180,17 @@ static u32 ff_town_pickup(FfTownCtx *x, u32 serial) {
     f32 radius = g->item ? ff_equipment_ground_radius(g->item) : ff_equipment_gold_radius(g->amount);
     if (!ff_combat_reach(x->p.body->pos, g->pos, 0, ff_player_spec.radius, radius)) return FF_TID_RANGE;
     if (g->holder && g->holder != x->p.avatar->slot + 1) return FF_TID_PRIORITY;
-    b32 owned = g->owner && g->owner != x->self && ecs_component_get(x->world, g->owner, FfAvatar);
-    if (owned && x->now - g->dropped < FF_TOWN_LOOT_SECONDS) return FF_TID_PRIORITY;
-    if (g->item && !ff_town_create_item(x->p.purse, g->item, g->amount)) return FF_TID_LACKSPACE;
-    if (!g->item && !ff_gold_add(&x->p.purse->penya, g->amount)) return FF_TID_INVALID;
-    ff_town_feed(x->p.feed, g->item ? FF_FEED_ITEM : FF_FEED_PENYA, g->item, g->amount);
+    FfPartyRow *party = ff_party_of(x->world, x->parties, x->p.avatar->slot + 1);
+    b32 owned = g->owner && g->owner != x->self && ecs_component_get(x->world, g->owner, FfAvatar) &&
+                ff_party_index(party, ff_party_slot(x->world, g->owner)) < 0;
+    if (owned && ff_town_loot_locked((u32)x->tick, g->drop_tick)) return FF_TID_PRIORITY;
+    // DoLoot (MoverActEvent.cpp:2576-2620): Penya, a death's item to a party, else the picker's bag
+    u32 refused = 0;
+    if (!g->item) refused = ff_party_gold(x, party, g);
+    else if (party && g->mob) refused = ff_party_item(x, party, g);
+    else if (!ff_town_create_item(x->p.purse, g->item, g->amount)) refused = FF_TID_LACKSPACE;
+    else ff_town_feed(x->p.feed, FF_FEED_ITEM, g->item, g->amount);
+    if (refused) return refused == ~0u ? 0 : refused;
     ecs_entity_destroy(x->world, e);
     x->ground->entity.items[i] = 0;
     return 0;
@@ -1994,7 +2532,7 @@ ecs_system(ff_town_markers, EcsInOut(FfAvatar), EcsInOut(FfStride), EcsInOut(FfC
     const FfStride *t = ecs_sys_get_component(FfStride, i);
     b32 approach = arrival && ecs_sys_get_component(FfSkillBar, i)->approach;
     if (a->contacts == t->contacts && a->releases == t->releases && !approach) continue;
-    FfTownCtx x = {.world = it->world, .self = it->entities[i], .now = now, .mobs = ecs_sys_get_resource(FfTownMobs),
+    FfTownCtx x = {.world = it->world, .self = it->entities[i], .now = now, .tick = tick, .mobs = ecs_sys_get_resource(FfTownMobs),
                    .fight = ecs_sys_get_resource_mut(FfTownFight), .stride = ecs_sys_get_component_mut(FfStride, i),
                    .p = {.avatar = ecs_sys_get_component_mut(FfAvatar, i), .character = ecs_sys_get_component_mut(FfCharacter, i),
                          .progress = ecs_sys_get_component_mut(FfProgress, i), .gear = ecs_sys_get_component_mut(FfGear, i),
@@ -2031,13 +2569,15 @@ ecs_system(ff_town_buffs, EcsInOut(FfAvatar), EcsInOut(FfBuffs), EcsInOut(FfChar
 
 ecs_system(ff_town_requests, EcsIn(FfInput), EcsInOut(FfAvatar), EcsInOut(FfBody), EcsInOut(FfStride), EcsInOut(FfGear),
            EcsInOut(FfCharacter), EcsInOut(FfProgress), EcsInOut(FfPurse), EcsInOut(FfBank), EcsInOut(FfQuestLog),
-           EcsInOut(FfFeed), EcsInOut(FfBuffs), EcsInOut(FfSkillBar), EcsResIn(NetSimTime), EcsResIn(FfTownMobs),
-           EcsResIn(FfTownEventNpcs), ecs_deps(EcsExternIn(FfMob))) {
+           EcsInOut(FfFeed), EcsInOut(FfBuffs), EcsInOut(FfSkillBar), EcsResIn(NetSimTime),
+           EcsResIn(FfTownMobs), EcsResIn(FfTownEventNpcs), ecs_deps(EcsExternIn(FfMob), EcsExternIn(FfParties), EcsExternIn(FfPartyRow))) {
   NetTick tick = net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step);
   f32 now = (f32)tick / 60.0f;
   for (i32 i = 0; i < it->count; ++i) {
     const FfInput *in = ecs_sys_get_component(FfInput, i);
-    if (in->op == FF_REQ_PICKUP || !ff_town_requested(in, ecs_sys_get_component(FfAvatar, i)->applied)) continue;
+    if (in->op == FF_REQ_PICKUP || (in->op >= FF_REQ_PARTY_INVITE && in->op <= FF_REQ_PARTY_EXP) ||
+        !ff_town_requested(in, ecs_sys_get_component(FfAvatar, i)->applied))
+      continue;
     FfTownCtx x = {.p = FF_TOWN_PARTS_OF(i), .world = it->world, .self = it->entities[i], .now = now, .tick = tick,
                    .mobs = ecs_sys_get_resource(FfTownMobs), .stride = ecs_sys_get_component_mut(FfStride, i)};
     u32 from = x.p.feed->seq;
@@ -2047,15 +2587,47 @@ ecs_system(ff_town_requests, EcsIn(FfInput), EcsInOut(FfAvatar), EcsInOut(FfBody
 }
 
 ecs_system(ff_town_pickups, EcsIn(FfInput), EcsInOut(FfAvatar), EcsInOut(FfFeed), EcsInOut(FfBody), EcsInOut(FfPurse),
-           EcsResIn(NetSimTime), EcsResInOut(FfTownGround), ecs_deps(EcsExternInOut(FfGround))) {
-  f32 now = (f32)net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step) / 60.0f;
+           EcsResIn(NetSimTime), EcsResInOut(FfTownGround), EcsResInOut(FfParties),
+           ecs_deps(EcsExternInOut(FfGround), EcsExternInOut(FfPartyRow))) {
+  NetTick tick = net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step);
   for (i32 i = 0; i < it->count; ++i) {
     const FfInput *in = ecs_sys_get_component(FfInput, i);
     if (in->op != FF_REQ_PICKUP || !ff_town_requested(in, ecs_sys_get_component(FfAvatar, i)->applied)) continue;
-    FfTownCtx x = {.world = it->world, .self = it->entities[i], .now = now, .ground = ecs_sys_get_resource_mut(FfTownGround),
+    FfTownCtx x = {.world = it->world, .self = it->entities[i], .now = (f32)tick / 60.0f, .tick = tick,
+                   .ground = ecs_sys_get_resource_mut(FfTownGround),
+                   .parties = ecs_sys_get_resource_mut(FfParties),
                    .p = {.avatar = ecs_sys_get_component_mut(FfAvatar, i), .body = ecs_sys_get_component_mut(FfBody, i),
                          .purse = ecs_sys_get_component_mut(FfPurse, i), .feed = ecs_sys_get_component_mut(FfFeed, i)}};
     ff_town_ack(x.p.avatar, x.p.feed, in, ff_town_valid_payload(in) ? ff_town_pickup(&x, in->a) : FF_TID_INVALID);
+  }
+}
+
+// server: each avatar's party request in entity order; one may change another's party, invite or feed
+ecs_system(ff_town_party, EcsIn(FfInput), EcsInOut(FfAvatar), EcsInOut(FfFeed), EcsInOut(FfParty), EcsIn(FfCharacter),
+           EcsResInOut(FfParties), EcsResIn(NetSimTime), ecs_deps(EcsExternInOut(FfPartyRow))) {
+  FfParties *ps = ecs_sys_get_resource_mut(FfParties);
+  u32 tick = net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step);
+  for (i32 i = 0; i < it->count; ++i) {
+    const FfInput *in = ecs_sys_get_component(FfInput, i);
+    FfAvatar *a = ecs_sys_get_component_mut(FfAvatar, i);
+    if (in->op < FF_REQ_PARTY_INVITE || in->op > FF_REQ_PARTY_EXP || !ff_town_requested(in, a->applied)) continue;
+    u32 refused = ff_town_valid_payload(in) ? ff_party_request(it->world, ps, it->entities[i], in, tick) : FF_TID_INVALID;
+    ff_town_ack(a, ecs_sys_get_component_mut(FfFeed, i), in, refused);
+  }
+}
+
+// server: the core's one-second party worker drops a member away for more than 600 s (party.cpp:1100-1141); every
+// tick each party's view goes to its members online, so a level or job they gained shows
+ecs_system(ff_town_party_clock, EcsInOut(FfPartyRow), EcsResIn(NetSimTime),
+           ecs_deps(EcsExternInOut(FfParty), EcsExternInOut(FfFeed), EcsExternIn(FfCharacter))) {
+  u32 tick = net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step);
+  for (i32 i = 0; i < it->count; ++i) {
+    FfPartyRow *r = ecs_sys_get_component_mut(FfPartyRow, i);
+    for (u32 j = 1; r->id && tick % FF_PARTY_CLOCK == 0 && j < r->size;) {
+      if (r->avatar[j] || tick - r->away_since[j] <= FF_PARTY_TIMEOUT) ++j;
+      else ff_party_drop(it->world, r, j);
+    }
+    if (r->id && (r->dirty || ff_party_moved(it->world, r))) ff_party_publish(it->world, r);
   }
 }
 
@@ -2490,7 +3062,7 @@ ecs_system(ff_town_struck, EcsInOut(FfCharacter), EcsInOut(FfFeed), EcsInOut(FfA
       if (t->move == FF_MOVE_FORWARD || t->move == FF_MOVE_BACK) t->move = FF_MOVE_STAND;
       c->hp -= damage;
       a->save_dirty = true;
-      if (c->hp > 0) a->atk_cnt = 1;
+      if (c->hp > 0) a->atk_cnt = 1, a->battle_tick = (u32)tick;
       else ff_town_died(a, feed, t, c, ecs_sys_get_component(FfProgress, i), ecs_sys_get_component(FfGear, i),
                         ecs_sys_get_component_mut(FfBuffs, i), k);
     }
@@ -2512,31 +3084,33 @@ ecs_system(ff_town_forget, EcsInOut(FfMob), EcsInOut(FfMobEnemies), EcsInOut(FfM
   }
 }
 
-// server: each death's EXP to every enemy in range by its damage share, its drop and quest items to the top damage
-// dealer (the killer when that one has gone), its quest kill to the killer
-ecs_system(ff_town_credit, EcsInOut(FfAvatar), EcsInOut(FfBody), EcsInOut(FfGear), EcsInOut(FfCharacter),
-           EcsInOut(FfProgress), EcsInOut(FfPurse),
-           EcsInOut(FfBank), EcsInOut(FfQuestLog), EcsInOut(FfFeed), EcsInOut(FfBuffs), EcsInOut(FfSkillBar), EcsResIn(FfTownFight),
-           EcsResInOut(FfTownGround),
-           EcsResIn(NetSimTime), ecs_deps(EcsExternInOut(FfGround))) {
+// server: the deaths one at a time in the order they fell (AttackArbiter.cpp:786-814): SubExperience to every enemy in
+// range by its damage share, DropItemByDied to the top damage dealer (the killer when that one has gone), the killer
+// out of attack mode, then DoDie's quest kill to the killer; a later death sees the levels an earlier one gave
+ecs_system(ff_town_credit, EcsResIn(FfTownFight), EcsResInOut(FfTownGround), EcsResIn(NetSimTime), EcsResInOut(FfParties),
+           ecs_deps(EcsExternInOut(FfAvatar), EcsExternInOut(FfBody), EcsExternInOut(FfGear), EcsExternInOut(FfCharacter),
+                    EcsExternInOut(FfProgress), EcsExternInOut(FfPurse), EcsExternInOut(FfBank), EcsExternInOut(FfQuestLog),
+                    EcsExternInOut(FfFeed), EcsExternInOut(FfBuffs), EcsExternInOut(FfSkillBar), EcsExternInOut(FfParty),
+                    EcsExternInOut(FfGround), EcsExternInOut(FfPartyRow))) {
   const FfTownFight *f = ecs_sys_get_resource(FfTownFight);
-  if (!f->kill_count) return;
-  f32 now = (f32)net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step) / 60.0f;
-  for (i32 i = 0; i < it->count; i++) {
-    EcsEntity self = it->entities[i];
-    for (u32 k = 0; k < f->kill_count; k++) {
-      const FfTownKill *kill = &f->kills[k];
-      i32 hit = 0;
-      for (u32 j = 0; j < FF_TOWN_ENEMIES; ++j) hit = kill->hit[j] > 0 && kill->enemy[j] == self ? kill->hit[j] : hit;
-      b32 killer = kill->killer == self;
-      b32 loot = kill->loot == self || (killer && !ecs_component_get(it->world, kill->loot, FfAvatar));
-      if (v3_distancesq(ecs_sys_get_component(FfBody, i)->pos, kill->pos) >= FF_TOWN_SHARE_RANGE * FF_TOWN_SHARE_RANGE) hit = 0;
-      if (!hit && !loot && !killer) continue;
-      FfTownCtx x = {.p = FF_TOWN_PARTS_OF(i), .world = it->world, .self = self, .now = now,
-                     .ground = ecs_sys_get_resource_mut(FfTownGround)};
-      ff_town_die(&x, kill, hit, loot, killer);
+  NetTick tick = net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step);
+  FfTownCtx x = {.world = it->world, .now = (f32)tick / 60.0f, .tick = tick, .ground = ecs_sys_get_resource_mut(FfTownGround),
+                 .parties = ecs_sys_get_resource_mut(FfParties)};
+  for (u32 k = 0; k < f->kill_count; k++) {
+    const FfTownKill *kill = &f->kills[k];
+    ff_party_kill(it->world, x.parties, kill);
+    EcsEntity owner = ecs_component_get(it->world, kill->loot, FfAvatar) ? kill->loot : kill->killer;
+    b32 killer_here = ecs_component_get(it->world, kill->killer, FfAvatar) != NULL;
+    if (ecs_component_get(it->world, owner, FfAvatar)) {
+      x.self = owner, x.p = ff_town_parts(it->world, owner);
+      ff_town_die(&x, kill, true, false);
       x.p.avatar->save_dirty = true;
     }
+    if (!killer_here) continue;
+    x.self = kill->killer, x.p = ff_town_parts(it->world, kill->killer);
+    x.p.avatar->atk_cnt = 0;
+    ff_town_die(&x, kill, false, true);
+    x.p.avatar->save_dirty = true;
   }
 }
 
@@ -2617,8 +3191,8 @@ static u32 ff_town_buff_phase(FfTownFight *f) {
 }
 
 // the avatar a bound session plays: every component of its saved character
-static void ff_town_spawn(EcsWorld *w, NetcodeServer *srv, const FfRoster *roster, FfTownFight *fight, u32 slot, u32 applied,
-                          f64 now) {
+static EcsEntity ff_town_spawn(EcsWorld *w, NetcodeServer *srv, const FfRoster *roster, FfTownFight *fight, u32 slot,
+                               u32 applied, f64 now) {
   const FfTownSave *s = &roster->saves[slot];
   EcsEntity e = ecs_entity_create(w);
   ecs_component_set(w, e, FfBody, s->body);
@@ -2631,10 +3205,12 @@ static void ff_town_spawn(EcsWorld *w, NetcodeServer *srv, const FfRoster *roste
   ecs_component_set(w, e, FfBank, bank);
   ecs_component_set(w, e, FfQuestLog, s->quests);
   ecs_component_set(w, e, FfBuffs, s->buffs);
+  ecs_component_set(w, e, FfParty, {0});
   FfSkillBar bar = {.action_point = s->skill_bar.action_point, .queue = -1};
   mem_cpy(bar.slot, s->skill_bar.slot, sizeof bar.slot);
   ecs_component_set(w, e, FfSkillBar, bar);
   ecs_component_set(w, e, FfFeed, {.ack = applied});
+  ecs_component_set(w, e, FfIdentity, {.slot = slot + 1});
   FfBody body = s->body;
   FfStride stride = {0};
   FfMotion m = ff_motion_start(body.pos, body.yaw);
@@ -2648,6 +3224,7 @@ static void ff_town_spawn(EcsWorld *w, NetcodeServer *srv, const FfRoster *roste
   if (srv) netcode_server_set_view(srv, s->connection, s->body.pos, 400.0f);
   log_info("Flaris: connection % plays character % (level %, % Penya)", fmt_u32(s->connection), fmt_u32(slot),
            fmt_i32(s->character.level), fmt_i32(s->purse.penya));
+  return e;
 }
 
 // a connection that has no character yet: it names its guest key, or hears why it cannot play
@@ -2662,7 +3239,8 @@ static void ff_town_session(EcsWorld *w, u32 connection, u32 refused) {
 
 // server: a verified player plays its character at once; anyone else first names a guest key
 ecs_system(ff_town_join, EcsIn(NetConnection), EcsWith(NetConnectionJoined), EcsResInOut(FfRoster), EcsResIn(FfTownSide),
-           EcsResInOut(FfTownFight), EcsResIn(NetSimTime)) {
+           EcsResInOut(FfTownFight), EcsResIn(NetSimTime), EcsResInOut(FfParties),
+           ecs_deps(EcsExternInOut(FfPartyRow), EcsExternInOut(FfParty), EcsExternInOut(FfFeed), EcsExternIn(FfCharacter))) {
   FfRoster *roster = ecs_sys_get_resource_mut(FfRoster);
   NetcodeServer *srv = ecs_sys_get_resource(FfTownSide)->srv;
   f64 now = (f64)net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step) / 60.0;
@@ -2675,13 +3253,15 @@ ecs_system(ff_town_join, EcsIn(NetConnection), EcsWith(NetConnectionJoined), Ecs
     }
     u32 slot = 0, refused = ff_town_bind(roster, FF_TOWN_KEY_PLAYER, &who, 0, c->id, now, &slot);
     if (refused) ff_town_session(it->world, c->id, refused);
-    else ff_town_spawn(it->world, srv, roster, ecs_sys_get_resource_mut(FfTownFight), slot, 0, now);
+    else ff_party_back(it->world, ecs_sys_get_resource_mut(FfParties), slot,
+                       ff_town_spawn(it->world, srv, roster, ecs_sys_get_resource_mut(FfTownFight), slot, 0, now));
   }
 }
 
 // server: a waiting session's FF_REQ_GUEST binds the character saved under that key, or a new one
 ecs_system(ff_town_claim, EcsIn(FfInput), EcsIn(FfAvatar), EcsInOut(FfSession), EcsResInOut(FfRoster), EcsResIn(FfTownSide),
-           EcsResInOut(FfTownFight), EcsResIn(NetSimTime)) {
+           EcsResInOut(FfTownFight), EcsResIn(NetSimTime), EcsResInOut(FfParties),
+           ecs_deps(EcsExternInOut(FfPartyRow), EcsExternInOut(FfParty), EcsExternInOut(FfFeed), EcsExternIn(FfCharacter))) {
   FfRoster *roster = ecs_sys_get_resource_mut(FfRoster);
   NetcodeServer *srv = ecs_sys_get_resource(FfTownSide)->srv;
   f64 now = (f64)net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step) / 60.0;
@@ -2697,7 +3277,8 @@ ecs_system(ff_town_claim, EcsIn(FfInput), EcsIn(FfAvatar), EcsInOut(FfSession), 
       log_warn("Flaris: connection % cannot play (reason %)", fmt_u32(connection), fmt_u32(refused));
       continue;
     }
-    ff_town_spawn(it->world, srv, roster, ecs_sys_get_resource_mut(FfTownFight), slot, in->seq, now);
+    ff_party_back(it->world, ecs_sys_get_resource_mut(FfParties), slot,
+                  ff_town_spawn(it->world, srv, roster, ecs_sys_get_resource_mut(FfTownFight), slot, in->seq, now));
     ecs_entity_destroy(it->world, it->entities[i]);
   }
 }
@@ -2716,8 +3297,10 @@ static void ff_town_logout_revive(FfTownSave *s) {
   s->body.pos = ff_town_revival_at(s->body.pos);
 }
 
-ecs_system(ff_town_leave, EcsIn(NetConnection), EcsWith(NetConnectionLeft), EcsResInOut(FfRoster), EcsResIn(NetSimTime)) {
+ecs_system(ff_town_leave, EcsIn(NetConnection), EcsWith(NetConnectionLeft), EcsResInOut(FfRoster), EcsResIn(NetSimTime),
+           EcsResInOut(FfParties), ecs_deps(EcsExternInOut(FfPartyRow), EcsExternInOut(FfFeed))) {
   FfRoster *roster = ecs_sys_get_resource_mut(FfRoster);
+  FfParties *ps = ecs_sys_get_resource_mut(FfParties);
   u32 tick = net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step);
   for (i32 i = 0; i < it->count; i++) {
     const NetConnection *c = ecs_sys_get_component(NetConnection, i);
@@ -2728,6 +3311,9 @@ ecs_system(ff_town_leave, EcsIn(NetConnection), EcsWith(NetConnectionLeft), EcsR
       s->live = false, roster->due = true;
       for (u32 j = 0; j < s->buffs.count; ++j) s->buffs.total[j] = ff_town_buff_left(&s->buffs, j, tick), s->buffs.start[j] = 0;
       s->buffs_paused = true;
+      ps->avatar[k] = 0;
+      FfPartyRow *r = ff_party_of(it->world, ps, k + 1);
+      if (r) ff_party_away(it->world, r, (u32)ff_party_index(r, k + 1), tick);
       log_info("Flaris: connection % left; character % kept (level %, % Penya)", fmt_u32(c->id), fmt_u32(k),
                fmt_i32(s->character.level), fmt_i32(s->purse.penya));
     }
@@ -2749,17 +3335,19 @@ static void ff_town_schedule(EcsWorld *w, b32 server) {
   if (!server) return;
   ecs_schedule(w, ff_town_arrival);
   ecs_schedule_single(w, ff_town_markers); // append reached markers in order before a request can change its target
+  ecs_schedule_single(w, ff_town_party);   // a request may change other members' parties, before swings, quests and loot
   ecs_schedule(w, ff_town_requests);
-  ecs_schedule_single(w, ff_town_pickups); // award each ground entity to only one claimant
   ecs_schedule(w, ff_town_recover);
   ecs_schedule(w, ff_town_action_points);
   ecs_schedule_single(w, ff_town_resolve); // one ordered damage ledger and dice stream
   ecs_schedule(w, ff_town_hit_points);     // the Action Points of the landed first swings
   ecs_schedule_single(w, ff_town_credit);  // create the deaths' ground entities in reward order
+  ecs_schedule_single(w, ff_town_pickups); // award each ground entity to only one claimant, by this tick's parties
   ecs_schedule_single(w, ff_town_census);  // the avatar list every mob reads
   ecs_schedule(w, ff_town_mob_ai);
   ecs_schedule(w, ff_town_struck);
   ecs_schedule(w, ff_town_forget);
+  ecs_schedule_single(w, ff_town_party_clock); // after every change this tick, the members' views
   ecs_schedule_single(w, ff_town_publish); // consolidate dirty avatars into the shared roster and connection views
 }
 
@@ -2812,7 +3400,14 @@ static b32 ff_town_server_init_rows(EcsWorld *w, Allocator *al, CString roster_p
   ecs_resource_set(w, FfTownMobs, {.entity = entity, .rows = rows, .row_count = row_count, .population = population,
                                    .countdown = ALLOC_ARRAY(al, i32, MAX(1u, row_count)),
                                    .half = ALLOC_ARRAY(al, b32, MAX(1u, row_count)), .rng = seed});
-  ecs_resource_set(w, FfTownGround, {.entity = dyn_arr_new_alloc(al, EcsEntity, 64)});
+  // the world server never calls srand, so rand() starts from the C library's seed of 1
+  ecs_resource_set(w, FfTownGround, {.entity = dyn_arr_new_alloc(al, EcsEntity, 64), .crt = 1});
+  FfParties parties = {.avatar = ALLOC_ARRAY(al, EcsEntity, FF_TOWN_ROSTER)};
+  for (u32 k = 0; k < FF_PARTIES; ++k) {
+    parties.entity[k] = ecs_entity_create(w);
+    ecs_component_set(w, parties.entity[k], FfPartyRow, {0});
+  }
+  ecs_resource_set(w, FfParties, parties);
   return true;
 }
 

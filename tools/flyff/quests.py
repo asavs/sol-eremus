@@ -46,12 +46,12 @@ def _quest_id(name, quest_ids):
 
 def _blank(qid, symbol):
     return {"id": qid, "symbol": symbol, "title": "", "chars": [], "end_char": None, "prev_type": 0, "prev": [],
-            "excl": [], "jobs": [], "level": (0, 0), "party": 0, "sex": -1, "skill": (0, 0), "pk": 0,
+            "excl": [], "jobs": [], "level": (0, 0), "party": (0, 0, 0, 0), "sex": -1, "skill": (0, 0), "pk": 0,
             "disguise": 0, "pet_exp": 0, "pet_level": -1, "tutorial": -1, "add_items": [(0, 0)] * 4, "add_gold": 0,
             "set_disguise": 0, "limit_time": 0, "patrol": (0, 0, 0, 0, 0), "kill": [(0, 0), (0, 0)],
             "end_skill": (0, 0), "end_gold": 0, "end_level": (0, 0), "end_exp": (0, 0), "end_pet_exp": 0,
             "end_pet_level": -1, "end_disguise": 0, "end_state": 0, "complete_oper": 0, "complete": [],
-            "end_party": 0, "gold": (0, 0), "exp": (0, 0), "skill_point": 0, "pk_reward": (0, 0),
+            "end_party": (0, 0, 0, 0), "gold": (0, 0), "exp": (0, 0), "skill_point": 0, "pk_reward": (0, 0),
             "teleport": (0, 0, 0, 0), "remove_items": [(0, 0)] * 8, "remove_gold": 0, "remove_quest": [],
             "repeat": 0, "hide": 0, "head": 0, "dialog": [None] * MAX_DIALOG, "states": {},
             **{k: [] for k in ITEM_LISTS}}
@@ -67,6 +67,12 @@ def _item(f, defines):
     return f["sex"], f["type"], int(job), _id(f["item"]), f["count"]
 
 
+# SetBeginCondParty / SetEndCondParty (Project.cpp L1596-1606, L1740-1750): the party rule, the size comparison, the
+# size and the leader rule
+def _party(f):
+    return f["party"], f.get("comparison", 0), f.get("count", 0), f.get("leader", 0)
+
+
 def _slot(values, slot, value):
     values = list(values)
     values[slot] = value
@@ -75,13 +81,13 @@ def _slot(values, slot, value):
 
 def _apply(q, op, f, text, defines):
     simple = {
-        "SetBeginCondLevel": ("level", lambda: (f["min"], f["max"])), "SetBeginCondParty": ("party", lambda: f["party"]),
+        "SetBeginCondLevel": ("level", lambda: (f["min"], f["max"])), "SetBeginCondParty": ("party", lambda: _party(f)),
         "SetBeginCondJob": ("jobs", lambda: _numbered(f, "job")), "SetBeginCondExclusiveQuest": ("excl", lambda: _numbered(f, "quest")),
         "SetBeginCondSex": ("sex", lambda: f["sex"]), "SetBeginCondSkillLvl": ("skill", lambda: (_id(f["skill"]), f["level"])),
         "SetBeginCondPKValue": ("pk", lambda: f["value"]), "SetBeginCondDisguise": ("disguise", lambda: _id(f["mover"])),
         "SetBeginSetDisguise": ("set_disguise", lambda: _id(f["mover"])), "SetBeginCondPetExp": ("pet_exp", lambda: f["exp"]),
         "SetBeginCondPetLevel": ("pet_level", lambda: f["level"]), "SetBeginCondTutorialState": ("tutorial", lambda: f["state"]),
-        "SetEndCondParty": ("end_party", lambda: f["party"]), "SetEndCondState": ("end_state", lambda: f["state"]),
+        "SetEndCondParty": ("end_party", lambda: _party(f)), "SetEndCondState": ("end_state", lambda: f["state"]),
         "SetEndCondSkillLvl": ("end_skill", lambda: (_id(f["skill"]), f["level"])), "SetEndCondLevel": ("end_level", lambda: (f["min"], f["max"])),
         "SetEndCondExpPercent": ("end_exp", lambda: (f["min"], f["max"])), "SetEndCondGold": ("end_gold", lambda: f["amount"]),
         "SetEndCondPetLevel": ("end_pet_level", lambda: f["level"]), "SetEndCondPetExp": ("end_pet_exp", lambda: f["exp"]),
@@ -193,7 +199,7 @@ def prepare_quests(pack):
         rows.append(
             f"{{{qid}u,{_cstring(q['symbol'])},{_cstring(q['title'])},{_cstring(q['end_char'] or '')},"
             f"{q['prev_type']},{_join(_pad(q['prev'], 6))},{_join(_pad(q['excl'], 6))},"
-            f"{len(q['jobs'])}u,{jobs}ull,{q['level'][0]},{q['level'][1]},{q['party']},{q['sex']},"
+            f"{len(q['jobs'])}u,{jobs}ull,{q['level'][0]},{q['level'][1]},{','.join(map(str, q['party']))},{q['sex']},"
             f"{q['skill'][0]},{q['skill'][1]},{q['pk']},{q['disguise']},{q['pet_exp']},{q['pet_level']},{q['tutorial']},"
             f"{lists['begin_items']},{lists['begin_not']},"
             f"{_join(i for i, _ in q['add_items'])},{_join(n for _, n in q['add_items'])},{q['add_gold']},{q['set_disguise']},"
@@ -201,7 +207,7 @@ def prepare_quests(pack):
             f"{_join(k for k, _ in q['kill'])},{_join(n for _, n in q['kill'])},"
             f"{q['end_skill'][0]},{q['end_skill'][1]},{q['end_gold']},{q['end_level'][0]},{q['end_level'][1]},"
             f"{q['end_exp'][0]},{q['end_exp'][1]},{q['end_pet_exp']},{q['end_pet_level']},{q['end_disguise']},"
-            f"{q['end_state']},{q['complete_oper']},{_join(_pad(q['complete'], 6))},{q['end_party']},"
+            f"{q['end_state']},{q['complete_oper']},{_join(_pad(q['complete'], 6))},{','.join(map(str, q['end_party']))},"
             f"{lists['end_one']},{lists['end_items']},{lists['rewards']},"
             f"{q['gold'][0]},{q['gold'][1]},{q['exp'][0]},{q['exp'][1]},{q['skill_point']},"
             f"{q['pk_reward'][0]},{q['pk_reward'][1]},{q['teleport'][0]},"

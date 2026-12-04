@@ -377,6 +377,7 @@ class Authored:
             {
                 "levelColumns": ["entryExp", "pxp", "statPoints", "limitExp"],
                 "levels": [[0, 0, 0, 0], [0, 1, 0, 7], [179, 31, 6, 201], [83, 13, 2, 56]],
+                "tokens": ["expCharacter", "{", "0", "}", "expParty", "{", "0", "0", "41", "3", "57", "4", "60", "5", "61", "5", "62", "5", "63", "5", "64", "5", "65", "5", "66", "5", "}"],
             },
         )
 
@@ -461,7 +462,7 @@ int main(void) {
            ff_spawn_specs[0].zmin==-91 && ff_spawn_specs[0].zmax==-71 && ff_spawn_specs[0].z==-83 &&
            ff_spawn_specs[0].rgn_time==43 && ff_spawn_specs[0].seconds==15 &&
            FF_SPAWN_POPULATION==7 && ff_mob_specs[0].gold_max==31 &&
-           ff_mob_specs[0].scan==7 && ff_mob_specs[0].speed==0.115f && ff_player_spec.speed==0.123f && ff_level_specs[2].xp==179 && ff_level_specs[3].xp==83 &&
+           ff_mob_specs[0].scan==7 && ff_mob_specs[0].speed==0.115f && ff_player_spec.speed==0.123f && ff_level_specs[2].xp==179 && ff_level_specs[3].xp==83 && FF_PARTYLEVEL_SPEC_COUNT==10 && ff_partylevel_specs[9].exp==66 && ff_partylevel_specs[1].exp==41 && ff_partylevel_specs[2].point==4 &&
            ff_job_specs[1].id==114 && ff_skill_specs[1].range==7 && FF_SKILL_SPEC_COUNT==4 &&
            ff_skill_specs[2].id==741 && ff_skill_specs[2].level==10 && ff_skill_specs[2].fp==10 &&
            ff_skill_specs[2].refer==8 && ff_skill_specs[3].id==742 && ff_skill_specs[3].min==9 &&
