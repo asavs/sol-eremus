@@ -60,7 +60,7 @@ SCRIPT_1 = ";".join([
     taps((43.5, *BUY_OK)), "45:screenshot:shots/c2_bought.png", "46:quit"])
 SCRIPT_2 = "8:screenshot:shots/c2_rejoin.png;9:quit"
 # check 13: the guide, then Luda's shop, then the Long Sword dragged into the bag at 0 Penya
-SCRIPT_13 = ";".join([SHOP, "32.5:screenshot:shots/c13_shop.png", drag(33, SWORD, *TO_BAG),
+SCRIPT_13 = ";".join([SHOP, "32.5:screenshot:shots/c13_shop.png", drag(33, (822, 368), *TO_BAG),
                      "34.6:screenshot:shots/c13_refused.png", "36:quit"])
 
 # check 3 in fixed-dt game time: guide Next, a half turn, then land clicks east to the Small Aibatt field
