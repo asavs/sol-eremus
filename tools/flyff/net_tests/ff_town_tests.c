@@ -7597,6 +7597,78 @@ hz_internal void fp_gather(FtSim *s, u32 k, u32 from, u32 to) {
   for (u32 j = from; j < to; ++j) fp_put(s, j, at);
 }
 
+// main lane: whether the server has taken request id from client k
+hz_internal b32 fp_taken(FtSim *s, u32 k, u32 id) {
+  return id && ecs_component_get(s->sw, ft_avatar(s, k), FfAvatar)->applied - id < 0x80000000u;
+}
+
+// every lane: each client in ks[0..n) writes its request into the input of server tick whens[i]: it is queued the
+// frame the client has written the input before that tick's. Steps until the server took every request by the id
+// ff_town_ask returned and checks each was taken on its tick
+hz_internal void fp_ask_at(FtSim *s, u32 n, const u32 *ks, const u32 *ops, const u32 *as, const u32 *bs,
+                           const NetTick *whens) {
+  local_shared u32 id[4];
+  local_shared NetTick at[4];
+  local_shared b32 queued, done, late;
+  if (is_main_thread()) {
+    for (u32 i = 0; i < n; ++i) {
+      id[i] = at[i] = 0;
+      test_check_true(!s->c[ks[i]].asks.count);
+      for (u32 j = 0; j < i; ++j) test_check_true(ks[j] != ks[i]);
+    }
+    queued = done = late = false;
+  }
+  lane_sync();
+  for (u32 t = 0; t < 2000 && !queued && !late; ++t) {
+    ft_run(s, 1);
+    if (is_main_thread()) {
+      queued = true;
+      for (u32 i = 0; i < n; ++i) {
+        if (id[i]) continue;
+        NetTick written = s->c[ks[i]].view.input_tick;
+        if (written + 1 == whens[i]) id[i] = ff_town_ask(&s->c[ks[i]].asks, ops[i], as[i], bs[i], 0, 0);
+        else if (written + 1 > whens[i]) late = true;
+        queued = queued && id[i];
+      }
+    }
+    lane_sync();
+  }
+  for (u32 t = 0; t < 600 && queued && !done; ++t) {
+    ft_run(s, 1);
+    if (is_main_thread()) {
+      done = true;
+      for (u32 i = 0; i < n; ++i) {
+        if (!at[i] && fp_taken(s, ks[i], id[i])) at[i] = fm_tick(s);
+        done = done && at[i];
+      }
+    }
+    lane_sync();
+  }
+  if (is_main_thread()) {
+    test_check_true(queued && !late && done);
+    for (u32 i = 0; i < n; ++i) test_check_true(at[i] == whens[i]);
+  }
+  lane_sync();
+  ft_run(s, 30);
+}
+
+hz_internal void fp_ask_on(FtSim *s, u32 n, const u32 *ks, const u32 *ops, const u32 *as, const u32 *bs, NetTick when) {
+  NetTick whens[4] = {when, when, when, when};
+  fp_ask_at(s, n, ks, ops, as, bs, whens);
+}
+
+// every lane: the n requests written into one input tick a quarter second from now
+hz_internal void fp_ask_together(FtSim *s, u32 n, const u32 *ks, const u32 *ops, const u32 *as, const u32 *bs) {
+  local_shared NetTick when;
+  if (is_main_thread()) {
+    when = fm_tick(s);
+    for (u32 i = 0; i < n; ++i) when = MAX(when, s->c[ks[i]].view.input_tick);
+    when += 15;
+  }
+  lane_sync();
+  fp_ask_on(s, n, ks, ops, as, bs, when);
+}
+
 // spec 04 tests 1 and 7: an invite is server state on the invitee; its accept makes party 1 [A, B] at level 1 with A
 // taking the next item, both views the server's (party.cpp:885-923; DPClient.cpp:4377-4395). A Vagrant 15 joins a
 // level 1 as freely: nothing on the path checks a character level
@@ -7746,46 +7818,48 @@ void test_ff_party_full(void) {
 // delivered
 void test_ff_party_attack_mode(void) {
   local_shared FtSim *s;
-  local_shared u32 slot, sb, cnt;
-  if (is_main_thread()) s = fp_create(2, 1, 9350);
+  local_shared u32 slot, sc, sb, seen;
+  local_shared NetTick hit;
+  local_shared b32 struck;
+  if (is_main_thread()) s = fp_create(3, 1, 9350);
   lane_sync();
   ft_run(s, 120);
-  if (is_main_thread()) slot = fm_face(s, 1), sb = fp_slot(s, 1);
+  if (is_main_thread()) sc = fp_slot(s, 2), sb = fp_slot(s, 1);
+  lane_sync();
+  if (is_main_thread()) slot = fm_face(s, 1);
   lane_sync();
   fm_anger(s, 1, slot);
-  if (is_main_thread()) ecs_component_get_mut(s->sw, ft_avatar(s, 1), FfCharacter)->hp = 100000;
-  lane_sync();
-  for (u32 t = 0; t < 2400; ++t) {
-    local_shared b32 struck;
-    if (is_main_thread()) struck = fm_feed_count(fp_feed_of(s, 1), 0, FF_FEED_STRUCK) > 0;
-    lane_sync();
-    if (struck) break;
-    fm_step(s);
-  }
   if (is_main_thread()) {
-    // setup: the mob gone the tick it struck, so the count only ages
-    fm_mob(s, slot)->state = FF_TOWN_MOB_CORPSE, fm_brain(s, slot)->died_tick = fm_tick(s);
-    cnt = ecs_component_get(s->sw, ft_avatar(s, 1), FfAvatar)->atk_cnt;
-    test_check_true(cnt > 0 && cnt < FF_TOWN_ATTACK_PROCESSES - 10);
+    ecs_component_get_mut(s->sw, ft_avatar(s, 1), FfCharacter)->hp = 100000;
+    seen = fp_feed_of(s, 1)->seq, struck = false;
   }
   lane_sync();
-  fp_refused(s, 2, 0, FF_REQ_PARTY_INVITE, sb, FF_TID_BATTLE_NOTPARTY);
-  for (;;) {
-    if (is_main_thread()) cnt = ecs_component_get(s->sw, ft_avatar(s, 1), FfAvatar)->atk_cnt;
-    lane_sync();
-    if (cnt >= FF_TOWN_ATTACK_PROCESSES - 4) break;
+  // the server tick a mob's blow took HP from B, read from B's feed as each tick lands
+  for (u32 t = 0; t < 2400 && !struck; ++t) {
     fm_step(s);
-  }
-  fp_refused(s, 2, 0, FF_REQ_PARTY_INVITE, sb, FF_TID_BATTLE_NOTPARTY);
-  for (;;) {
-    if (is_main_thread()) cnt = ecs_component_get(s->sw, ft_avatar(s, 1), FfAvatar)->atk_cnt;
+    if (is_main_thread()) {
+      const FfFeed *f = fp_feed_of(s, 1);
+      for (; seen < f->seq; ++seen)
+        if (f->kind[seen % FF_TOWN_FEED] == FF_FEED_STRUCK && f->b[seen % FF_TOWN_FEED] > 0) struck = true;
+      if (struck) {
+        hit = fm_tick(s);
+        // setup: the mob gone the tick it struck, so nothing hits B again
+        fm_mob(s, slot)->state = FF_TOWN_MOB_CORPSE, fm_brain(s, slot)->died_tick = hit;
+      }
+    }
     lane_sync();
-    if (cnt >= FF_TOWN_ATTACK_PROCESSES) break;
-    fm_step(s);
   }
-  fp_ask(s, 0, FF_REQ_PARTY_INVITE, sb);
+  if (is_main_thread()) test_check_true(struck);
+  lane_sync();
+  {
+    // A's invite taken 599 ticks after the blow, C's 600
+    u32 ks[2] = {0, 2}, ops[2] = {FF_REQ_PARTY_INVITE, FF_REQ_PARTY_INVITE}, as[2] = {sb, sb}, bs[2] = {0, 0};
+    NetTick whens[2] = {hit + 599u, hit + 600u};
+    fp_ask_at(s, 2, ks, ops, as, bs, whens);
+  }
   if (is_main_thread()) {
-    test_check_true(fp_view(s, 1)->invite_from == fp_slot(s, 0) && fp_feed_of(s, 0)->refused == 0);
+    test_check_true(fp_feed_of(s, 0)->refused == FF_TID_BATTLE_NOTPARTY && fp_feed_of(s, 2)->refused == 0);
+    test_check_true(fp_view(s, 1)->invite_from == sc && fp_seen(s, 1)->invite_from == sc);
     ft_destroy(s);
   }
   lane_sync();
@@ -8596,39 +8670,6 @@ void test_ff_party_kill_invite(void) {
   lane_sync();
 }
 
-// every lane: each client in ks[0..n) sends its op the same frame; steps until the server took them all and checks
-// it took them on one tick
-hz_internal void fp_ask_together(FtSim *s, u32 n, const u32 *ks, const u32 *ops, const u32 *as) {
-  local_shared u32 seq[4];
-  local_shared NetTick at[4];
-  local_shared b32 done;
-  if (is_main_thread()) {
-    for (u32 i = 0; i < n; ++i) {
-      ff_town_ask(&s->c[ks[i]].asks, ops[i], as[i], 0, 0, 0);
-      seq[i] = s->c[ks[i]].asks.seq + 1, at[i] = 0;
-    }
-    done = false;
-  }
-  lane_sync();
-  for (u32 t = 0; t < 120 && !done; ++t) {
-    fm_step(s);
-    if (is_main_thread()) {
-      done = true;
-      for (u32 i = 0; i < n; ++i) {
-        b32 took = ecs_component_get(s->sw, ft_avatar(s, ks[i]), FfAvatar)->applied - seq[i] < 0x80000000u;
-        if (took && !at[i]) at[i] = fm_tick(s);
-        done = done && took;
-      }
-    }
-    lane_sync();
-  }
-  if (is_main_thread()) {
-    test_check_true(done);
-    for (u32 i = 1; i < n; ++i) test_check_true(at[i] == at[0]);
-  }
-  lane_sync();
-  ft_run(s, 30);
-}
 
 // spec 6 orders a tick's party requests before combat and loot: on the tick a leader kicks the member standing on its
 // fresh drop the member is refused it as a stranger, and on the tick an invitee accepts, its pickup of the leader's
@@ -8636,7 +8677,7 @@ hz_internal void fp_ask_together(FtSim *s, u32 n, const u32 *ks, const u32 *ops,
 void test_ff_party_same_tick(void) {
   local_shared FtSim *s;
   local_shared u32 serial, sb, sc;
-  local_shared i32 penya;
+  local_shared i32 penya, amount;
   if (is_main_thread()) s = fp_create(3, 4, 9530);
   lane_sync();
   ft_run(s, 60);
@@ -8650,8 +8691,8 @@ void test_ff_party_same_tick(void) {
   }
   lane_sync();
   {
-    u32 ks[2] = {0, 1}, ops[2] = {FF_REQ_PARTY_KICK, FF_REQ_PICKUP}, as[2] = {sb, serial};
-    fp_ask_together(s, 2, ks, ops, as);
+    u32 ks[2] = {0, 1}, ops[2] = {FF_REQ_PARTY_KICK, FF_REQ_PICKUP}, as[2] = {sb, serial}, bs[2] = {0, 0};
+    fp_ask_together(s, 2, ks, ops, as, bs);
   }
   if (is_main_thread()) {
     test_check_true(fp_rows(s) == 0 && FP_SHOWS(s, 1, NULL));
@@ -8660,27 +8701,25 @@ void test_ff_party_same_tick(void) {
   }
   lane_sync();
   fp_ask(s, 0, FF_REQ_PARTY_INVITE, sc);
-  fp_kill(s, 0);
+  fp_kill(s, 2);
   if (is_main_thread()) {
-    const FfGround *g = NULL;
-    ecs_query_foreach(ecs_query(s->sw, EcsIn(FfGround)), it) {
-      const FfGround *all = ecs_iter_get_component(&it, FfGround, 0);
-      for (i32 i = 0; i < it.count && !g; i++)
-        if (all[i].serial && all[i].serial != serial && !all[i].item && all[i].owner == ft_avatar(s, 0)) g = &all[i];
-    }
-    test_check_true(g && g->mob && g->serial != serial && fp_view(s, 2)->invite_from == fp_slot(s, 0));
-    serial = g->serial;
-    fp_put(s, 2, g->pos);
+    const FfGround *g = ft_ground_owned(s->sw, ft_avatar(s, 2));
+    test_check_true(g && g->mob && fp_view(s, 2)->invite_from == fp_slot(s, 0));
+    serial = g->serial, amount = g->amount;
+    penya = FT_SERVER(s, 0, FfPurse)->penya + FT_SERVER(s, 2, FfPurse)->penya;
+    fp_put(s, 0, g->pos);
   }
   lane_sync();
   {
-    u32 ks[2] = {2, 2}, ops[2] = {FF_REQ_PARTY_ACCEPT, FF_REQ_PICKUP}, as[2] = {0, serial};
-    fp_ask_together(s, 2, ks, ops, as);
+    // C accepts A's invite on the tick A takes C's fresh drop: A takes it as C's party
+    u32 ks[2] = {2, 0}, ops[2] = {FF_REQ_PARTY_ACCEPT, FF_REQ_PICKUP}, as[2] = {0, serial}, bs[2] = {0, 0};
+    fp_ask_together(s, 2, ks, ops, as, bs);
   }
   if (is_main_thread()) {
     const FfPartyRow *r = fp_row(s, 2);
-    test_check_true(r && r->size == 2 && r->member[1] == sc && FP_SHOWS(s, 2, r));
-    test_check_true(fp_feed_of(s, 2)->refused == 0 && !ft_ground(s->sw, serial));
+    test_check_true(r && r->size == 2 && r->member[1] == sc && FP_SHOWS(s, 2, r) && FP_SHOWS(s, 0, r));
+    test_check_true(fp_feed_of(s, 0)->refused == 0 && !ft_ground(s->sw, serial));
+    test_check_true(FT_SERVER(s, 0, FfPurse)->penya + FT_SERVER(s, 2, FfPurse)->penya == penya + amount);
     ft_destroy(s);
   }
   lane_sync();
@@ -8710,6 +8749,13 @@ void test_ff_party_quest_conditions(void) {
   }
   lane_sync();
   fp_form(s, 0, 1);
+  if (is_main_thread()) {
+    // setup: B's published view emptied; the quest host still answers from the server's party row
+    *ecs_component_get_mut(s->sw, ft_avatar(s, 1), FfParty) = (FfParty){0};
+    test_check_true(fp_quest_party(s, 1, 2, 0, 0, 0, false) && !fp_quest_party(s, 1, 1, 0, 0, 0, false));
+  }
+  lane_sync();
+  ft_run(s, 30);
   if (is_main_thread()) {
     for (u32 k = 0; k < 2; ++k) {
       b32 lead = k == 0;
@@ -8748,6 +8794,76 @@ void test_ff_party_dead_sharer(void) {
   if (is_main_thread()) {
     test_check_true(fp_xp(s, 0) == 1 && fp_xp(s, 1) == 0 && fp_row(s, 1)->exp == 10);
     test_check_true(fm_feed_count(fp_feed_of(s, 1), 0, FF_FEED_EXP) == 0);
+    ft_destroy(s);
+  }
+  lane_sync();
+}
+
+// main lane: client k's invite confirm fed every party entry its feed carried since *seen
+hz_internal void fp_confirm_sync(FtSim *s, u32 k, FfPartyConfirm *c, u32 *seen) {
+  const FfFeed *f = &s->c[k].view.said.feed;
+  for (; *seen < f->seq; ++*seen) {
+    u32 at = *seen % FF_TOWN_FEED;
+    ff_party_confirm_said(c, f->kind[at], f->a[at], f->b[at]);
+  }
+}
+
+// the client's confirm opens for each invite the server sends: B declines A, A invites again, and the same leader's
+// second invite is confirmable and accepted (DPClient.cpp:4483-4518, 4531-4541)
+void test_ff_party_confirm_reinvite(void) {
+  local_shared FtSim *s;
+  local_shared u32 sa, sb, seen, fa;
+  local_shared FfPartyConfirm c;
+  if (is_main_thread()) s = fp_create(2, 1, 9560);
+  lane_sync();
+  ft_run(s, 60);
+  if (is_main_thread()) sa = fp_slot(s, 0), sb = fp_slot(s, 1), seen = s->c[1].view.said.feed.seq, c = (FfPartyConfirm){0};
+  lane_sync();
+  for (u32 round = 0; round < 2; ++round) {
+    if (is_main_thread()) fa = fp_feed_of(s, 0)->seq;
+    lane_sync();
+    fp_ask(s, 0, FF_REQ_PARTY_INVITE, sb);
+    if (is_main_thread()) {
+      const FfParty *v = &s->c[1].view.said.party;
+      fp_confirm_sync(s, 1, &c, &seen);
+      test_check_true(ff_party_confirming(&c, v) && c.from == sa);
+      ff_party_confirm_answer(&c, v, &s->c[1].asks, round == 1);
+      test_check_true(!ff_party_confirming(&c, v));
+    }
+    lane_sync();
+    ft_run(s, 30);
+    if (is_main_thread()) {
+      fp_confirm_sync(s, 1, &c, &seen);
+      test_check_true(!ff_party_confirming(&c, &s->c[1].view.said.party));
+      if (round == 0) test_check_true(FP_TOLD(s, 0, fa, FF_PARTY_DECLINED, sb) == 1 && fp_rows(s) == 0);
+      else test_check_true(fp_rows(s) == 1 && FP_SHOWS(s, 1, fp_row(s, 1)) && fp_row(s, 1)->member[1] == sb);
+    }
+    lane_sync();
+  }
+  if (is_main_thread()) ft_destroy(s);
+  lane_sync();
+}
+
+// spec 6 runs party requests before swings: an invite and the invitee's first swing on one tick find the invitee idle,
+// so the invite is delivered and the swing still starts
+void test_ff_party_invite_swing(void) {
+  local_shared FtSim *s;
+  local_shared u32 slot, serial, sa, sb;
+  if (is_main_thread()) s = fp_create(2, 1, 9570);
+  lane_sync();
+  ft_run(s, 120);
+  if (is_main_thread()) {
+    slot = fm_face(s, 1), serial = fm_mob(s, slot)->serial, sa = fp_slot(s, 0), sb = fp_slot(s, 1);
+    test_check_true(ecs_component_get(s->sw, ft_avatar(s, 1), FfAvatar)->atk_cnt == 0);
+  }
+  lane_sync();
+  {
+    u32 ks[2] = {0, 1}, ops[2] = {FF_REQ_PARTY_INVITE, FF_REQ_ATTACK}, as[2] = {sb, slot}, bs[2] = {0, serial};
+    fp_ask_together(s, 2, ks, ops, as, bs);
+  }
+  if (is_main_thread()) {
+    test_check_true(fp_view(s, 1)->invite_from == sa && fp_feed_of(s, 0)->refused == 0);
+    test_check_true(fp_feed_of(s, 1)->refused == 0 && ecs_component_get(s->sw, ft_avatar(s, 1), FfAvatar)->atk_cnt > 0);
     ft_destroy(s);
   }
   lane_sync();

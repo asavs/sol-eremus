@@ -115,4 +115,6 @@ void test_app_register(void) {
   REGISTER_TEST_MULTICORE(test_ff_party_same_tick);
   REGISTER_TEST_MULTICORE(test_ff_party_quest_conditions);
   REGISTER_TEST_MULTICORE(test_ff_party_dead_sharer);
+  REGISTER_TEST_MULTICORE(test_ff_party_confirm_reinvite);
+  REGISTER_TEST_MULTICORE(test_ff_party_invite_swing);
 }
