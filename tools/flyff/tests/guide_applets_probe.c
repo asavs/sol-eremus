@@ -58,12 +58,17 @@ typedef struct {
   u32 weapon_id;
   v3 position;
 } FfPlay;
-typedef struct { u32 count, op; } FfTownAsks;
+typedef struct { u32 count, op, a, b; } FfTownAsks;
 enum { FF_REQ_USE, FF_REQ_TAKE_OFF, FF_REQ_BUY, FF_REQ_SELL, FF_REQ_BANK_OPEN, FF_REQ_BANK_CLOSE, FF_REQ_BANK_PENYA,
-       FF_REQ_BANK_GET, FF_REQ_BANK_PUT, FF_MMI_TRADE, FF_MMI_BANKING, FF_NPC_COUNT = 1 };
+       FF_REQ_BANK_GET, FF_REQ_BANK_PUT, FF_REQ_BANK_PIN, FF_MMI_TRADE, FF_MMI_BANKING, FF_NPC_COUNT = 1 };
+enum { FF_FEED_REFUSED = 1, FF_FEED_BANK_PIN };
+enum { FF_TOWN_BANK_ASK_NONE, FF_TOWN_BANK_ASK_PIN, FF_TOWN_BANK_ASK_SET, FF_TOWN_BANK_ASK_CHANGE };
+// town.h's mapping is tested on the server's feed (ff_town_tests.c); here the probe names the prompt in tid
+static u32 ff_town_bank_menu(b32 locked) { return locked ? FF_TOWN_BANK_ASK_PIN : FF_TOWN_BANK_ASK_SET; }
+static u32 ff_town_bank_answer(u32 kind, u32 tid, i32 op) { (void)kind, (void)op; return tid; }
 static const struct { CString key; v3 position; u32 first_menu, menu_count; } ff_npcs[] = {{"MaFl_Luda",{0},0,1}};
 static const struct { u32 id; } ff_npc_menus[] = {{FF_MMI_TRADE}};
-static u32 ff_town_ask(FfTownAsks *q,u32 op,u32 a,u32 b,u32 c,u32 d) { q->op=op; return ++q->count; }
+static u32 ff_town_ask(FfTownAsks *q,u32 op,u32 a,u32 b,u32 c,u32 d) { q->op=op, q->a=a, q->b=b; return ++q->count; }
 #define ff_hud_message(...) assert(0 && "shop drop must not use a HUD notice")
 #define ff_play_pools(...) ((void)0)
 #define ff_play_defense(...) 0
@@ -130,8 +135,95 @@ static void shop(void) {
   }
 }
 
+static b32 is_open(const FfApplets *a, i32 id) { return ff_applet_find_open(a, id, NULL) >= 0; }
+
+// one frame of the item windows: the characters typed, then Enter when asked
+static void bank_keys(FfItemUi *u, FfApplets *a, const char *text, b32 enter) {
+  FfPlay p = {.hp=230};
+  FfPlayHud hud = {0};
+  InputSystem in = frame(enter ? KEY_ENTER : 0);
+  in.mouse_pos = (v2){-100,-100};
+  for (const char *c = text; *c; ++c) in.chars[in.chars_len++] = (u32)*c;
+  ff_item_ui_input(u,a,&p,&hud,&in,1280,720,.1f,0);
+}
+
+static void bank_click(FfItemUi *u, FfApplets *a, i32 window, const char *control) {
+  FfPlay p = {.hp=230};
+  FfPlayHud hud = {0};
+  FfAppletRect r = ff_item_control(a,window,control);
+  assert(r.w && r.h);
+  InputSystem in = frame(MOUSE_LEFT);
+  in.mouse_pos = (v2){r.x+r.w/2,r.y+r.h/2};
+  ff_item_ui_input(u,a,&p,&hud,&in,1280,720,.1f,1);
+}
+
+// the bank's PIN prompts (WndBank.cpp): set the first PIN from 0000, the four-digit and twice-typed checks that send
+// nothing, the server's answers reopening the prompts, a move closing them
+static void bank(void) {
+  FfApplets a = {0};
+  FfTownAsks asks = {0};
+  FfItemUi u;
+  ff_item_ui_start(&u,&asks);
+  ff_applets_start(&a);
+  ff_applets_place(&a,1280,720);
+  // an unlocked bank: MMI_BANKING asks to set a PIN, the old one fixed at 0000 (WndBank.cpp:563-566)
+  ff_item_ui_bank(&u,&a,0,false);
+  ff_item_ui_npc(&u,&a,0,FF_MMI_BANKING);
+  assert(is_open(&a,FF_APP_BANK_PASSWORD) && !is_open(&a,FF_APP_CONFIRM_BANK) && !strcmp(u.pin[0],"0000") && u.pin_field==1);
+  // three digits: TID_DIAG_0025, nothing sent, the old PIN still 0000 (:649-652)
+  bank_keys(&u,&a,"123",true);
+  assert(is_open(&a,FF_APP_MESSAGEBOX) && !strcmp(u.message,FF_ITEM_PIN_DIGITS) && asks.count==0 && !strcmp(u.pin[0],"0000"));
+  bank_keys(&u,&a,"",true);
+  assert(!is_open(&a,FF_APP_MESSAGEBOX) && is_open(&a,FF_APP_BANK_PASSWORD));
+  // the new PIN typed twice differently: TID_DIAG_0022 (:664-668)
+  bank_keys(&u,&a,"1234",false);
+  bank_click(&u,&a,FF_APP_BANK_PASSWORD,"WIDC_EDIT3");
+  bank_keys(&u,&a,"4321",true);
+  assert(!strcmp(u.message,FF_ITEM_PIN_DIFFERENT) && asks.count==0);
+  bank_keys(&u,&a,"",true);
+  // the old field cannot be typed into while setting the first PIN
+  bank_click(&u,&a,FF_APP_BANK_PASSWORD,"WIDC_EDIT1");
+  assert(u.pin_field==1);
+  bank_keys(&u,&a,"1234",false);
+  bank_click(&u,&a,FF_APP_BANK_PASSWORD,"WIDC_EDIT3");
+  bank_keys(&u,&a,"1234",true);
+  assert(asks.count==1 && asks.op==FF_REQ_BANK_PIN && asks.a==0 && asks.b==1234 && !is_open(&a,FF_APP_BANK_PASSWORD));
+  // AddChangeBankPass(1) asks for the PIN (DPClient.cpp:3038-3043)
+  ff_item_ui_bank_said(&u,&a,FF_FEED_BANK_PIN,FF_TOWN_BANK_ASK_PIN,FF_REQ_BANK_PIN);
+  assert(is_open(&a,FF_APP_CONFIRM_BANK) && !is_open(&a,FF_APP_MESSAGEBOX));
+  bank_keys(&u,&a,"12",true);
+  assert(!strcmp(u.message,FF_ITEM_PIN_DIGITS) && asks.count==1);
+  bank_keys(&u,&a,"",true);
+  bank_keys(&u,&a,"1234",true);
+  assert(asks.count==2 && asks.op==FF_REQ_BANK_OPEN && asks.a==0 && asks.b==1234 && !is_open(&a,FF_APP_CONFIRM_BANK));
+  // AddconfirmBankPass(0) reopens the PIN prompt with TID_DIAG_0028 (:3072-3078)
+  ff_item_ui_bank_said(&u,&a,FF_FEED_REFUSED,FF_TOWN_BANK_ASK_PIN,FF_REQ_BANK_OPEN);
+  assert(is_open(&a,FF_APP_CONFIRM_BANK) && is_open(&a,FF_APP_MESSAGEBOX) && !strcmp(u.message,FF_ITEM_PIN_WRONG));
+  bank_keys(&u,&a,"",true);
+  // WIDC_CHANGE_PASS opens APP_BANK_PASSWORD with flag 1: the old PIN is typed (:513-519)
+  bank_click(&u,&a,FF_APP_CONFIRM_BANK,"WIDC_CHANGE_PASS");
+  assert(is_open(&a,FF_APP_BANK_PASSWORD) && !is_open(&a,FF_APP_CONFIRM_BANK) && u.pin_change && u.pin_field==0 && !u.pin[0][0]);
+  bank_keys(&u,&a,"1111",false);
+  bank_click(&u,&a,FF_APP_BANK_PASSWORD,"WIDC_EDIT2");
+  bank_keys(&u,&a,"5678",false);
+  bank_click(&u,&a,FF_APP_BANK_PASSWORD,"WIDC_EDIT3");
+  bank_keys(&u,&a,"5678",true);
+  assert(asks.count==3 && asks.op==FF_REQ_BANK_PIN && asks.a==1111 && asks.b==5678);
+  // AddChangeBankPass(0) reopens the change with TID_DIAG_0028 (:3044-3052)
+  ff_item_ui_bank_said(&u,&a,FF_FEED_REFUSED,FF_TOWN_BANK_ASK_CHANGE,FF_REQ_BANK_PIN);
+  assert(is_open(&a,FF_APP_BANK_PASSWORD) && u.pin_change && !strcmp(u.message,FF_ITEM_PIN_WRONG));
+  bank_keys(&u,&a,"",true);
+  // a locked bank asks for the PIN; the avatar moving closes the prompts (WndWorld.cpp:8313-8323)
+  ff_item_ui_bank(&u,&a,0,true);
+  ff_item_ui_npc(&u,&a,0,FF_MMI_BANKING);
+  assert(is_open(&a,FF_APP_CONFIRM_BANK) && !is_open(&a,FF_APP_BANK_PASSWORD));
+  ff_item_ui_moved(&u,&a);
+  assert(!is_open(&a,FF_APP_CONFIRM_BANK) && !is_open(&a,FF_APP_BANK_PASSWORD) && !u.typing && asks.count==3);
+}
+
 int main(int argc, char **argv) {
   if (argc==2 && !strcmp(argv[1],"shop")) { shop(); return 0; }
+  if (argc==2 && !strcmp(argv[1],"bank")) { bank(); return 0; }
   FfPlayHud hud = {.player_name = "Vagrant"};
   FfApplets a = {0};
   ff_applets_attach(&a, &hud);

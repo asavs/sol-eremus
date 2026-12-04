@@ -427,7 +427,8 @@ static i32 ff_items_sell(FfItems *s, u32 slot, i32 count) {
   return ff_slots_sell(ff_item_slots(&s->bag), &s->penya, slot, count);
 }
 
-// CDPSrvr::OnPutItemBank (DPSrvr.cpp:3428) into the character's own bank slot
+// CDPSrvr::OnPutItemBank (DPSrvr.cpp:3428) into the character's own bank slot; -1 when the bank cannot take the whole
+// stack (m_Bank.IsFull, :3499, then AddBankIsFull, :3519-3523)
 static i32 ff_slots_bank_put(FfItemSlots bag, FfItemSlots bank, u32 slot, i32 count) {
   if (slot >= bag.size || !ff_slot_get(bag, slot).item) return 0;
   FfItemElem e = ff_slot_get(bag, slot);
@@ -435,7 +436,7 @@ static i32 ff_slots_bank_put(FfItemSlots bag, FfItemSlots bank, u32 slot, i32 co
   if (!p || p->kind3 == FF_IK3_EVENTMAIN || p->kind3 == FF_IK3_LINK ||
       (p->parts == FF_PARTS_RIDE && p->job == FF_JOB_VAGRANT)) return 0;
   count = MAX(1, MIN(count, e.count));
-  if (!ff_slots_add(bank, e.item, count, e.hitpoint)) return 0;
+  if (!ff_slots_add(bank, e.item, count, e.hitpoint)) return -1;
   ff_slots_take(bag, slot, count);
   return count;
 }
@@ -444,14 +445,15 @@ static i32 ff_items_bank_put(FfItems *s, u32 bank, u32 slot, i32 count) {
   return bank < FF_BANK_SLOTS ? ff_slots_bank_put(ff_item_slots(&s->bag), ff_item_slots(&s->bank[bank]), slot, count) : 0;
 }
 
-// CDPSrvr::OnGetItemBank (DPSrvr.cpp:3789): needs a free bag slot, like MAX_INVENTORY > GetCount()
+// CDPSrvr::OnGetItemBank (DPSrvr.cpp:3789): needs a free bag slot even when the stack could merge, like
+// MAX_INVENTORY > GetCount() (:3818); -1 when there is none (AddBankIsFull, :3837-3841)
 static i32 ff_slots_bank_get(FfItemSlots bag, FfItemSlots bank, u32 slot, i32 count) {
   if (slot >= bank.size || !ff_slot_get(bank, slot).item) return 0;
   FfItemElem e = ff_slot_get(bank, slot);
   count = MAX(1, MIN(count, e.count));
   u32 free = 0;
   while (free < bag.size && ff_slot_get(bag, free).item) ++free;
-  if (free == bag.size || !ff_slots_add(bag, e.item, count, e.hitpoint)) return 0;
+  if (free == bag.size || !ff_slots_add(bag, e.item, count, e.hitpoint)) return -1;
   ff_slots_take(bank, slot, count);
   return count;
 }
@@ -460,12 +462,13 @@ static i32 ff_items_bank_get(FfItems *s, u32 bank, u32 slot, i32 count) {
   return bank < FF_BANK_SLOTS ? ff_slots_bank_get(ff_item_slots(&s->bag), ff_item_slots(&s->bank[bank]), slot, count) : 0;
 }
 
-// CDPSrvr::OnPutGoldBank / OnGetGoldBank (DPSrvr.cpp:3846, 3898); a positive amount deposits
+// CDPSrvr::OnPutGoldBank / OnGetGoldBank (DPSrvr.cpp:3846, 3898); a positive amount deposits. The amount clamps to
+// what the source holds (:3869-3870, :3922-3923), and CanAdd (:108-116) refuses a move of 0 or an int32 overflow
 static b32 ff_gold_transfer(i32 *purse, i32 *bank, i32 amount) {
   if (!amount) return false;
   i64 want = amount;
   i32 move = want > 0 ? (i32)MIN(want, (i64)*purse) : -(i32)MIN(-want, (i64)*bank);
-  if ((i64)*bank + move > 2147483647 || !ff_gold_add(purse, -move)) return false;
+  if (!move || (i64)*bank + move > 2147483647 || !ff_gold_add(purse, -move)) return false;
   *bank += move;
   return true;
 }

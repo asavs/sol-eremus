@@ -199,6 +199,9 @@ static void ff_parity_items(FlyffRuntime *s, StringBuilder *b, f32 cw, f32 ch) {
     {FF_APP_CONFIRM_BUY, "APP_CONFIRM_BUY_", "WIDC_MAX"}, {FF_APP_CONFIRM_SELL, "APP_CONFIRM_SELL", "WIDC_OK"},
     {FF_APP_CONFIRM_SELL, "APP_CONFIRM_SELL", "WIDC_CANCEL"}, {FF_APP_CONFIRM_BANK, "APP_CONFIRM_BANK", "WIDC_EDIT1"},
     {FF_APP_CONFIRM_BANK, "APP_CONFIRM_BANK", "WIDC_OK"}, {FF_APP_CONFIRM_BANK, "APP_CONFIRM_BANK", "WIDC_CANCEL"},
+    {FF_APP_CONFIRM_BANK, "APP_CONFIRM_BANK", "WIDC_CHANGE_PASS"}, {FF_APP_BANK_PASSWORD, "APP_BANK_PASSWORD", "WIDC_EDIT1"},
+    {FF_APP_BANK_PASSWORD, "APP_BANK_PASSWORD", "WIDC_EDIT2"}, {FF_APP_BANK_PASSWORD, "APP_BANK_PASSWORD", "WIDC_EDIT3"},
+    {FF_APP_BANK_PASSWORD, "APP_BANK_PASSWORD", "WIDC_OK"}, {FF_APP_BANK_PASSWORD, "APP_BANK_PASSWORD", "WIDC_CANCEL"},
   };
   for (u32 i = 0; i < ARRAY_SIZE(buttons); ++i)
     ff_par_target(b, &first, str_format(&ta, "control:%.%", fmt_cstr(buttons[i].app), fmt_cstr(buttons[i].control)).value,
@@ -263,7 +266,7 @@ static void ff_parity_report(FlyffRuntime *s, f32 cw, f32 ch) {
   if (text) ff_par_list(&b, &first, "APP_GUIDE_TEXT");
   if (n->dialog_npc >= 0) ff_par_list(&b, &first, "APP_DIALOG"), ff_par_list(&b, &first, "APP_DIALOG_EX");
   sb_append(&b, "],\"message_box_text\":");
-  ff_par_str(&b, ff_item_message_text(&s->applets));
+  ff_par_str(&b, ff_item_message_text(&s->items, &s->applets));
   sb_append(&b, ",\"focus\":");
   ff_par_str(&b, s->applets.focus > 0 ? ff_par_applet_symbol(s->applets.focus) : NULL);
   sb_append(&b, ",\"rects\":{");

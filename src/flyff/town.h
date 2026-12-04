@@ -33,6 +33,8 @@ _Static_assert(NETCODE_PLAYER_ID_MAX == 64 && FF_TOWN_BAG == 42 && FF_TOWN_PARTS
 
 #define FF_TOWN_SPACE ((aabb){{0.0f, -1000.0f, -16384.0f}, {16384.0f, 4000.0f, 0.0f}}) // Madrigal: x east, z south of 0
 #define FF_TOWN_MENU_RANGE_SQ 1024.0f // MAX_LEN_MOVER_MENU (npchecker.h:4), squared metres
+#define FF_TOWN_PIN_TICKS 60u // approved departure: one bank PIN compared a second (60 sim ticks) per character
+#define FF_TOWN_IGNORED 0xffffffffu // a request the server takes without acting on it or answering
 #define FF_TOWN_DROP_SECONDS 180.0f
 #define FF_TOWN_TUTORIAL_MAX 16 // the last chapter (nLevel) of the client's Guide.inc; S300 needs 16 (quests.h)
 #define FF_TOWN_ATTACK_MODE 10.0 // IsAttackMode: m_nAtkCnt under SEC1 * 10 (__RECOVERY10, Mover.cpp:9227-9233)
@@ -476,7 +478,7 @@ typedef struct FfTownAsks {
 // the next request sequence: one past the last, never 0, which means no request
 static u32 ff_town_next_seq(u32 seq) { return seq + 1 ? seq + 1 : 1; }
 
-_Static_assert(FF_REQ_COUNT == 20 && (FF_KEY_DEST << 1) == 1024, "FfInput wire bounds");
+_Static_assert(FF_REQ_COUNT == 21 && (FF_KEY_DEST << 1) == 1024, "FfInput wire bounds");
 
 static b32 ff_town_requested(const FfInput *in, u32 applied) {
   return in->action.count == 1 && in->seq == ff_town_next_seq(applied);
@@ -490,7 +492,7 @@ static b32 ff_town_valid_payload(const FfInput *in) {
   case FF_REQ_USE: return a < FF_TOWN_BAG && !b && !c && !d;
   case FF_REQ_TAKE_OFF: return a < FF_TOWN_PARTS && !b && !c && !d;
   case FF_REQ_BANK_PUT: case FF_REQ_BANK_GET:
-    return a < FF_NPC_COUNT && !b && c < (in->op == FF_REQ_BANK_PUT ? FF_TOWN_BAG : FF_BANK_MAX) && d && d <= INT16_MAX;
+    return a < FF_NPC_COUNT && !b && c < (in->op == FF_REQ_BANK_PUT ? FF_TOWN_BAG : FF_BANK_MAX) && d <= INT16_MAX;
   case FF_REQ_BANK_PENYA: return a < FF_NPC_COUNT && !b && c && c != (u32)INT32_MIN && !d;
   case FF_REQ_QUEST_BEGIN: case FF_REQ_QUEST_END: return a < FF_NPC_COUNT && ff_quest_prop(b) && !c && !d;
   case FF_REQ_ATTACK: return a < FF_SPAWN_POPULATION && b && c <= 1 && !d;
@@ -506,9 +508,25 @@ static b32 ff_town_valid_payload(const FfInput *in) {
   case FF_REQ_GUEST: return !c && !d;
   case FF_REQ_REVIVE: case FF_REQ_BANK_CLOSE: return !a && !b && !c && !d;
   case FF_REQ_BANK_OPEN: return a < FF_NPC_COUNT && b <= 9999 && !c && !d;
+  case FF_REQ_BANK_PIN: return a <= 9999 && b <= 9999 && !c && !d;
   case FF_REQ_NPC_BUFF: return !b && !c && !d;
   default: return false;
   }
+}
+
+// the stock client's bank prompts: APP_CONFIRM_BANK, or APP_BANK_PASSWORD to set the first PIN (flag 0) or change it
+enum { FF_TOWN_BANK_ASK_NONE, FF_TOWN_BANK_ASK_PIN, FF_TOWN_BANK_ASK_SET, FF_TOWN_BANK_ASK_CHANGE };
+
+// MMI_BANKING asks to set a PIN while the server's bank is unlocked (AddBankWindow(0), DPSrvr.cpp:3216-3220), else for
+// the PIN (AddBankWindow(1), :3221-3225)
+static u32 ff_town_bank_menu(b32 locked) { return locked ? FF_TOWN_BANK_ASK_PIN : FF_TOWN_BANK_ASK_SET; }
+
+// the prompt a feed entry opens (CDPClient::OnChangeBankPass and OnConfirmBankPass, DPClient.cpp:3028-3080): a kept PIN
+// asks for it; a wrong old PIN reopens the change, a wrong PIN the PIN prompt
+static u32 ff_town_bank_answer(u32 kind, u32 tid, i32 op) {
+  if (kind == FF_FEED_BANK_PIN) return FF_TOWN_BANK_ASK_PIN;
+  if (kind != FF_FEED_REFUSED || tid != FF_TID_BANK_PIN) return FF_TOWN_BANK_ASK_NONE;
+  return op == FF_REQ_BANK_PIN ? FF_TOWN_BANK_ASK_CHANGE : op == FF_REQ_BANK_OPEN ? FF_TOWN_BANK_ASK_PIN : FF_TOWN_BANK_ASK_NONE;
 }
 
 // A queued action owns its sequence until acknowledged; zero means nothing was queued.
@@ -564,6 +582,8 @@ typedef struct FfTownSeen {
   v3 dest;
   b32 jump, clear;   // a Space press or a ClearDest since the last input tick
   u32 attack_request, swings_seen;
+  v3 bank_at;        // where the avatar stood last frame: moving closes the bank (ff_town_client_bank)
+  u32 bank_closed;   // the session (banker npc + 1) whose close is already asked
   struct {           // the newest snapshot's word on the avatar: its predicted entity is rewritten only on a rollback
     FfPurse purse;
     FfBank bank;
@@ -1435,10 +1455,30 @@ static u32 ff_town_revive(FfTownCtx *x) {
   return 0;
 }
 
+// approved departure: the server compares at most one PIN a second for a character (v15 has no limit, DPSrvr.cpp:4034-4039);
+// a faster attempt is ignored, with no refusal and no lockout
+static b32 ff_town_pin_turn(FfTownCtx *x) {
+  FfAvatar *a = x->p.avatar;
+  if (a->pin_tick && x->tick - (a->pin_tick - 1) < FF_TOWN_PIN_TICKS) return false;
+  a->pin_tick = x->tick + 1;
+  return true;
+}
+
+// CDPSrvr::OnChangeBankPass (DPSrvr.cpp:3953-3987): the old PIN must match. It needs no banker and no session, leaves
+// the session as it is, and the server keeps the new PIN (SendChangeBankPass, :3977)
+static u32 ff_town_bank_pin(FfTownCtx *x, u32 old, u32 pin) {
+  if (!ff_town_pin_turn(x)) return FF_TOWN_IGNORED;
+  if (old != x->p.avatar->bank_pin) return FF_TID_BANK_PIN;
+  x->p.avatar->bank_pin = pin, x->p.bank->locked = pin != 0;
+  ff_town_feed(x->p.feed, FF_FEED_BANK_PIN, 0, 0);
+  return 0;
+}
+
 // CDPSrvr::OnOpenBankWnd (DPSrvr.cpp:3198-3227) and OnConfirmBank (:3989-4038): a banker in reach and the PIN the
 // server keeps (0000 unless changed, 1. Database.sql:12539), then CUser::m_bBank holds the session at that banker
 static u32 ff_town_bank_open(FfTownCtx *x, u32 npc, u32 pin) {
   if (!ff_town_npc_close(x->world, npc, FF_MMI_BANKING, x->p.body->pos)) return FF_TID_RANGE;
+  if (!ff_town_pin_turn(x)) return FF_TOWN_IGNORED;
   if (pin != x->p.avatar->bank_pin) return FF_TID_BANK_PIN;
   x->p.avatar->bank_npc = x->p.bank->open = npc + 1;
   return 0;
@@ -1511,12 +1551,13 @@ static u32 ff_town_request(FfTownCtx *x, const FfInput *in) {
     return 0;
   // the bank: only the character's own slot of the account's three; the other two belong to characters this roster
   // does not hold
-  case FF_REQ_BANK_PUT:
+  case FF_REQ_BANK_PUT: case FF_REQ_BANK_GET: {
     if (!ff_town_bank_session(x, in->a)) return FF_TID_BANK_CLOSED;
-    return in->b == 0 && ff_slots_bank_put(ff_town_bag(x->p.purse), ff_town_bank_bag(x->p.bank), in->c, (i32)in->d) ? 0 : FF_TID_INVALID;
-  case FF_REQ_BANK_GET:
-    if (!ff_town_bank_session(x, in->a)) return FF_TID_BANK_CLOSED;
-    return in->b == 0 && ff_slots_bank_get(ff_town_bag(x->p.purse), ff_town_bank_bag(x->p.bank), in->c, (i32)in->d) ? 0 : FF_TID_LACKSPACE;
+    if (in->b != 0) return FF_TID_INVALID;
+    FfItemSlots bag = ff_town_bag(x->p.purse), bank = ff_town_bank_bag(x->p.bank);
+    i32 n = in->op == FF_REQ_BANK_PUT ? ff_slots_bank_put(bag, bank, in->c, (i32)in->d) : ff_slots_bank_get(bag, bank, in->c, (i32)in->d);
+    return n > 0 ? 0 : n < 0 ? FF_TID_SLOTFULL : FF_TID_INVALID;
+  }
   // OnPutGoldBank and OnGetGoldBank (DPSrvr.cpp:3846, :3898)
   case FF_REQ_BANK_PENYA:
     if (!ff_town_bank_session(x, in->a)) return FF_TID_BANK_CLOSED;
@@ -1555,6 +1596,7 @@ static u32 ff_town_request(FfTownCtx *x, const FfInput *in) {
   // CDPSrvr::OnCloseBankWnd (DPSrvr.cpp:3253-3260)
   case FF_REQ_BANK_CLOSE: x->p.avatar->bank_npc = x->p.bank->open = 0; return 0;
   case FF_REQ_NPC_BUFF: return ff_town_npc_buff(x, in->a);
+  case FF_REQ_BANK_PIN: return ff_town_bank_pin(x, in->a, in->b);
   default: return FF_TID_INVALID;
   }
 }
@@ -1620,6 +1662,10 @@ ecs_system(ff_town_ground, EcsResInOut(FfTownGround), EcsResIn(NetSimTime), ecs_
 
 
 static void ff_town_ack(FfAvatar *a, FfFeed *feed, const FfInput *in, u32 refused) {
+  if (refused == FF_TOWN_IGNORED) {
+    a->applied = feed->ack = in->seq;
+    return;
+  }
   if (refused) ff_town_feed(feed, FF_FEED_REFUSED, refused, (i32)in->op);
   else a->save_dirty = true;
   a->applied = feed->ack = in->seq;

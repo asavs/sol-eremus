@@ -7,7 +7,13 @@ enum {
   FF_APP_CONFIRM_SELL = 114, FF_APP_CONFIRM_BANK = 256, FF_APP_SHOP = 280, FF_APP_CONFIRM_BUY = 306,
   FF_APP_BANK = 396, FF_APP_MESSAGEBOX = 500, FF_APP_INVENTORY = 1003, FF_ITEM_LOG = 32, FF_ITEM_CELL = 32,
   FF_APP_TRADE_GOLD = 116, // ResData.h:21
+  FF_APP_BANK_PASSWORD = 248,
 };
+
+// the bank prompts' messages (textClient.txt.txt): TID_DIAG_0025 (:420), TID_DIAG_0022 (:417), TID_DIAG_0028 (:423)
+#define FF_ITEM_PIN_DIGITS "Password should have 4 digits. Please try again."
+#define FF_ITEM_PIN_DIFFERENT "Your new password is different from the password you confirmed. Please try again."
+#define FF_ITEM_PIN_WRONG "Wrong password.  Please try again."
 typedef struct { u32 item; u32 tex; } FfItemIcon;
 #include "private/icons.inc"
 
@@ -37,6 +43,10 @@ typedef struct { u32 seq; CString event; u32 item; i32 count; } FfItemEvent;
 typedef struct {
   FfItems items;
   char entry[8], gold[12]; // what the PIN and the Penya prompts hold
+  char pin[3][8];          // APP_BANK_PASSWORD's old, new and confirmed PIN
+  i32 pin_field;           // the one being typed
+  b32 pin_change;          // CWndBankPassword flag 1: the old PIN is typed, else it is 0000
+  CString message;         // what the open message box says
   i32 bank_npc;            // the banker the PIN prompt answers
   u32 bank_open;           // FfBank.open: the server's bank session, banker npc + 1
   b32 bank_locked;         // FfBank.locked: opening asks for the PIN
@@ -225,9 +235,32 @@ static void ff_item_open_bank(FfApplets *a) {
   if (ff_applet_find_open(a, FF_APP_INVENTORY, &inv) >= 0) ff_item_dock(a, FF_APP_BANK, (i32)(a->vp[0] / 2), (i32)(inv.w * 2.525f));
 }
 
+static void ff_item_ui_message(FfItemUi *u, FfApplets *a, CString text) {
+  u->message = text;
+  ff_item_open_centered(a, FF_APP_MESSAGEBOX);
+}
+
+// APP_CONFIRM_BANK, empty (CDPClient::OnBankWindow mode 1, DPClient.cpp:2974-2998)
+static void ff_item_ui_pin_prompt(FfItemUi *u, FfApplets *a) {
+  ff_applets_close(a, FF_APP_BANK_PASSWORD);
+  u->entry[0] = 0;
+  ff_item_open_centered(a, FF_APP_CONFIRM_BANK);
+  u->typing = true;
+}
+
+// APP_BANK_PASSWORD: flag 0 sets the first PIN with the old field at 0000 (WndBank.cpp:563-566), flag 1 changes it
+static void ff_item_ui_password(FfItemUi *u, FfApplets *a, b32 change) {
+  ff_applets_close(a, FF_APP_CONFIRM_BANK);
+  mem_set(u->pin, 0, sizeof u->pin);
+  if (!change) mem_cpy(u->pin[0], "0000", 5);
+  u->pin_change = change, u->pin_field = change ? 0 : 1;
+  ff_item_open_centered(a, FF_APP_BANK_PASSWORD);
+  u->typing = true;
+}
+
 // MMI_TRADE (CDPSrvr::OnOpenShopWnd) opens the shop with the inventory beside it; MMI_BANKING
-// (CDPSrvr::OnOpenBankWnd, DPSrvr.cpp:3198) asks for the PIN unless the server says it is still 0000. The bank window
-// opens only once the server holds the session (ff_item_ui_bank)
+// (CDPSrvr::OnOpenBankWnd, DPSrvr.cpp:3198-3225) asks for the PIN, or to set one while the server says it is still 0000
+// (AddBankWindow(0), :3216-3220). The bank window opens only once the server holds the session (ff_item_ui_bank)
 static void ff_item_ui_npc(FfItemUi *u, FfApplets *a, i32 npc, u32 command) {
   if (command == FF_MMI_TRADE) {
     if (!ff_shop_any(ff_npcs[npc].key)) return;
@@ -240,24 +273,66 @@ static void ff_item_ui_npc(FfItemUi *u, FfApplets *a, i32 npc, u32 command) {
     return;
   }
   if (command != FF_MMI_BANKING) return;
-  u->entry[0] = 0;
   u->bank_npc = npc;
-  if (!u->bank_locked) {
-    ff_town_ask(u->asks, FF_REQ_BANK_OPEN, (u32)npc, 0, 0, 0);
-    return;
-  }
-  ff_item_open_centered(a, FF_APP_CONFIRM_BANK);
-  u->typing = true;
+  if (ff_town_bank_menu(u->bank_locked) == FF_TOWN_BANK_ASK_SET) ff_item_ui_password(u, a, false);
+  else ff_item_ui_pin_prompt(u, a);
 }
 
-// CWndConfirmBank OK -> CDPSrvr::OnConfirmBank (DPSrvr.cpp:3989): the server compares the PIN; anything but four
-// digits cannot match
+// four typed digits as a number, else -1 (CWndConfirmBank / CWndBankPassword check, WndBank.cpp:473-510, :630-685)
+static i32 ff_item_pin_value(const char *text) {
+  if (cstr_len(text) != 4) return -1;
+  i32 pin = 0;
+  for (u32 i = 0; i < 4; ++i) {
+    if (text[i] < '0' || text[i] > '9') return -1;
+    pin = pin * 10 + (text[i] - '0');
+  }
+  return pin;
+}
+
+// CWndConfirmBank OK -> SendConfirmBank (WndBank.cpp:473-510): anything but four digits says TID_DIAG_0025 and sends
+// nothing; the server compares the PIN (CDPSrvr::OnConfirmBank, DPSrvr.cpp:3989)
 static void ff_item_ui_confirm_bank(FfItemUi *u, FfApplets *a) {
+  i32 pin = ff_item_pin_value(u->entry);
+  if (pin < 0) {
+    u->entry[0] = 0;
+    ff_item_ui_message(u, a, FF_ITEM_PIN_DIGITS);
+    return;
+  }
   u->typing = false;
   ff_applets_close(a, FF_APP_CONFIRM_BANK);
-  u32 pin = cstr_len(u->entry) == 4 ? 0 : 10000;
-  for (u32 i = 0; i < 4 && u->entry[i]; ++i) pin = pin * 10 + (u32)(u->entry[i] - '0');
-  if (u->bank_npc >= 0) ff_town_ask(u->asks, FF_REQ_BANK_OPEN, (u32)u->bank_npc, pin, 0, 0);
+  if (u->bank_npc >= 0) ff_town_ask(u->asks, FF_REQ_BANK_OPEN, (u32)u->bank_npc, (u32)pin, 0, 0);
+}
+
+// CWndBankPassword OK -> SendChangeBankPass (WndBank.cpp:630-685): each field four digits, else TID_DIAG_0025; the new
+// PIN typed twice, else TID_DIAG_0022; nothing is sent until both hold. With flag 0 the old PIN stays 0000 (:649-652)
+static void ff_item_ui_password_ok(FfItemUi *u, FfApplets *a) {
+  i32 old = ff_item_pin_value(u->pin[0]), pin = ff_item_pin_value(u->pin[1]), again = ff_item_pin_value(u->pin[2]);
+  if (old < 0 || pin < 0 || again < 0 || pin != again) {
+    ff_item_ui_password(u, a, u->pin_change);
+    ff_item_ui_message(u, a, old < 0 || pin < 0 || again < 0 ? FF_ITEM_PIN_DIGITS : FF_ITEM_PIN_DIFFERENT);
+    return;
+  }
+  u->typing = false;
+  ff_applets_close(a, FF_APP_BANK_PASSWORD);
+  ff_town_ask(u->asks, FF_REQ_BANK_PIN, (u32)old, (u32)pin, 0, 0);
+}
+
+// the server's answer to a PIN (ff_town_bank_answer): a refusal also says TID_DIAG_0028
+static void ff_item_ui_bank_said(FfItemUi *u, FfApplets *a, u32 kind, u32 tid, i32 op) {
+  u32 ask = ff_town_bank_answer(kind, tid, op);
+  if (ask == FF_TOWN_BANK_ASK_NONE) return;
+  if (ask == FF_TOWN_BANK_ASK_CHANGE) ff_item_ui_password(u, a, true);
+  else ff_item_ui_pin_prompt(u, a);
+  if (kind == FF_FEED_REFUSED) ff_item_ui_message(u, a, FF_ITEM_PIN_WRONG);
+}
+
+// CWndWorld::Process (WndWorld.cpp:8313-8323): the avatar moved, so the PIN prompts close with the bank
+static void ff_item_ui_moved(FfItemUi *u, FfApplets *a) {
+  if (ff_applet_find_open(a, FF_APP_CONFIRM_BANK, NULL) < 0 && ff_applet_find_open(a, FF_APP_BANK_PASSWORD, NULL) < 0)
+    return;
+  ff_applets_close(a, FF_APP_CONFIRM_BANK);
+  ff_applets_close(a, FF_APP_BANK_PASSWORD);
+  u->typing = false;
 }
 
 // the server's bank session: its window opens when the session does and closes with it; the player closing the window
@@ -307,8 +382,8 @@ static b32 ff_item_ui_trading(const FfApplets *a) {
   return ff_applet_find_open(a, FF_APP_SHOP, NULL) >= 0 || ff_applet_find_open(a, FF_APP_BANK, NULL) >= 0;
 }
 
-static CString ff_item_message_text(const FfApplets *a) {
-  return ff_applet_find_open(a, FF_APP_MESSAGEBOX, NULL) >= 0 ? "Not enough penya." : NULL;
+static CString ff_item_message_text(const FfItemUi *u, const FfApplets *a) {
+  return ff_applet_find_open(a, FF_APP_MESSAGEBOX, NULL) >= 0 ? u->message : NULL;
 }
 
 static void ff_item_ui_drop(FfItemUi *u, FfApplets *a, FfPlay *p, f32 x, f32 y, f32 w, f32 h) {
@@ -323,7 +398,7 @@ static void ff_item_ui_drop(FfItemUi *u, FfApplets *a, FfPlay *p, f32 x, f32 y, 
     if (!ip) return;
     const u32 pre = ff_items_shop_preflight(u->items.penya, &u->items.bag, ip);
     if (pre == FF_SHOP_PREFLIGHT_PAY) {
-      ff_item_open_centered(a, FF_APP_MESSAGEBOX);
+      ff_item_ui_message(u, a, "Not enough penya.");
       return;
     }
     if (pre == FF_SHOP_PREFLIGHT_ROOM) return;
@@ -409,6 +484,18 @@ static b32 ff_item_ui_click_confirm(FfItemUi *u, FfApplets *a, FfPlay *p, FfPlay
   if (top == FF_APP_CONFIRM_BANK) {
     if (ff_item_hit(a, top, "WIDC_EDIT1", x, y)) u->typing = true;
     else if (ff_item_hit(a, top, "WIDC_OK", x, y)) ff_item_ui_confirm_bank(u, a);
+    else if (ff_item_hit(a, top, "WIDC_CHANGE_PASS", x, y)) ff_item_ui_password(u, a, true);
+    else if (ff_item_hit(a, top, "WIDC_CANCEL", x, y)) {
+      u->typing = false;
+      ff_applets_close(a, top);
+    }
+    return true;
+  }
+  if (top == FF_APP_BANK_PASSWORD) {
+    static const char *const fields[3] = {"WIDC_EDIT1", "WIDC_EDIT2", "WIDC_EDIT3"};
+    for (i32 i = u->pin_change ? 0 : 1; i < 3; ++i)
+      if (ff_item_hit(a, top, fields[i], x, y)) u->pin_field = i, u->typing = true;
+    if (ff_item_hit(a, top, "WIDC_OK", x, y)) ff_item_ui_password_ok(u, a);
     else if (ff_item_hit(a, top, "WIDC_CANCEL", x, y)) {
       u->typing = false;
       ff_applets_close(a, top);
@@ -468,17 +555,19 @@ static b32 ff_item_ui_input(FfItemUi *u, FfApplets *a, FfPlay *p, FfPlayHud *hud
   b32 shown = ff_applet_find_open(a, FF_APP_BANK, NULL) >= 0;
   if (u->bank_shown && !shown && u->bank_open) ff_town_ask(u->asks, FF_REQ_BANK_CLOSE, 0, 0, 0, 0);
   u->bank_shown = shown;
-  b32 pin = ff_applet_find_open(a, FF_APP_CONFIRM_BANK, NULL) >= 0;
-  i32 prompt = pin ? FF_APP_CONFIRM_BANK : FF_APP_TRADE_GOLD;
-  if (!pin && ff_applet_find_open(a, FF_APP_TRADE_GOLD, NULL) < 0) u->typing = false;
+  b32 password = ff_applet_find_open(a, FF_APP_BANK_PASSWORD, NULL) >= 0;
+  b32 pin = !password && ff_applet_find_open(a, FF_APP_CONFIRM_BANK, NULL) >= 0;
+  i32 prompt = password ? FF_APP_BANK_PASSWORD : pin ? FF_APP_CONFIRM_BANK : FF_APP_TRADE_GOLD;
+  if (!password && !pin && ff_applet_find_open(a, FF_APP_TRADE_GOLD, NULL) < 0) u->typing = false;
   if (u->typing) {
-    char *text = pin ? u->entry : u->gold;
-    i32 n = (i32)cstr_len(text), cap = pin ? 4 : 10;
+    char *text = password ? u->pin[u->pin_field] : pin ? u->entry : u->gold;
+    i32 n = (i32)cstr_len(text), cap = password || pin ? 4 : 10;
     for (u32 i = 0; i < in->chars_len; ++i)
       if (in->chars[i] >= '0' && in->chars[i] <= '9' && n < cap) text[n++] = (char)in->chars[i];
     if (in->buttons[KEY_BACKSPACE].pressed_this_frame && n > 0) --n;
     text[n] = 0;
-    if (in->buttons[KEY_ENTER].pressed_this_frame) pin ? ff_item_ui_confirm_bank(u, a) : ff_item_ui_gold_ok(u, a);
+    if (in->buttons[KEY_ENTER].pressed_this_frame)
+      password ? ff_item_ui_password_ok(u, a) : pin ? ff_item_ui_confirm_bank(u, a) : ff_item_ui_gold_ok(u, a);
     else if (in->buttons[KEY_ESCAPE].pressed_this_frame) {
       u->typing = false;
       ff_applets_close(a, prompt);
@@ -614,7 +703,7 @@ static void ff_item_ui_draw(const FfItemUi *u, const FfApplets *a, const FfMedia
   Allocator ta = FF_APPLET_ALLOC();
   f32 mx = a->mouse[0], my = a->mouse[1];
   HzUIColor text = {232,228,216,255};
-  CString message = ff_item_message_text(a);
+  CString message = ff_item_message_text(u, a);
   if (message) {
     i16 z = ff_item_window_z(a, FF_APP_MESSAGEBOX);
     ff_applet_label(ff_item_control(a, FF_APP_MESSAGEBOX, "WIDC_TEXT"), cstr_to_str(message), 12,
@@ -706,6 +795,22 @@ static void ff_item_ui_draw(const FfItemUi *u, const FfApplets *a, const FfMedia
                     (i16)(z + 1));
     ff_item_button(a, FF_APP_CONFIRM_BANK, "WIDC_OK", "OK", z);
     ff_item_button(a, FF_APP_CONFIRM_BANK, "WIDC_CANCEL", "Cancel", z);
+    ff_item_button(a, FF_APP_CONFIRM_BANK, "WIDC_CHANGE_PASS", "Change", z);
+  }
+  if (ff_applet_find_open(a, FF_APP_BANK_PASSWORD, NULL) >= 0) {
+    i16 z = ff_item_window_z(a, FF_APP_BANK_PASSWORD);
+    static const char *const fields[3] = {"WIDC_EDIT1", "WIDC_EDIT2", "WIDC_EDIT3"};
+    for (i32 i = 0; i < 3; ++i) {
+      i32 n = (i32)cstr_len(u->pin[i]);
+      b32 typing = u->typing && u->pin_field == i;
+      FfAppletRect edit = ff_item_control(a, FF_APP_BANK_PASSWORD, fields[i]);
+      ff_item_box(edit, typing ? (HzUIColor){40,40,60,230} : (HzUIColor){24,22,30,200}, z);
+      ff_applet_label((FfAppletRect){edit.x + 4, edit.y, edit.w - 6, edit.h},
+                      str_format(&ta, "%%", fmt_cstr(&"****"[4 - MIN(4, n)]), fmt_cstr(typing ? "_" : "")), 12, text,
+                      (i16)(z + 1));
+    }
+    ff_item_button(a, FF_APP_BANK_PASSWORD, "WIDC_OK", "OK", z);
+    ff_item_button(a, FF_APP_BANK_PASSWORD, "WIDC_CANCEL", "Cancel", z);
   }
   if (ff_applet_find_open(a, FF_APP_TRADE_GOLD, NULL) >= 0) {
     i16 z = ff_item_window_z(a, FF_APP_TRADE_GOLD);

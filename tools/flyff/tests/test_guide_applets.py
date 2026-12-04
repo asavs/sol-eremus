@@ -13,11 +13,11 @@ ROOT = Path(__file__).resolve().parents[3]
 ID_OF = {"APP_STATUS1":577,"APP_NAVIGATOR":1000,"APP_CHARACTER3":764,"APP_INVENTORY":1003,
          "APP_VENDOR_REVISION":591,"APP_QUEST_EX_LIST":859,"APP_MOTION":172,"APP_PARTY":195,
          "APP_MESSENGER_EX":302,"APP_MAP":228,"APP_COMMON_BANK":396,"APP_COMMUNICATION_CHAT":1014,
-         "APP_SHOPEX":280,"APP_CONFIRM_BUYEX":306,"APP_CONFIRM_SELL":114,"APP_CONFIRM_BANK":256,
+         "APP_SHOPEX":280,"APP_CONFIRM_BUYEX":306,"APP_CONFIRM_SELL":114,"APP_CONFIRM_BANK":256,"APP_BANK_PASSWORD":248,
          "APP_TRADE_GOLD":116,"APP_SKILL3":622,"APP_STATE_CONFIRM":287,"APP_QUEITMWARNING":482,"APP_MESSAGEBOX":500}
 SIZES = {577:(220,112), 1000:(144,160), 764:(208,512), 1003:(240,464), 591:(448,464),
          859:(336,416), 172:(304,320), 195:(448,336), 302:(352,368), 228:(300,300),
-         396:(528,256), 1014:(528,128), 280:(272,416), 306:(272,208), 114:(272,176), 256:(272,176),
+         396:(528,256), 1014:(528,128), 280:(272,416), 306:(272,208), 114:(272,176), 256:(272,176), 248:(272,208),
          116:(272,128), 622:(256,624), 287:(304,128), 482:(320,160), 500:(256,144)}
 CONTROLS = {1003:[("WIDC_INVENTORY","WTYPE_TABCTRL",(8,250,226,400)),
                  ("WIDC_GOLD_NUM","WTYPE_STATIC",(102,404,206,424)),
@@ -28,7 +28,12 @@ CONTROLS = {1003:[("WIDC_INVENTORY","WTYPE_TABCTRL",(8,250,226,400)),
                   ("WIDC_CLOSE","WTYPE_BUTTON",(498,80,513,94))],
             764:[("WIDC_TABCTRL1","WTYPE_TABCTRL",(8,12,204,466))],
             280:[("WIDC_INVENTORY","WTYPE_TABCTRL",(8,20,228,244))],
-            306:[("WIDC_OK","WTYPE_BUTTON",(44,132,100,152))]}
+            306:[("WIDC_OK","WTYPE_BUTTON",(44,132,100,152))],
+            256:[("WIDC_OK","WTYPE_BUTTON",(8,92,80,112)), ("WIDC_EDIT1","WTYPE_EDITCTRL",(100,48,232,68)),
+                 ("WIDC_CHANGE_PASS","WTYPE_BUTTON",(180,92,252,112)), ("WIDC_CANCEL","WTYPE_BUTTON",(92,92,164,112))],
+            248:[("WIDC_EDIT1","WTYPE_EDITCTRL",(114,44,246,64)), ("WIDC_EDIT2","WTYPE_EDITCTRL",(114,72,242,92)),
+                 ("WIDC_EDIT3","WTYPE_EDITCTRL",(114,100,242,120)), ("WIDC_OK","WTYPE_BUTTON",(48,136,120,156)),
+                 ("WIDC_CANCEL","WTYPE_BUTTON",(144,136,216,156))]}
 
 
 class AppletPack:
@@ -103,7 +108,7 @@ class GuideAppletTests(unittest.TestCase):
 
     def test_windows_controls_menu_and_close_come_from_the_catalog(self):
         text, refs, textures = self.prepare()
-        self.assertIn("FF_APPLET_WINDOW_COUNT = 21", text)
+        self.assertIn("FF_APPLET_WINDOW_COUNT = 22", text)
         for symbol, _ in APPLETS:
             self.assertIn(f'"{symbol}"', text)
         self.assertIn('{1003,5,{12,272,218,150},"WIDC_INVENTORY",', text)         # grid area, inset applied
@@ -159,3 +164,6 @@ class GuideAppletTests(unittest.TestCase):
 
     def test_shop_drag_funds_dialog_confirm_and_full_bag(self):
         self.run_ui_probe("shop")
+
+    def test_bank_pin_prompts(self):
+        self.run_ui_probe("bank")
