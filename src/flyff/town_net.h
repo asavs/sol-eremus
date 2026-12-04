@@ -307,7 +307,7 @@ typedef struct FfAvatar {
   u32 contacts, releases; // the FfStride counts this tick has acted on
   f64 recovery_at;  // m_dwTickRecoveryStand: the next three-second recovery
   u32 atk_cnt;      // m_nAtkCnt in world processes: IsAttackMode while 0 < atk_cnt < SEC1 * 10 (Mover.cpp:9227-9230)
-  u32 dead_guard;   // m_nDead: world processes after a revival in which no hit lands (DPSrvr.cpp:1086)
+  u32 guard_until;  // m_nDead as the tick it runs out: before it no hit lands after a revival (DPSrvr.cpp:1086)
   u32 deaths;       // deaths so far: a system that clears state on death (buffs) acts when this moves
   u32 bank_pin;     // CUser::m_szBankPass as a number, 0 for the default 0000
   u32 bank_npc;     // the banker npc + 1 of the open bank session, 0 when none

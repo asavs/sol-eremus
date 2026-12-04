@@ -66,4 +66,11 @@ void test_app_register(void) {
   REGISTER_TEST_MULTICORE(test_ff_mob_revival);
   REGISTER_TEST_MULTICORE(test_ff_mob_logout);
   REGISTER_TEST_MULTICORE(test_ff_mob_respawn);
+  REGISTER_TEST_MULTICORE(test_ff_mob_death_credit);
+  REGISTER_TEST_MULTICORE(test_ff_mob_volley);
+  REGISTER_TEST_MULTICORE(test_ff_mob_impact);
+  REGISTER_TEST_MULTICORE(test_ff_mob_reach);
+  REGISTER_TEST_MULTICORE(test_ff_mob_guard_edge);
+  REGISTER_TEST_MULTICORE(test_ff_mob_edges);
+  REGISTER_TEST_MULTICORE(test_ff_mob_singleton);
 }
