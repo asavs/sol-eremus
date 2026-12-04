@@ -1186,6 +1186,7 @@ static void ff_town_swing_keep(FfStride *t, const FfSwing *w) {
 // target it sends the strike for
 static b32 ff_town_contact(void *context) {
   ++((FfStride *)context)->contacts;
+  ++((FfStride *)context)->hits;
   return true;
 }
 
@@ -1202,6 +1203,7 @@ static void ff_town_swing_begin(FfStride *t, v3 at, v3 to, const FfMotionDef *cl
   t->started_clip[t->swings % FF_TOWN_SWINGS] = t->clip;
   t->started_speed[t->swings % FF_TOWN_SWINGS] = speed;
   ++t->swings;
+  t->hits = 0;
 }
 
 // a REPLACE: standing still on the ground at the new place, nothing swung or followed

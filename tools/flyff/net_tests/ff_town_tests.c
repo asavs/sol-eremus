@@ -2443,35 +2443,48 @@ void test_ff_town_counted_actions(void) {
   lane_sync();
 }
 
-// the client's skill hit-stop from replayed snapshots: the contact counter is the avatar's, so when swing A's hit and
-// release go unseen and B arrives at frame 0 the hit is A's and B's pose runs on; B's own hit, alone or arriving with
-// A's, holds 4 steps (ActionMoverState.cpp:656-658)
+// the client's skill hit-stop from replayed snapshots: the server counts each swing's contacts from 0 at its start
+// beside the avatar's running total, so when swing A's hit and release go unseen and B arrives at frame 0 the hit is
+// A's and B's pose runs on; B's own hit holds 4 steps, alone or arriving with A's, even when B skipped a marker before
+// the one it fired (ActionMoverState.cpp:656-658)
 void test_ff_town_client_hit_stop(void) {
   if (is_main_thread()) {
     FfTownSeen view = {0};
     FfTownAsks asks = {0};
     FfInteraction i = {0};
     FfPlay p = {.remote = true, .target = -1, .cmd = -1, .cmd_target = -1, .next_action = -1, .request_slot = -1};
+    // a melee skill's clip with two markers or more (Brandish's three), so a swing can skip one and fire the next
     u32 clip = 0;
-    for (u32 c = 0; c < ARRAY_SIZE(ff_motion_defs) && !clip; ++c)
-      if (cstr_equal(ff_motion_defs[c].token, (CString)ff_skill_specs[0].motion)) clip = c + 1;
-    test_check_true(clip && ff_motion_defs[clip - 1].mark_count);
-    i32 key = ff_motion_defs[clip - 1].marks[0].key;
+    for (u32 k = 0; k < FF_SKILL_SPEC_COUNT && !clip; ++k)
+      for (u32 c = 0; c < ARRAY_SIZE(ff_motion_defs) && !clip; ++c)
+        if (ff_skill_specs[k].motion && ff_motion_defs[c].token &&
+            cstr_equal(ff_motion_defs[c].token, (CString)ff_skill_specs[k].motion) && ff_motion_defs[c].mark_count > 1 &&
+            ff_motion_defs[c].marks[1].key > ff_motion_defs[c].marks[0].key)
+          clip = c + 1;
+    test_check_true(clip);
+    const FfMotionDef *def = &ff_motion_defs[clip - 1];
+    i32 key = def->marks[1].key;
     FfStride *t = &view.said.stride;
+    *t = (FfStride){.contacts = 7, .hits = 3};
+    ff_town_swing_begin(t, (v3){0}, (v3){0, 0, 1}, def, 1, true);
+    test_check_true(t->swings == 1 && !t->hits && t->fired == -1);
+    ff_town_contact(t);
+    test_check_true(t->contacts == 8 && t->hits == 1);
     *t = (FfStride){.flags = FF_STRIDE_SWING | FF_STRIDE_SWING_SKILL, .clip = clip, .skill = 1, .swings = 1,
                     .step = .5f, .fired = -1};
     ff_town_client_combat(&view, &asks, &p, &i);
     test_check_true(p.swing.skill && !p.swing_hold && view.swings_seen == 1);
-    t->swings = 2, t->contacts = 1;
+    t->swings = 2, t->contacts = 1, t->hits = 0;
     ff_town_client_combat(&view, &asks, &p, &i);
     test_check_true(!p.swing_hold && !p.shown_frame && view.contacts_seen == 1);
-    t->contacts = 2, t->fired = key, t->frame = (f32)key;
+    t->contacts = 2, t->hits = 1, t->fired = key, t->frame = (f32)key;
     ff_town_client_combat(&view, &asks, &p, &i);
     test_check_true(p.swing_hold == 4 && !p.shown_frame);
-    t->swings = 3, t->contacts = 4, t->fired = key, t->frame = (f32)key + .5f;
+    // swing 3 skipped its first marker and fired its second, arriving with swing 2's unseen later hit
+    t->swings = 3, t->contacts = 4, t->hits = 1, t->fired = key, t->frame = (f32)key + .5f;
     ff_town_client_combat(&view, &asks, &p, &i);
     test_check_true(p.swing_hold == 4 && p.shown_frame == (f32)key + .5f);
-    t->swings = 4, t->contacts = 6, t->fired = -1, t->frame = 0;
+    t->swings = 4, t->contacts = 6, t->hits = 0, t->fired = -1, t->frame = 0;
     ff_town_client_combat(&view, &asks, &p, &i);
     test_check_true(!p.swing_hold && view.contacts_seen == 6);
   }

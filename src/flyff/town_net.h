@@ -285,6 +285,7 @@ typedef struct FfStride {
   u32 target, serial;
   i32 combo, skill, rank; // the ATKn swung, and a melee skill's job skill + 1 at its learned level
   u32 swings, contacts, releases;
+  u32 hits; // the current swing's contacts, from 0 at its start
   u32 started_clip[FF_TOWN_SWINGS];
   f32 started_speed[FF_TOWN_SWINGS];
 } FfStride;

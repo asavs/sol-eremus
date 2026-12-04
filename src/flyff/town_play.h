@@ -138,13 +138,9 @@ static void ff_town_client_combat(FfTownSeen *view, FfTownAsks *asks, FfPlay *p,
   view->swings_seen = t->swings;
   p->swing = ff_town_swing_of(t);
   // each melee skill hit the server's swing passed holds the client's pose 4 steps (ff_play_present_swing); the
-  // contact count is the avatar's, so a fresh swing owns only the hits of the markers it has fired itself
+  // contact count is the avatar's, so a fresh swing owns only the hits the server counted for it
   u32 contacts = t->contacts - view->contacts_seen;
-  if (fresh) {
-    u32 own = 0;
-    for (u32 k = 0; k < p->swing.mark_count; ++k) own += p->swing.fired >= 0 && p->swing.marks[k].key <= p->swing.fired;
-    p->shown_frame = p->swing.frame, p->swing_hold = 0, contacts = MIN(contacts, own);
-  }
+  if (fresh) p->shown_frame = p->swing.frame, p->swing_hold = 0, contacts = MIN(contacts, t->hits);
   if (p->swing.skill) p->swing_hold += 4 * (i32)contacts;
   view->contacts_seen = t->contacts;
   p->player_motion = p->swing.active ? ff_motion_defs[t->clip - 1].token : NULL;
