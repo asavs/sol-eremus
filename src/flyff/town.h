@@ -1393,6 +1393,7 @@ ecs_system(ff_town_stride, EcsIn(FfInput), EcsInOut(FfBody), EcsInOut(FfStride),
            ecs_deps(EcsExternIn(FfMob), EcsExternIn(FfTownMobs))) {
   NetTick tick = net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step);
   u32 steps = ff_town_steps(tick);
+  FfMotionWorld movement = ff_motion_server_world();
   for (i32 i = 0; i < it->count; i++) {
     if (!net_predicted_simulate(ecs_sys_get_component_optional(NetPredicted, i), tick)) continue;
     const FfInput *in = ecs_sys_get_component(FfInput, i);
@@ -1422,7 +1423,7 @@ ecs_system(ff_town_stride, EcsIn(FfInput), EcsInOut(FfBody), EcsInOut(FfStride),
       w.step = ff_swing_rate(ff_motion_defs[t->clip - 1].rate, ff_combat_attack_speed(&f));
     }
     for (u32 s = 0; s < steps; ++s) {
-      ff_motion_process(&m, speed, &ff_motion_world);
+      ff_motion_process(&m, speed, &movement);
       m.died = m.blocked = false;
       if (s == 0 && ff_swing_step(&w, ff_town_contact, t) == FF_SWING_RELEASED) {
         ++t->releases;

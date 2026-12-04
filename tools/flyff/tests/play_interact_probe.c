@@ -4,7 +4,7 @@
 #include <assert.h>
 
 typedef struct { u32 entity; } FfDrawRef;
-typedef struct { u32 count; FfDrawRef *draws; } FfModelInstance;
+typedef struct { u32 count; FfDrawRef *draws; const aabb *pick_box; } FfModelInstance;
 #define FF_MOTION_MARK
 typedef struct FfMotionMark { i32 key; f32 frame; } FfMotionMark;
 typedef struct {
@@ -14,10 +14,13 @@ typedef struct {
   u32 mark_count;
 } FfMotionDef;
 typedef int EcsWorld;
+typedef u32 EcsEntity;
 typedef int RendererState;
 typedef struct { Allocator allocator; } AssetSystem;
 static const unsigned ff_player_type = 37;
 typedef struct { u32 instance; } EcsModelInstance;
+typedef EcsModelInstance EcsSubMeshInstance;
+typedef struct { b32 visible; } EcsVisibility;
 static EcsModelInstance probe_components[64];
 static void *probe_component(EcsWorld *w, u32 entity) { return &probe_components[entity]; }
 #define ecs_component_get(world, entity, T) ((const T*)probe_component((world), (entity)))
@@ -81,13 +84,18 @@ static void spawn_all(FfPlay *p) {
 typedef struct {
   b32 visible, culled;
   aabb world_bounds;
+  Transform transform;
 } RendererModelInstance;
+typedef struct { u8 view_mask; Transform transform; aabb world_bounds; } RendererSubMeshInstance;
+static RendererSubMeshInstance *renderer_submesh_instance(RendererState *r, int handle) { return NULL; }
+static u8 renderer_main_view_mask(RendererState *r) { return 1; }
 static RendererModelInstance probe_instances[64];
 static RendererModelInstance *renderer_model_instance(RendererState *r, int handle) { return &probe_instances[handle]; }
 static b32 renderer_model_instance_culled(const RendererModelInstance *mi) { return mi->culled; }
 #include "play_interact.h"
 
 static FfDrawRef probe_draws[64];
+static aabb probe_boxes[64];
 static u32 probe_entities = 1;
 
 // lets the swing run out its client frames without its blow, then moves the clock on
@@ -103,9 +111,12 @@ static void bind(FfModelInstance *model, v3 at, f32 half) {
   probe_components[entity] = (EcsModelInstance){entity};
   probe_instances[entity] = (RendererModelInstance){
       .visible = true,
+      .transform = {.position=at,.rotation=quat_identity(),.scale=V3_ONE},
       .world_bounds = {(v3){at.x-half, at.y-half, at.z-half}, (v3){at.x+half, at.y+half, at.z+half}}};
   model->count = 1;
   model->draws = &probe_draws[entity];
+  probe_boxes[entity] = (aabb){(v3){-half,-half,-half},(v3){half,half,half}};
+  model->pick_box = &probe_boxes[entity];
 }
 
 static v3 sched_slide(void *c, v3 knee, v3 probe) { return probe; }
@@ -793,11 +804,12 @@ static void remote_drop(u32 item) {
   assert(flyff_world_height(server.x,server.z,&terrain.y) && terrain.y == 7);
   ff_play_coins(&p,NULL,&assets);
   assert(c->model.count && v3_distancesq(c->pos,server) == 0 && v3_distancesq(probe_drop_transform.position,server) == 0);
-  assert(!ff_interact_pick(&p,NULL,NULL,v3_add(terrain,(v3){0,0,4}),dir,4,&terrain).coin);
+  assert(!ff_interact_pick(&p,NULL,NULL,v3_add(terrain,(v3){0,0,4}),dir,4).coin);
+  assert(!ff_interact_ground_item(&p,terrain));
   v3 beside = v3_add(server,(v3){.6f,0,0}), origin = v3_add(beside,(v3){0,0,4});
-  assert(!ff_interact_pick(&p,NULL,NULL,origin,dir,4,NULL).coin);
-  assert(ff_interact_pick(&p,NULL,NULL,origin,dir,4,&beside).coin == c->serial);
-  FfPick hit = ff_interact_pick(&p,NULL,NULL,v3_add(server,(v3){0,0,4}),dir,10,NULL);
+  assert(!ff_interact_pick(&p,NULL,NULL,origin,dir,4).coin);
+  assert(ff_interact_ground_item(&p,beside) == c->serial);
+  FfPick hit = ff_interact_pick(&p,NULL,NULL,v3_add(server,(v3){0,0,4}),dir,10);
   assert(hit.coin == c->serial);
   FfInteraction in = {0};
   ff_interact_click(&in,&p,hit);
@@ -1000,20 +1012,20 @@ int main(int argc, char **argv) {
   p.position = (v3){0};
 
   v3 ray = (v3){0, 0, -1};
-  assert(ff_interact_pick(&p, NULL, NULL, (v3){0, 1, 0}, ray, 100, NULL).mob == (i32)(near-p.mobs));
+  assert(ff_interact_pick(&p, NULL, NULL, (v3){0, 1, 0}, ray, 100).mob == (i32)(near-p.mobs));
   probe_instances[near->model.draws[0].entity].culled = true;
-  assert(ff_interact_pick(&p, NULL, NULL, (v3){0, 1, 0}, ray, 100, NULL).mob == (i32)(far-p.mobs));
+  assert(ff_interact_pick(&p, NULL, NULL, (v3){0, 1, 0}, ray, 100).mob == (i32)(far-p.mobs));
   probe_instances[near->model.draws[0].entity].culled = false;
 
   FfPlayCoin coin = {.serial = 900, .amount = 7, .expires = 100};
   coin.pos = (v3){0, 1, -3};
   bind(&coin.model, coin.pos, .2f);
   p.coins = &coin;
-  FfPick hit = ff_interact_pick(&p, NULL, NULL, (v3){0, 1, 0}, ray, 100, NULL);
+  FfPick hit = ff_interact_pick(&p, NULL, NULL, (v3){0, 1, 0}, ray, 100);
   assert(hit.mob < 0 && hit.coin == 900);
   coin.pos = (v3){0, 1, -20};
   bind(&coin.model, coin.pos, .2f);
-  assert(ff_interact_pick(&p, NULL, NULL, (v3){0, 1, 0}, ray, 100, NULL).mob == (i32)(near-p.mobs));
+  assert(ff_interact_pick(&p, NULL, NULL, (v3){0, 1, 0}, ray, 100).mob == (i32)(near-p.mobs));
   p.coins = NULL;
 
   FfInteraction in = {0};

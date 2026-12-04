@@ -506,8 +506,7 @@ static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_ov
   if (in->buttons[MOUSE_LEFT].pressed_this_frame && !tutorial_over && !s->hud.confirm_reset && p->hp > 0 &&
       !ff_play_hud_over(in,memory->canvas_width,memory->canvas_height,s->hud.hidden)) {
     ff_play_hud_interrupt(&s->hud);
-    p->cmd = p->cmd_target = p->next_action = -1;
-    v3 origin, dir, hit;
+    v3 origin, dir;
     // ControlPlayer during this message reads each key as the messages before it left it
     const AppInputEvents *events = &memory->input_events;
     u32 at = ff_key_down_message(events, MOUSE_LEFT);
@@ -519,13 +518,10 @@ static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_ov
     dir = ff_camera_pick_ray(origin, ff_camera_target(s->focus), (f32)memory->canvas_width,
                              (f32)memory->canvas_height, in->mouse_pos.x, in->mouse_pos.y);
     // the retail far plane, not the render camera's longer draw distance (World3D.cpp:106)
-    b32 ground = flyff_ground_click(origin,dir,FF_CAMERA_FAR,&hit);
-    f32 limit = ground ? v3_length(v3_sub(hit,origin)) : s->camera.far_plane;
-    FfPick pick = ff_interact_pick(p,s->ecs,s->renderer,origin,dir,limit,ground ? &hit : NULL);
-    f32 npc_limit = limit;
-    i32 npc = pick.mob < 0 && !pick.coin ? ff_npc_pick(&s->field,s->ecs,s->renderer,origin,dir,&npc_limit) : -1;
-    if (npc >= 0) {
-      ff_interact_cancel(&s->interact);
+    FfPickScene scene = {s->ecs,s->assets,s->renderer,&s->camera};
+    FfClickResult click = ff_dispatch_click(p,&s->interact,&s->motion,keys,&s->field,&scene,origin,dir,FF_CAMERA_FAR);
+    if (click.kind == FF_CLICK_NPC) {
+      i32 npc = click.npc;
       FfAppletRect bound = ff_npc_screen_bounds(s->ecs,s->renderer,ff_npc_instance(&s->field,&ff_npcs[npc]),&s->camera,
                                                 (f32)memory->canvas_width,(f32)memory->canvas_height);
       // in range ShowMoverMenu calls ClearDest; out of range SetDestObj walks to the NPC
@@ -537,12 +533,8 @@ static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_ov
       }
       goto clicked;
     }
-    ff_interact_click(&s->interact,p,pick);
-    b32 walk_to = s->interact.mode == FF_INTERACT_IDLE && ground;
-    if (walk_to) {
-      ff_play_ground_click(p,&s->interact,&s->motion,keys,hit);
-      s->queued.clear = false;
-    }
+    b32 walk_to = click.kind == FF_CLICK_WALK;
+    if (walk_to) s->queued.clear = false;
     if (s->interact.mode == FF_INTERACT_LOOT) {
       log_info("Flaris: coin click -> collect");
     } else if (s->interact.mode == FF_INTERACT_AUTO) {
@@ -553,13 +545,8 @@ static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_ov
                fmt_i32((i32)v3_length(v3_sub(p->mobs[s->interact.mob].pos,s->focus))));
     } else if (walk_to) {
       ff_tutorial_event(&s->tutorial, 5, 0, NULL);
-      log_info("Flaris: land click -> walk to %,%", fmt_i32((i32)hit.x), fmt_i32((i32)hit.z));
-      f32 hx0 = hit.y, hx1 = hit.y, hz0 = hit.y, hz1 = hit.y;
-      flyff_world_height(hit.x - 0.5f, hit.z, &hx0);
-      flyff_world_height(hit.x + 0.5f, hit.z, &hx1);
-      flyff_world_height(hit.x, hit.z - 0.5f, &hz0);
-      flyff_world_height(hit.x, hit.z + 0.5f, &hz1);
-      ff_effects_move_mark(&s->effects, s->ecs, s->renderer, hit, v3_normalize((v3){hx0 - hx1, 1, hz0 - hz1}));
+      log_info("Flaris: land click -> walk to %,%", fmt_i32((i32)click.point.x), fmt_i32((i32)click.point.z));
+      ff_effects_move_mark(&s->effects, s->ecs, s->renderer, click.point, click.normal);
     } else {
       log_info("Flaris: click missed terrain");
     }

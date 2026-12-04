@@ -46,9 +46,8 @@ typedef struct {
   b32 (*land_slide)(void *context, f32 x, f32 z, v3 *out);
   // CWorld::IntersectObjLine2: the nearest static-object hit along from..to as a fraction of it
   b32 (*line)(void *context, v3 from, v3 to, f32 *t);
-  // the static-object half of ProcessUnderCollision: the highest object face 1.5 m below from and its slide point
-  // (zero for none)
-  b32 (*under)(void *context, v3 from, f32 *top, v3 *slide);
+  // ProcessUnderCollision: compare terrain height with object faces 1.5 m below from; false if terrain won.
+  b32 (*support)(void *context, v3 from, f32 *top, v3 *slide);
   // GetOverHeightForPlayer's object: the hit along the 1 m from from straight up as a fraction of it
   b32 (*over)(void *context, v3 from, f32 *t);
   // ClipX / ClipZ: one axis (0 x, 2 z) kept inside the world; none when null
@@ -88,7 +87,8 @@ static f32 ff_motion_degree(v3 from, v3 to) {
 }
 
 static FfMotion ff_motion_start(v3 pos, f32 heading) {
-  return (FfMotion){.pos = pos, .angle = ff_motion_angle(heading * (180.0f / M_PI)), .ground = 1};
+  // CActionMover::Init (ActionMover.cpp:141): discover the support, including when resuming midair.
+  return (FfMotion){.pos = pos, .angle = ff_motion_angle(heading * (180.0f / M_PI))};
 }
 
 // CMover::SetDestPos records which side of the destination the mover starts on (MoverMsg.cpp:98-101), compared in
@@ -218,22 +218,15 @@ static void ff_motion_process(FfMotion *m, f32 speed, const FfMotionWorld *w) {
   // going down, a jump lands below the ground; otherwise the feet snap within 0.25 m, or the drop turns into SJUMP3
   // once it falls faster than 0.1 m a frame (ActionMoverCollision.cpp:280-360). Landing on terrain steeper than the
   // slide limit puts the feet at ProcessUnderCollision's slide point instead (l.331-338, WorldIntersect.cpp:1332-1379)
-  // ProcessUnderCollision from 1 m above the feet: a static object above the terrain is the support, a slide never
-  // ends below the terrain (WorldIntersect.cpp:1233-1385). A slide point off the prepared terrain is refused.
+  // ProcessUnderCollision probes from 1 m above the feet (ActionMoverCollision.cpp:292).
   if (m->vy < 0) {
-    f32 h = m->pos.y, top;
+    f32 h = m->pos.y;
     w->height(w->context, m->pos.x, m->pos.z, &h);
-    f32 terrain = h;
-    v3 slid = m->pos, object_slide;
-    // a slide point at height zero is ProcessUnderCollision's no-slide value, for the terrain as for objects
-    // (WorldIntersect.cpp:1356-1366, 1376-1379)
-    b32 slide = w->land_slide && w->land_slide(w->context, m->pos.x, m->pos.z, &slid) && slid.y != 0;
-    if (w->under && w->under(w->context, (v3){m->pos.x, m->pos.y + 1, m->pos.z}, &top, &object_slide) && top >= h) {
-      h = top;
-      slide = object_slide.y != 0;
-      slid = object_slide;
-      if (slide && slid.y < terrain) slid.y = terrain;
-    }
+    v3 slid = {0};
+    b32 object = w->support && w->support(w->context, (v3){m->pos.x, m->pos.y + 1, m->pos.z}, &h, &slid);
+    v3 land_slide;
+    if (!object && w->land_slide && w->land_slide(w->context, m->pos.x, m->pos.z, &land_slide)) slid = land_slide;
+    b32 slide = slid.y != 0;
     f32 support;
     if (slide && !w->height(w->context, slid.x, slid.z, &support)) slide = false;
     m->pos.y += m->vy;
@@ -550,14 +543,14 @@ static FfMotionInput ff_motion_keys(b32 w, b32 s, b32 a, b32 d, b32 walk, b32 ju
 }
 
 // GetPickRay: the cursor through the projection's 1/_11 and 1/_22 tangents, turned into the view's basis with world
-// up (vutil.cpp:591-608, World3D.cpp:106); returns the unit direction from the eye
+// up (vutil.cpp:591-608, World3D.cpp:106); keep the forward component at 1, including off-axis rays
 static v3 ff_camera_pick_ray(v3 eye, v3 look, f32 width, f32 height, f32 x, f32 y) {
   f32 tan_half = m_tanf(FF_CAMERA_FOV * 0.5f * (M_PI / 180.0f));
   v3 forward = v3_normalize(v3_sub(look, eye));
   v3 right = v3_normalize(v3_cross(forward, (v3){0, 1, 0}));
   v3 up = v3_cross(right, forward);
   f32 sx = (2 * x / width - 1) * tan_half * (width / height), sy = -(2 * y / height - 1) * tan_half;
-  return v3_normalize(v3_add(forward, v3_add(v3_scale(right, sx), v3_scale(up, sy))));
+  return v3_add(forward, v3_add(v3_scale(right, sx), v3_scale(up, sy)));
 }
 
 #endif

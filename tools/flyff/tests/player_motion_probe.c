@@ -66,10 +66,10 @@ static b32 over(void *context, v3 from, f32 *t) {
 }
 
 // a flat platform top at platform_y over -1 < x < 1
-static b32 under(void *context, v3 from, f32 *top, v3 *slide) {
+static b32 support(void *context, v3 from, f32 *top, v3 *slide) {
   Flat *flat = context;
   if (!flat->platform || from.x <= -1 || from.x >= 1 || from.y < flat->platform_y ||
-      from.y - 1.5f >= flat->platform_y)
+      from.y - 1.5f >= flat->platform_y || flat->platform_y < *top)
     return false;
   *top = flat->platform_y;
   *slide = (v3){0};
@@ -78,7 +78,7 @@ static b32 under(void *context, v3 from, f32 *top, v3 *slide) {
 
 static FfMotionWorld world(Flat *flat) {
   return (FfMotionWorld){.context = flat, .slide = slide, .height = height, .attribute = attribute,
-                         .land_slide = land_slide, .line = line, .under = under, .over = over};
+                         .land_slide = land_slide, .line = line, .support = support, .over = over};
 }
 
 #define SPEED 0.1f
@@ -602,7 +602,7 @@ int main(void) {
   v3 top = ff_camera_pick_ray(from, at, 1600, 900, 800, 0);
   v3 edge = ff_camera_pick_ray(from, at, 1600, 900, 1600, 450);
   printf("pick_centre_dot %.6f\npick_top_degrees %.6f\npick_top_up %d\npick_edge_degrees %.6f\npick_edge_x %.6f\n",
-         v3_dot(centre, fwd), m_acosf(v3_dot(top, fwd)) * (180.0f / M_PI), top.y > centre.y,
-         m_acosf(v3_dot(edge, fwd)) * (180.0f / M_PI), edge.x);
+         v3_dot(centre, fwd), m_acosf(v3_dot(v3_normalize(top), fwd)) * (180.0f / M_PI), top.y > centre.y,
+         m_acosf(v3_dot(v3_normalize(edge), fwd)) * (180.0f / M_PI), edge.x);
   return 0;
 }

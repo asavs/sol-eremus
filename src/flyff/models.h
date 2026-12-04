@@ -36,6 +36,7 @@ typedef struct FfBindingDef {
   u32 type_id, index;
   CString status;
   u32 first_draw, draw_count;
+  const aabb *pick_box;
 } FfBindingDef;
 
 #include "private/models.inc"
@@ -57,6 +58,7 @@ typedef struct FfDraw {
 typedef struct FfModelInstance {
   FfDraw *draws;
   u32 count;
+  const aabb *pick_box;
   CString playing;
   u32 playing_slot, restart_slot_plus_one;
   f32 playing_speed;
@@ -131,6 +133,7 @@ static b32 ff_model_spawn_binding(EcsWorld *w, AssetSystem *assets, u32 type_id,
     if (def->motion_count)
       draw->clips = ALLOC_ARRAY(&assets->allocator, FfClip, def->motion_count);
   }
+  out->pick_box = binding->pick_box;
   return true;
 }
 

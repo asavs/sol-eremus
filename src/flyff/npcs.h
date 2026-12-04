@@ -62,43 +62,15 @@ static b32 ff_npc_streq(CString a, CString b) {
   return *a == *b;
 }
 
-// several NPCs share one model, so the placement is matched by position as well as typed index
-static const FfModelInstance *ff_npc_instance(const FlyffWorldState *world, const FfNpc *npc) {
-  for (u32 s = 0; s < ARRAY_SIZE(world->slots); s++) {
-    const FlyffTileSlot *slot = &world->slots[s];
-    if (!slot->tile || !slot->objects) continue;
-    for (u32 j = 0; j < slot->spawned; j++) {
-      const FlyffPlacement *p = &slot->tile->placements[j];
-      if (p->type_id == npc->type_id && p->index == npc->index &&
-          v3_distancesq(p->transform.position, npc->position) < 1e-4f)
-        return slot->objects[j].count ? &slot->objects[j] : NULL;
-    }
-  }
-  return NULL;
-}
-
-static i32 ff_npc_pick(const FlyffWorldState *world, EcsWorld *ecs, RendererState *renderer, v3 origin, v3 dir,
-                       f32 *limit) {
-  i32 hit = -1;
-  for (i32 i = 0; i < FF_NPC_COUNT; ++i) {
-    const FfModelInstance *model = ff_npc_instance(world, &ff_npcs[i]);
-    if (!model) continue;
-    f32 t = ff_interact_model(ecs, renderer, model, origin, dir, *limit);
-    if (t < *limit) *limit = t, hit = i;
-  }
-  return hit;
-}
-
 // CWndWorld::GetBoundRect: the screen rectangle of the mover's world bounds
 static FfAppletRect ff_npc_screen_bounds(EcsWorld *ecs, RendererState *renderer, const FfModelInstance *model,
                                          const Camera *camera, f32 w, f32 h) {
   f32 x0 = w, y0 = h, x1 = 0, y1 = 0;
   Camera view = *camera;
   for (u32 j = 0; model && j < model->count; j++) {
-    const EcsModelInstance *draw = ecs_component_get(ecs, model->draws[j].entity, EcsModelInstance);
-    const RendererModelInstance *inst = draw ? renderer_model_instance(renderer, draw->instance) : NULL;
-    if (!inst) continue;
-    aabb b = inst->world_bounds;
+    FfPickInstance inst;
+    if (!ff_draw_pick_instance(ecs,renderer,model->draws[j].entity,&inst)) continue;
+    aabb b = inst.bounds;
     for (i32 c = 0; c < 8; ++c) {
       vec3 p = {c & 1 ? b.max.x : b.min.x, c & 2 ? b.max.y : b.min.y, c & 4 ? b.max.z : b.min.z};
       f32 sp[2];

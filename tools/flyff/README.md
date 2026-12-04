@@ -63,6 +63,22 @@ The optional test helper `tools.flyff.tests.rig_fixture.generate(new_pack_path)`
 
 Give `prepare` an additional private JSON profile with `--gameplay /private/gameplay.json`. It must contain exactly `movers` (an array of distinct server mover symbols), `sword` (the server item symbol of a level-one one-handed Vagrant sword) and `knuckle` (the server item symbol of a compatible Assist knuckle), and may list `items` (up to 16 distinct server item symbols whose single region-file OT_ITEM respawn row lies inside the window, e.g. `II_SYS_SYS_QUE_UNKLETTER`, `II_SYS_SYS_QUE_UNKID` and `II_SYS_SYS_QUE_YORN` for Mikyel's 2001/2002 and Loyah's `QUEST_NEWPETYORN`, whose rows lie in tile row 8: a window of `tile: [13,6]`, `tile_radius: 2` holds them and Flaris; at `[14,6]` it would also take Saint Morning's `obj_MaSaBkRouOutRi02.o3d`, whose box is reversed on one axis and is refused). The existing selection must identify the real Flaris world, a bounded window containing its native start and revival point, the modular player, and the status, navigator and taskbar windows. The loader checks the pack's references; unsupported AI, weapons or required animations fail preparation instead of falling back. Neither selection file is modified.
 
+**Static-object click surfaces:** A fresh playable prepare with the US15 v3 pack needs the original `mdlObj.inc`: its model bindings omit `m_bPick`. Set `FLYFF_MODEL_REGISTRY` to an absolute private path (also for `parity/branch.py`). Use the loose file from the authorized client inputs or the byte-identical `Server/Resource/mdlObj.inc` from the pinned server checkout. For that checkout, this extracts the exact Git bytes without checkout-time line-ending conversion:
+
+```sh
+export FLYFF_MODEL_REGISTRY=/private/path/to/mdlObj.inc
+(umask 077; git -C "$PRIVATE_V15_SOURCE" show \
+  937ca24f966410e13a1a8f8330261b49d5751c51:Server/Resource/mdlObj.inc > "$FLYFF_MODEL_REGISTRY")
+```
+
+The pinned file’s SHA-256 is `07ca49a52b0b53acdef8b3e03128e49681f5af906fececa0e469b0b8be42c585`. Prepare verifies the bytes against **this pack’s client inventory** before reading column seven of a matching object row ([native reader](https://github.com/NukeZero/Flyff-v15/blob/937ca24f966410e13a1a8f8330261b49d5751c51/Source/Source/_Common/ModelMng.cpp#L391-L399)). The original stays outside the pack, repo, Drive and staging tree. No loose input is needed when all selected static bindings already export `topPick` (boolean or integer 0/1), or for the non-gameplay preview.
+
+**Flaris ground movement (levels 1–15):** Both player movement paths test NOWALK/NOMOVE after X and again after Z. The §22 retail W trials stop at native Z 3036.090 (client) / 3036.098 (server); the headless suite checks the prepared tile at that boundary. Bridge standing, landing and head clearance use collision faces, not render bounds. The network stride uses the v15 WorldServer slope rule on both peers; the offline mover uses the Neuz rule. Bridge tests use authored geometry, not a retail bridge oracle.
+
+Click dispatch checks NPCs, mobs and items before scenery. A railing cannot veto a genuine interaction, but a ray through an empty corner of a rotated target’s world bounds is not an interaction: the ray must hit the target’s native box in its current orientation. For a walk, the picker tests visible, top-pick **render faces** in model-origin distance order. The model’s oriented box gates the raw camera ray against the far plane; the resulting face competes with bilinear terrain (terrain wins a tie). The terrain march stops its sample centres at half the far plane, not its intersections. An object-only hit borrows the land normal for the mark; this is separate from walking support. See `Model.cpp:104–142`, `World3D.cpp:2318–2459,2585–2729` and `Object3D.cpp:2326–2458` at the pinned revision.
+
+Collision contact order follows the native link map, not asset order. The bake keeps distinct Neuz and WorldServer lists, including collisionless objects where they affect insertion order. Pickable skinned models require a matching single native physique joint per vertex. Preparation checks the client dynamic registry or explicit flags and rejects unsupported pickable model types and ship-relative destinations rather than treating them as static ground.
+
 The playable build always includes the Info Pang guide, so the selection also needs `"guide": {"job": "vagrant", "clips_dir": "/private/pang-supply/extract/motions"}`. The pack has no verified Mvr_Guidepang motions, so they come from SOER-5's private `pang-supply.tar.gz` (sha256 `7fbbb5479ecdd3f8f66f784b9bb935374a275a871b948cb8653f65f10bc8efd0`). On a fresh machine, copy `~/.capy/work/pang-supply/` from a machine that already has it, check the tarball's hash, extract it to `extract/`, and run `sha256sum -c SHA256SUMS` inside. Without the clips, prepare stops with `Mvr_Guidepang: appear motion is not a single verified GLB`. Like the pack, this is private game data and stays off Git and Drive.
 
 ```sh
@@ -133,7 +149,7 @@ For a long run, `watch.py PROGRESS_MD LOG -- RUNNER_ARGS...` runs the runner and
 To score a branch, `branch.py` checks the branch out in its own worktree, prepares and cooks that branch's build, serves it on a free 127.0.0.1 port, plays the named subset with this checkout's runner and writes `WORKDIR/<branch>-<sha>.score.md`:
 
 ```sh
-FLYFF_PACK=… FLYFF_SELECTION=… FLYFF_GAMEPLAY=… FLYFF_VERIFIER=… \
+FLYFF_PACK=… FLYFF_SELECTION=… FLYFF_GAMEPLAY=… FLYFF_VERIFIER=… FLYFF_MODEL_REGISTRY=… \
 python3 tools/flyff/parity/branch.py feat/my-branch ~/parity-runs scenarios.json reference-traces/ \
   --phase town --only S303-TOWN-BUY-LUDA-LONGSWORD --route route
 ```

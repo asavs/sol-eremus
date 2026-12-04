@@ -169,6 +169,74 @@ def _mesh(doc, ref):
             _index(doc.get("materials", []), prim.get("material"), "source material")
 
 
+def _pick_stream(data, offset, count, stride, fmt):
+    row = struct.Struct("<" + fmt)
+    _require(count >= 0 and stride >= row.size and 0 <= offset <= len(data)
+             and (not count or offset + (count-1)*stride + row.size <= len(data)), "invalid top-pick vertex stream")
+    return [row.unpack_from(data, offset + i*stride) for i in range(count)]
+
+
+def validate_top_pick_mesh(pack, ref, geometry):
+    """Object3D.cpp:2380–2399 uses one physique joint per source vertex, never a blend."""
+    doc, data = _glb(pack.path(ref))
+    lod, = [lod for lod in geometry["lods"] if lod["level"] == 0]
+    parts = [p for p in lod["objects"] if p["type"] == 1 and any(d["triangles"] for d in p["draws"])]
+    nodes = [n for n in doc["nodes"] if "mesh" in n and "skin" in n]
+    _require(len(parts) == len(nodes), f"{ref}: missing native top-pick skin or render skin")
+    if not nodes:
+        return
+    raw = memoryview(pack.path(geometry["buffer"]).read_bytes())
+
+    def attr(index, kind, formats):
+        a = _index(doc["accessors"], index, "top-pick accessor")
+        fmt = formats.get(a["componentType"])
+        _require(fmt and a["type"] == kind and not a.get("normalized") and "sparse" not in a,
+                 f"{ref}: unsupported top-pick accessor")
+        v = _index(doc["bufferViews"], a["bufferView"], "top-pick bufferView")
+        start = v.get("byteOffset", 0)
+        _require(v["buffer"] == 0 and 0 <= start <= start+v["byteLength"] <= len(data), f"{ref}: bad top-pick view")
+        return _pick_stream(memoryview(data)[start:start+v["byteLength"]], a.get("byteOffset", 0), a["count"],
+                            v.get("byteStride", struct.calcsize("<"+fmt)), fmt)
+
+    for node in nodes:
+        obj_id = node.get("extras", {}).get("sourceObjectID")
+        matches = [part for part in parts if part["objectId"] == obj_id]
+        _require(len(matches) == 1, f"{ref}: cannot identify native top-pick skin")
+        part = matches[0]
+        parts.remove(part)
+
+        def native(name, fmt):
+            v = part["buffers"][name]
+            _require(v, f"{ref}: missing top-pick {name}")
+            return _pick_stream(raw, v["byteOffset"], v["count"], v["byteStride"], fmt)
+
+        positions, faces = native("vertices", "3f"), native("triangles", "3H")
+        source, physique = native("vertexToSource", "H"), native("sourcePhysiqueJoint", "i")
+        primitives = _index(doc["meshes"], node["mesh"], "top-pick mesh")["primitives"]
+        draws = [d for d in part["draws"] if d["triangles"]]
+        _require(len(primitives) == len(draws), f"{ref}: top-pick primitive count mismatch")
+        joint_count = len(_index(doc["skins"], node["skin"], "top-pick skin")["joints"])
+        for draw, prim in zip(draws, primitives):
+            a = prim["attributes"]
+            _require("JOINTS_1" not in a and "WEIGHTS_1" not in a and not prim.get("targets"),
+                     f"{ref}: unsupported top-pick skin influences")
+            vb = attr(a["POSITION"], "VEC3", {5126: "3f"})
+            joints = attr(a["JOINTS_0"], "VEC4", {5123: "4H"})
+            weights = attr(a["WEIGHTS_0"], "VEC4", {5126: "4f"})
+            ib = attr(prim["indices"], "SCALAR", {5123: "H", 5125: "I"})
+            start, count = draw["firstIndex"], draw["triangles"]
+            _require(start >= 0 and start % 3 == 0 and start//3 + count <= len(faces) and len(ib) == 3*count
+                     and len(vb) == len(joints) == len(weights), f"{ref}: top-pick draw mismatch")
+            for i, (idx,) in enumerate(ib):
+                old = faces[(start+i)//3][i%3]
+                src, = _index(source, old, "top-pick source vertex")
+                j, = _index(physique, src, "top-pick physique")
+                _require(0 <= j < joint_count and _index(vb, idx, "top-pick render vertex") ==
+                         _index(positions, old, "top-pick native vertex") and
+                         [(k, w) for k, w in zip(joints[idx], weights[idx]) if w] == [(j, 1.)],
+                         f"{ref}: top-pick render vertex differs from its native single-joint physique")
+
+
 def _native_opacity(doc, geometry):
     if "flyffO3D" not in doc.get("extras", {}):
         return
@@ -333,6 +401,7 @@ class Plan:
     jobs: dict = field(default_factory=dict)
     assemblies: dict = field(default_factory=dict)
     geometry: dict = field(default_factory=dict)
+    pick_boxes: dict = field(default_factory=dict)
 
 
 def _tokens(value, name):
@@ -341,7 +410,31 @@ def _tokens(value, name):
     return value
 
 
-def _plan(pack, keys, selection):
+def _interaction_box(pack, meshes, elements, cache):
+    boxes = []
+    for source, asset in elements:
+        mesh = meshes.get("client:" + (source or "").casefold(), {})
+        ref = mesh.get("geometry")
+        _require(ref and any(v.get("asset") == asset for v in mesh["variants"]),
+                 f"{asset}: missing verified client O3D for interaction bounds")
+        identity = (ref, source.casefold())
+        if identity not in cache:
+            geo = pack.json(ref)
+            _require(geo.get("schema") == "sol-eremus.flyff-local/model-geometry/v1" and
+                     geo.get("sourceRoot") == "client" and geo.get("source", "").casefold() == identity[1] and
+                     geo.get("basis") == "right-handed Y-up, source units; reflected Z, reversed triangle winding",
+                     f"{ref}: wrong client geometry for interaction bounds")
+            b = geo.get("bounds")
+            _require(isinstance(b, list) and len(b) == 6 and all(type(x) in (int, float) and
+                     abs(x) <= 3.4028234663852886e38 for x in b) and all(b[i] <= b[i+3] for i in range(3)),
+                     f"{ref}: invalid native interaction bounds")
+            cache[identity] = b
+        boxes.append(cache[identity])
+    # CModelObject::LoadElement (ModelObject.cpp:735-744) expands the model box in part-local coordinates.
+    return tuple((min if i < 3 else max)(b[i] for b in boxes) for i in range(6))
+
+
+def _plan(pack, keys, selection, *, pick_boxes=False):
     models = pack.catalog("models")
     catalog = models["bindings"]
     player = selection.get("player")
@@ -357,6 +450,11 @@ def _plan(pack, keys, selection):
     for key in wanted:
         typed_key(key)
     plan = Plan()
+    pick_types, meshes, box_cache = set(), {}, {}
+    if pick_boxes:
+        symbols = pack.tables["server", "define.h"]["data"]["symbols"]
+        pick_types = {symbols["OT_MOVER"], symbols["OT_ITEM"]}
+        meshes = {k.casefold(): m for k, m in models["meshes"].items()}
     for key in sorted(wanted, key=typed_key):
         typ, idx = typed_key(key)
         row = catalog.get(key, {})
@@ -386,14 +484,16 @@ def _plan(pack, keys, selection):
                         _require(key != player, f"{key}: missing or incompatible player part {owner}/{tag}")
                         sources.clear()
                         break
-                    sources.append((-1, f"{owner}/{tag}", part["asset"]))
+                    sources.append((-1, f"{owner}/{tag}", part["asset"], part.get("source")))
                 _require(len({s[1] for s in sources}) == len(sources), f"{key}: duplicate part")
             elif row.get("asset"):
-                sources.append((-1, None, row["asset"]))
+                sources.append((-1, None, row["asset"], row.get("source")))
                 for variant, ref in sorted(row.get("textureVariants", {}).items()):
                     _require(variant in {str(i) for i in range(8)}, f"{key}: invalid texture variant")
                     if ref:
-                        sources.append((int(variant), None, ref))
+                        sources.append((int(variant), None, ref, row.get("source")))
+        if sources and typ in pick_types:
+            plan.pick_boxes[typ, idx] = _interaction_box(pack, meshes, {(s, r) for _, _, r, s in sources}, box_cache)
         _require(key != player or bool(sources), f"{key}: player model unavailable ({status})")
         motions = _tokens(selection.get("motions", selected_motions.get(key, [])) if key == player
                           else selected_motions.get(key, []), f"{key} motions")
@@ -403,7 +503,7 @@ def _plan(pack, keys, selection):
             for entry in row.get("motions", {}).values():
                 if entry.get("id") is not None:
                     by_id.setdefault(entry["id"], set()).add(entry.get("asset"))
-        for variant, slot, ref in sources:
+        for variant, slot, ref, _ in sources:
             _require(ref.endswith(".glb"), f"{key}: expected render GLB")
             render_key = pack.key(ref)
             jobs = plan.jobs.setdefault(ref, {})
@@ -438,7 +538,7 @@ def _plan(pack, keys, selection):
 
 
 def prepare_models(pack, keys, selection):
-    plan = _plan(pack, keys, selection)
+    plan = _plan(pack, keys, selection, pick_boxes="gameplay" in selection)
     tables = []
     def emit(ctype, name, rows):
         tables.append(f"static const {ctype} {name}[] = {{\n" + "".join("  {" + row + "},\n" for row in rows) + "  {0}\n};")
@@ -458,7 +558,19 @@ def prepare_models(pack, keys, selection):
     emit("FfMotionMark", "ff_motion_marks", marks)
     emit("FfMotionDef", "ff_motion_defs", motions)
     emit("FfDrawDef", "ff_draw_defs", [f"{v},{_str(s)},{_str(p)},{a}u,{n}u" for v, s, p, a, n in plan.draws])
-    emit("FfBindingDef", "ff_binding_defs", [f"{t}u,{i}u,{_str(s)},{a}u,{n}u" for t, i, s, a, n in plan.bindings])
+    rows = []
+    for t, i, s, a, n in plan.bindings:
+        row = f"{t}u,{i}u,{_str(s)},{a}u,{n}u"
+        if (t, i) in plan.pick_boxes:
+            name = f"ff_interaction_box_{t}_{i}"
+            box = plan.pick_boxes[t, i]
+            lo, hi = (",".join(f"{x:.9e}f" for x in xyz) for xyz in (box[:3], box[3:]))
+            tables.append(f"static const aabb {name} = {{.min={{{lo}}},.max={{{hi}}}}};")
+            row += f",&{name}"
+        else:
+            row += ",NULL"
+        rows.append(row)
+    emit("FfBindingDef", "ff_binding_defs", rows)
     player = selection.get("player")
     typ, idx = typed_key(player) if player is not None else (0, 0)
     tables += [f"static const b32 ff_has_player = {int(player is not None)};",
