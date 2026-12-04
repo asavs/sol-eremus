@@ -208,8 +208,9 @@ static b32 ff_town_predicted(FlyffRuntime *s, FfMotion *m) {
 static void ff_town_client(FlyffRuntime *s) {
   if (!s->net) return;
   for (u32 i = 0; i < s->play.picked_count; ++i) {
-    if (ff_town_ask(&s->asks, FF_REQ_PICKUP, s->play.picked[i], 0, 0, 0)) continue;
-    for (FfPlayCoin *c = s->play.coins; c; c = c->next) c->asked = c->asked && c->serial != s->play.picked[i];
+    u32 request = ff_town_ask(&s->asks, FF_REQ_PICKUP, s->play.picked[i], 0, 0, 0);
+    for (FfPlayCoin *c = s->play.coins; c; c = c->next)
+      if (c->serial == s->play.picked[i]) c->request = request, c->asked = request != 0;
   }
   s->play.picked_count = 0;
   // a request the full queue declined is not waiting for any answer: the player is told and may ask again
@@ -254,20 +255,15 @@ static void ff_town_client(FlyffRuntime *s) {
     }
   }
   ff_town_client_combat(&s->seen, &s->asks, &s->play, &s->interact);
-  NetTick tick = netcode_client_input_tick(netcode_client(s->net));
-  if (tick && tick != s->seen.input_tick) {
-    s->seen.input_tick = tick;
-    in->keys = s->seen.keys | (s->seen.jump ? FF_KEY_JUMP : 0) | (s->seen.clear ? FF_KEY_CLEAR : 0);
-    in->dest = s->seen.dest;
-    in->click = s->seen.click;
-    s->seen.jump = s->seen.clear = false;
-    ff_town_ask_send(&s->asks, in, feed->ack);
-  }
+  ff_town_client_input(&s->seen, &s->asks, in, netcode_client_input_tick(netcode_client(s->net)));
   // what lies on the ground is the server's: each Penya pile or item where and until when it says; new ones appear once
   // the ground under them is loaded, taken or expired ones go
   f32 fraction = 0;
   s->play.server_time = (f32)netcode_client_server_tick(netcode_client(s->net), &fraction) / 60.0f;
-  for (FfPlayCoin *c = s->play.coins; c; c = c->next) c->seen = false;
+  for (FfPlayCoin *c = s->play.coins; c; c = c->next) {
+    if (c->request && c->request == feed->ack && feed->refused) c->asked = false, c->request = 0;
+    c->seen = false;
+  }
   ecs_query_foreach(ecs_query(s->ecs, EcsIn(FfGround)), it) {
     const FfGround *g = ecs_iter_get_component(&it, FfGround, 0);
     for (i32 i = 0; i < it.count; i++) {
@@ -288,7 +284,6 @@ static void ff_town_client(FlyffRuntime *s) {
     if (ff_town_ask(&s->asks, FF_REQ_TUTORIAL, (u32)s->tutorial.completed, 0, 0, 0)) s->seen.tutorial = s->tutorial.completed;
   }
   b32 refused = false;
-  u32 refused_op = 0;
   for (u32 n = MAX(s->seen.feed_seq, feed->seq > FF_TOWN_FEED ? feed->seq - FF_TOWN_FEED : 0); n < feed->seq; ++n) {
     u32 at = n % FF_TOWN_FEED;
     if (feed->kind[at] == FF_FEED_ITEM) ff_item_ui_logged(&s->items, feed->b[at] > 0 ? "item_add" : "item_remove", feed->a[at], feed->b[at] > 0 ? feed->b[at] : -feed->b[at]);
@@ -301,8 +296,8 @@ static void ff_town_client(FlyffRuntime *s) {
       ff_play_revived(&s->play);
     }
     if (feed->kind[at] == FF_FEED_REFUSED) {
-      refused = true, refused_op = (u32)feed->b[at], ff_town_refused(s, feed->a[at], feed->b[at]);
-      for (FfPlayCoin *c = s->play.coins; c; c = c->next) c->asked = false;
+      refused = true;
+      ff_town_refused(s, feed->a[at], feed->b[at]);
     }
     if (feed->kind[at] == FF_FEED_QUEST)
       log_info("Flaris: server quest % state %", fmt_u32(feed->a[at]), fmt_i32(feed->b[at]));
@@ -320,7 +315,7 @@ static void ff_town_client(FlyffRuntime *s) {
     s->seen.quests = *log;
     ff_town_quests_load(&s->quests, log, s->quests.host);
   }
-  ff_npc_quest_answer(&s->town, &s->applets, refused_op);
+  ff_npc_quest_answer(&s->town, &s->applets, feed);
   if (refused || memcmp(&s->seen.character, character, sizeof *character) || memcmp(&s->seen.progress, progress, sizeof *progress)) {
     s->seen.character = *character, s->seen.progress = *progress;
     ff_town_character(s, character, progress);

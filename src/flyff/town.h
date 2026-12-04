@@ -318,6 +318,40 @@ typedef struct FfTownAsks {
 // the next request sequence: one past the last, never 0, which means no request
 static u32 ff_town_next_seq(u32 seq) { return seq + 1 ? seq + 1 : 1; }
 
+_Static_assert(FF_REQ_COUNT == 19 && (FF_KEY_DEST << 1) == 1024, "FfInput wire bounds");
+
+static b32 ff_town_requested(const FfInput *in, u32 applied) {
+  return in->action.count == 1 && in->seq == ff_town_next_seq(applied);
+}
+
+static b32 ff_town_valid_payload(const FfInput *in) {
+  u32 a = in->a, b = in->b, c = in->c, d = in->d;
+  switch (in->op) {
+  case FF_REQ_BUY: return a < FF_NPC_COUNT && b < ARRAY_SIZE(ff_shop_items) && !c && d && d <= INT16_MAX;
+  case FF_REQ_SELL: return a < FF_NPC_COUNT && b < FF_TOWN_BAG && c && c <= INT16_MAX && !d;
+  case FF_REQ_USE: return a < FF_TOWN_BAG && !b && !c && !d;
+  case FF_REQ_TAKE_OFF: return a < FF_TOWN_PARTS && !b && !c && !d;
+  case FF_REQ_BANK_PUT: case FF_REQ_BANK_GET:
+    return a < FF_NPC_COUNT && !b && c < (in->op == FF_REQ_BANK_PUT ? FF_TOWN_BAG : FF_BANK_MAX) && d && d <= INT16_MAX;
+  case FF_REQ_BANK_PENYA: return a < FF_NPC_COUNT && !b && c && c != (u32)INT32_MIN && !d;
+  case FF_REQ_QUEST_BEGIN: case FF_REQ_QUEST_END: return a < FF_NPC_COUNT && ff_quest_prop(b) && !c && !d;
+  case FF_REQ_ATTACK: return a < FF_SPAWN_POPULATION && b && c <= 1 && !d;
+  case FF_REQ_PICKUP: return a && !b && !c && !d;
+  case FF_REQ_STATS: return (a | b | c | d) <= INT32_MAX;
+  case FF_REQ_SKILLS:
+    for (u32 k = 0; k < FF_TOWN_SKILLS; ++k) {
+      u32 rank = k == 0 ? a : k == 1 ? b : k == 2 ? c : d;
+      if (rank > (k < FF_JOB_SKILL_COUNT ? (u32)ff_job_skills[k].expert_max : 0)) return false;
+    }
+    return true;
+  case FF_REQ_TUTORIAL: return a <= FF_TOWN_TUTORIAL_MAX && !b && !c && !d;
+  case FF_REQ_GUEST: return !c && !d;
+  case FF_REQ_REVIVE: case FF_REQ_BANK_CLOSE: return !a && !b && !c && !d;
+  case FF_REQ_BANK_OPEN: return a < FF_NPC_COUNT && b <= 9999 && !c && !d;
+  default: return false;
+  }
+}
+
 // A queued action owns its sequence until acknowledged; zero means nothing was queued.
 static u32 ff_town_ask(FfTownAsks *q, u32 op, u32 a, u32 b, u32 c, u32 d) {
   if (!q) return false;
@@ -340,7 +374,11 @@ static void ff_town_ask_send(FfTownAsks *q, FfInput *in, u32 ack) {
     --q->count;
     q->sent = false;
   }
-  if (q->count && !q->sent) q->seq = q->request[q->first], q->sent = true;
+  if (q->count && !q->sent) {
+    q->seq = q->request[q->first];
+    q->sent = true;
+    net_input_event_set(&in->action);
+  }
   in->seq = q->seq;
   if (!q->sent) return;
   u32 at = q->first;
@@ -1175,6 +1213,7 @@ static b32 ff_town_bank_session(FfTownCtx *x, u32 npc) {
 
 // one request, in the checks of its CDPSrvr handler; 0 when it happened, else the refusal
 static u32 ff_town_request(FfTownCtx *x, const FfInput *in, f64 now) {
+  if (!ff_town_valid_payload(in)) return FF_TID_INVALID;
   v3 at = x->p.body->pos;
   switch (in->op) {
   case FF_REQ_BUY: return ff_town_buy(x, in->a, in->b, (i32)in->d);
@@ -1338,7 +1377,7 @@ ecs_system(ff_town_tick, EcsIn(FfInput), EcsInOut(FfAvatar), EcsInOut(FfBody), E
     if (p.avatar->bank_npc && !ff_town_npc_close(p.avatar->bank_npc - 1, FF_MMI_BANKING, p.body->pos))
       p.avatar->bank_npc = p.bank->open = 0;
     // requests are taken in sequence: only the one after the last taken, so a repeat or a stale one is never run twice
-    b32 asked = in->seq && in->seq == ff_town_next_seq(p.avatar->applied);
+    b32 asked = ff_town_requested(in, p.avatar->applied);
     b32 fought = x->stride->contacts != p.avatar->contacts || x->stride->releases != p.avatar->releases;
     if (now < p.avatar->attack_mode) p.avatar->recovery_at = now + 3;
     // the bag, bank, gear and quest book are opened only for a request, a recovery due or a patrol area entered; an
@@ -1363,6 +1402,7 @@ ecs_system(ff_town_tick, EcsIn(FfInput), EcsInOut(FfAvatar), EcsInOut(FfBody), E
       if (refused) x->fight->count = hits;
       ff_town_commit(x, refused, in->op);
       p.avatar->applied = p.feed->ack = in->seq;
+      p.feed->refused = refused;
     }
     // standing recovery every NEXT_TICK_RECOVERYSTAND (Mover.h:112); in attack mode (damaged within ten seconds,
     // AttackArbiter.cpp:756) its clock restarts instead (Mover.cpp:8384-8405)
@@ -1585,9 +1625,9 @@ ecs_system(ff_town_claim, EcsIn(FfInput), EcsIn(FfAvatar), EcsInOut(FfSession), 
   for (i32 i = 0; i < it->count; i++) {
     const FfInput *in = ecs_sys_get_component(FfInput, i);
     FfSession *session = ecs_sys_get_component_mut(FfSession, i);
-    if (session->state != FF_SESSION_PENDING || !in->seq || in->op != FF_REQ_GUEST) continue;
+    if (session->state != FF_SESSION_PENDING || !ff_town_requested(in, 0) || in->op != FF_REQ_GUEST) continue;
     u32 connection = ecs_sys_get_component(FfAvatar, i)->connection;
-    u64 guest = (u64)in->b << 32 | in->a;
+    u64 guest = ff_town_valid_payload(in) ? ((u64)in->b << 32 | in->a) : 0;
     u32 slot = 0, refused = guest ? ff_town_bind(roster, FF_TOWN_KEY_GUEST, NULL, guest, connection, now, &slot) : FF_TID_KEY;
     if (refused) {
       session->state = FF_SESSION_REFUSED, session->refused = refused;

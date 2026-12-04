@@ -12,6 +12,16 @@ static b32 ff_town_read_avatar(NetcodeClient *cl, u32 id, FfTownSeen *view) {
          netcode_client_snapshot_component(cl, id, &FfStride_net_desc, &view->said.stride, &at);
 }
 
+static void ff_town_client_input(FfTownSeen *view, FfTownAsks *asks, FfInput *in, NetTick tick) {
+  if (!tick || tick == view->input_tick) return;
+  view->input_tick = tick;
+  in->keys = view->keys | (view->jump ? FF_KEY_JUMP : 0) | (view->clear ? FF_KEY_CLEAR : 0);
+  in->dest = view->dest;
+  in->click = view->click;
+  view->jump = view->clear = false;
+  ff_town_ask_send(asks, in, view->said.feed.ack);
+}
+
 static void ff_town_client_combat(FfTownSeen *view, FfTownAsks *asks, FfPlay *p, FfInteraction *i) {
   const FfFeed *feed = &view->said.feed;
   const FfStride *t = &view->said.stride;

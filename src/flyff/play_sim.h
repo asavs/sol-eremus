@@ -29,6 +29,7 @@ typedef struct FfPlayCoin {
   i32 amount;
   f32 expires;
   b32 asked; // remote: a pickup request is out for it
+  u32 request; // its ticket once queued
   b32 seen;  // remote: the server still has it this frame
 } FfPlayCoin;
 

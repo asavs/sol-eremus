@@ -184,6 +184,7 @@ NET_COMPONENT(.owner = NET_OWNER_ONLY)
 typedef struct FfFeed {
   u32 seq;
   u32 ack; // the last request sequence the server took, accepted or refused
+  u32 refused; // FF_TID_* for ack, zero on success
   u32 accepted_attack; // request sequence of the last attack the server started
   u32 kind[FF_TOWN_FEED];
   u32 a[FF_TOWN_FEED];
@@ -222,11 +223,12 @@ ECS_COMPONENT_TYPEDEF(FfInput);
 HZ_REFLECT()
 NET_INPUT()
 typedef struct FfInput {
-  u32 keys; // FF_KEY_*
-  v3 dest;
+  NET_F(.max = 1024) u32 keys; // FF_KEY_*; overflow clamps to the unused bit, no key down
+  NET_F(.max = 32768) v3 dest; // bounds the whole Madrigal play space (FF_TOWN_SPACE)
   u32 click;
+  NET_F(.max = 1) NetInputEvent action;
   u32 seq; // the request's sequence number; the server takes each one once
-  u32 op;  // FF_REQ_*
+  NET_F(.max = 19) u32 op; // overflow clamps to FF_REQ_COUNT, never a valid operation
   u32 a, b, c, d;
 } FfInput;
 

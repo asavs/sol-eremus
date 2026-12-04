@@ -64,6 +64,7 @@ typedef struct FtSim {
   u8 *buf;
   u64 now, next_server, next_client, server_ticks;
   u32 latency_us, jitter_us, loss_ppm;
+  b32 drop_snapshots, drop_inputs;
   NetTick tick;
 } FtSim;
 
@@ -136,7 +137,7 @@ hz_internal void ft_destroy(FtSim *s) {
 }
 
 hz_internal void ft_send(FtSim *s, u32 client, b32 to_server, const u8 *data, u32 len, b32 reliable) {
-  if (!len || (!reliable && pcg32_next(&s->rng) % 1000000 < s->loss_ppm)) return;
+  if (!len || (!reliable && ((to_server ? s->drop_inputs : s->drop_snapshots) || pcg32_next(&s->rng) % 1000000 < s->loss_ppm))) return;
   assert_msg(s->packet_count < FT_PACKETS, "ft_send: line full");
   FtPacket *p = &s->packets[s->packet_count++];
   *p = (FtPacket){.at = s->now + s->latency_us + (reliable ? 0u : pcg32_next(&s->rng) % s->jitter_us), .len = len,
@@ -226,17 +227,15 @@ hz_internal void ft_client_frame(FtSim *s, u32 k) {
       c->input_tick = tick;
       ff_town_ask_send(&c->asks, ecs_component_get_mut(c->w, waiting, FfInput), 0);
     }
-    if (own && tick && tick != c->input_tick &&
-        ff_town_read_avatar(c->cl, ecs_component_get(c->w, own, NetGhost)->id, &c->view)) {
-      c->input_tick = tick;
+    if (own && ff_town_read_avatar(c->cl, ecs_component_get(c->w, own, NetGhost)->id, &c->view)) {
       FfInput *in = ecs_component_get_mut(c->w, own, FfInput);
       const FfFeed *feed = &c->view.said.feed;
       // as ff_town_client: a revival stands the character where the server put it
       for (; c->feed_seq < feed->seq; ++c->feed_seq)
         if (feed->kind[c->feed_seq % FF_TOWN_FEED] == FF_FEED_REVIVED) c->going = false;
-      in->keys = c->keys | (c->going ? FF_KEY_DEST : 0);
-      in->dest = c->goal, in->click = c->click;
-      ff_town_ask_send(&c->asks, in, feed->ack);
+      c->view.keys = c->keys | (c->going ? FF_KEY_DEST : 0);
+      c->view.dest = c->goal, c->view.click = c->click;
+      ff_town_client_input(&c->view, &c->asks, in, tick);
     }
     ft_send(s, k, true, s->buf, netcode_client_write_commands(c->cl, s->buf, 1200), false);
     for (u32 r = 0; r < 8u; r++) {
@@ -1983,6 +1982,71 @@ void test_ff_town_skill(void) {
 static u32 ft_lethal_cell(void *context, f32 x, f32 z) {
   UNUSED(context), UNUSED(x), UNUSED(z);
   return FF_ATTR_DIE;
+}
+
+void test_ff_town_counted_actions(void) {
+  local_shared FtSim *s;
+  local_shared i32 npc, boots;
+  local_shared u32 first, bad, last, seen;
+  if (is_main_thread()) {
+    FfInput in = {.keys = UINT32_MAX, .op = UINT32_MAX, .seq = 1, .action.count = 7};
+    test_check_true(FfInput_net_desc.validate(&in));
+    test_check_true(in.keys == 1024 && in.op == FF_REQ_COUNT && in.action.count == 1 && !ff_town_valid_payload(&in));
+    test_check_true(ff_town_requested(&in, UINT32_MAX) && !ff_town_requested(&in, 1));
+    in.action.count = 0;
+    test_check_true(!ff_town_requested(&in, 0));
+    in = (FfInput){.op = FF_REQ_GUEST, .a = UINT32_MAX, .b = UINT32_MAX};
+    test_check_true(!FfInput_net_desc.validate(&in) && ff_town_valid_payload(&in));
+    in.c = 1;
+    test_check_true(!ff_town_valid_payload(&in));
+    s = ft_create(NULL);
+    ft_client_open(s, 0, 7104u, UINT64_MAX);
+    npc = ft_npc("MaFl_Luda"), boots = ft_stock("MaFl_Luda", "II_ARM_M_VAG_BOOTS01");
+    seen = 0;
+  }
+  lane_sync();
+  ft_run(s, 60);
+  ft_walk(s, 0, ft_at_npc(npc));
+  if (is_main_thread()) {
+    FfTownAsks *q = &s->c[0].asks;
+    ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfPurse)->penya = 1000;
+    s->drop_inputs = s->drop_snapshots = true;
+    first = ff_town_ask(q, FF_REQ_BUY, (u32)npc, (u32)boots, 0, 1);
+    bad = ff_town_ask(q, FF_REQ_BUY, (u32)npc, (u32)boots, 1, 1);
+    last = ff_town_ask(q, FF_REQ_BUY, (u32)npc, (u32)boots, 0, 1);
+    test_check_true(bad == ff_town_next_seq(first) && last == ff_town_next_seq(bad));
+  }
+  lane_sync();
+  ft_run(s, 12);
+  if (is_main_thread()) {
+    test_check_true(s->c[0].asks.seq == first && FT_SERVER(s, 0, FfFeed)->ack != first);
+    s->drop_inputs = false;
+  }
+  lane_sync();
+  ft_run(s, 26);
+  if (is_main_thread()) {
+    test_check_true(FT_SERVER(s, 0, FfFeed)->ack == first && FT_SERVER(s, 0, FfPurse)->penya == 996);
+    test_check_true(s->c[0].asks.seq == first && s->c[0].asks.count == 3 && s->c[0].view.said.feed.ack != first);
+    s->drop_snapshots = false;
+  }
+  lane_sync();
+  for (u32 tick = 0; tick < 120 && seen != 7; ++tick) {
+    ft_run(s, 2);
+    if (is_main_thread()) {
+      const FfFeed *answer = &s->c[0].view.said.feed;
+      if (answer->ack == first) { test_check_true(!answer->refused && !(seen & 6)); seen |= 1; }
+      if (answer->ack == bad) { test_check_true(answer->refused == FF_TID_INVALID && (seen & 1) && !(seen & 4)); seen |= 2; }
+      if (answer->ack == last) { test_check_true(!answer->refused && seen == 3); seen |= 4; }
+    }
+    lane_sync();
+  }
+  if (is_main_thread()) {
+    test_check_true(seen == 7 && s->c[0].asks.seq == last && !s->c[0].asks.count);
+    const FfPurse *p = FT_SERVER(s, 0, FfPurse);
+    test_check_true(p->penya == 992 && ft_bag_count(p, ff_item_id("II_ARM_M_VAG_BOOTS01")) == 2);
+    ft_destroy(s);
+  }
+  lane_sync();
 }
 
 void test_ff_town_client_combat(void) {
