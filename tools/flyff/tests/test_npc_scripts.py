@@ -88,6 +88,34 @@ class NpcScriptTranslationTests(unittest.TestCase):
         self.assertEqual(self.fns["37"], {"needs": ["GetPlayerLvl", "InitStat"]})
         self.assertEqual(self.fns["4"], {"needs": ["InitStat"]})
 
+    def test_job_instructor_body_becomes_a_job_change(self):
+        script = """int g_nKeys[] = { 0, 1, 8 };
+void CNpcScript::mafl_hyuit_8()
+{
+\tif( GetQuestState(QUEST_VOCMER_TRN3) == QS_END && GetPlayerJob() == 0 && GetPlayerLvl() == 15 )
+\t{
+\t\tChangeJob(1);
+\t\tInitStat();
+\t}
+
+\telse
+\t{
+\t\tExit();
+\t}
+}
+void CNpcScript::mafl_hyuit_9()
+{
+\tif( GetPlayerLvl() == 15 ) { ChangeJob(1); }
+}
+"""
+        helper = """{"mafl_hyuit_8", &CNpcScript::mafl_hyuit_8},
+{"mafl_hyuit_9", &CNpcScript::mafl_hyuit_9},"""
+        doc = npc_scripts.translate(script, helper, ("mafl_",))
+        self.assertEqual(doc["job_changes"], [{"script": "mafl_hyuit", "key": 8, "quest": "QUEST_VOCMER_TRN3", "job": 0,
+                                               "level": 15, "to": 1}])
+        self.assertEqual(doc["scripts"]["mafl_hyuit"]["8"]["needs"],
+                         ["ChangeJob", "Exit", "GetPlayerJob", "GetPlayerLvl", "GetQuestState", "InitStat"])
+
     def test_committed_table_is_well_formed(self):
         doc = json.loads(Path(npc_scripts.__file__).with_name("npc_scripts.json").read_text(encoding="utf-8"))
         self.assertEqual(doc["source"], npc_scripts.SOURCE)

@@ -27,7 +27,7 @@ SCHEMA = {
         "const char *": "model_key name attack3_motion",
         "int": "level hp str sta dex hr er armor atk_min atk_max atk3_min atk3_max reattack_ms xp scan "
         "npc_atk_bp pc_def_bp pc_atk_bp npc_def_bp gold_min gold_max max_item random_opts correction unowned "
-        "kind_once fly_by_attack",
+        "kind_once fly_by_attack near_split gold_row",
         "float": "speed radius scale attack_range",
     },
     "Spawn": {"int": "spec count rgn_time seconds attack_count", "float": "x y z xmin zmin xmax zmax angle"},
@@ -256,10 +256,12 @@ def _rules(data, ident):
             )
             scan = _integer(int(tokens[i + 2]), 1, 10, "attack-first range")
         depth += (t == "{") - (t == "}")
-    gold = _one(
-        (r["fields"] for r in data["records"] if r["blockPath"] == [owner] and r["op"] == "DropGold"),
-        "native gold interval",
-    )
+    golds = [r["fields"] for r in data["records"] if r["blockPath"] == [owner] and r["op"] == "DropGold"]
+    _need(len(golds) <= 1, "more than one native gold interval")
+    # a block with no DropGold row, MI_BABARI's, gives the generator no gold row at all (Project.cpp:2807-2871)
+    if not golds:
+        return scan if scan is not None else 10, None, None
+    gold = golds[0]
     _need(_count(gold["min"]) <= _count(gold["max"]), "reversed gold endpoints")
     return scan if scan is not None else 10, gold["min"], gold["max"]
 
@@ -516,7 +518,7 @@ def prepare_play(pack, selection):
         )
         _need(
             (m["dwAI"], m["dwBelligerence"], m["bKillable"], m["bFlying"])
-            == ("AII_MONSTER", "BELLI_MELEE2X", 1, 0),
+            in (("AII_MONSTER", "BELLI_MELEE2X", 1, 0), ("AII_MONSTER", "BELLI_MELEE", 1, 0)),
             f"{symbol}: unsupported AI or mover class",
         )
         spawn = group(key)
@@ -553,8 +555,13 @@ def prepare_play(pack, selection):
         # m_DropItemGenerator (LoadPropMoverEx, Project.cpp:2807-2871): Maxitem, then its DropItem rows in file order;
         # DropGold heads every Flaris mover's list (propMoverEx.inc), so the gold roll comes first
         drop = drops["monsters"].get(str(mid["id"]))
+        if drop is None:
+            # no drop rows: nothing but LoadDropEvent's level-range rows ever drops
+            _need(lo is None, f"{symbol}: gold without a drop table")
+            drop = {"symbol": symbol, "gold": None, "maxItem": 0, "correctionValue": 0, "rank": m["dwClass"], "kinds": [],
+                    "items": []}
         _need(
-            drop is not None and drop["symbol"] == symbol and drop["gold"] == {"min": lo, "max": hi},
+            drop["symbol"] == symbol and drop["gold"] == (None if lo is None else {"min": lo, "max": hi}),
             f"{symbol}: drop table does not match its rules block",
         )
         # GenRandomOptItem reads m_anIndex[nLevel] at the mover's level itself, clamped to 159 (Project.cpp:4525-4530):
@@ -650,8 +657,9 @@ def prepare_play(pack, selection):
                 "pc_def_bp": npc,
                 "pc_atk_bp": pc,
                 "npc_def_bp": pc,
-                "gold_min": lo,
-                "gold_max": hi,
+                "gold_row": int(lo is not None),
+                "gold_min": lo or 0,
+                "gold_max": hi or 0,
                 "max_item": _count(drop["maxItem"]),
                 "random_opts": random_opts,
                 "correction": drop["correctionValue"],
@@ -661,6 +669,8 @@ def prepare_play(pack, selection):
                 "kind_once": int(drop["rank"] == "RANK_SUPER"),
                 # CanFlyByAttack: a walking mover outside RANK_SUPER, RANK_MATERIAL and RANK_MIDBOSS (MoverAttack.cpp:141-154)
                 "fly_by_attack": int(m["dwClass"] not in ("RANK_SUPER", "RANK_MATERIAL", "RANK_MIDBOSS")),
+                # GetAtkMethod_Near's first-method share: BELLI_MELEE2X 60, BELLI_MELEE 80 (AIMonster.cpp:1207-1218)
+                "near_split": 60 if m["dwBelligerence"] == "BELLI_MELEE2X" else 80,
             }
         )
         add_clips(key, (*MOB_MOTIONS, attack3_motion))
@@ -804,13 +814,32 @@ def prepare_play(pack, selection):
         # row (GetWeaponATK, GetAttackSpeed, GetMeleeSkillPower: MoverAttack.cpp:371-380, 156-189, 1514-1518)
         same = ("dwItemJob", "dwItemKind3", "dwAttackRange", "eItemType", "dwHanded", "dwAttackSpeed", "dwAddSkillMin",
                 "dwAddSkillMax", "dwWeaponType")
+        # dwItemJob only gates who wears it (IsInteriorityJob): a Mercenary's sword swings as the Vagrant's
+        jobs = {job, "JOB_MERCENARY"} if slot == "sword" else {job}
         for record in item_sheet["records"]:
             other = dict(zip(item_sheet["columns"], record["values"], strict=True))
-            if all(other[k] == weapon[k] for k in same):
+            if other["dwItemJob"] in jobs and all(other[k] == weapon[k] for k in same if k != "dwItemJob"):
                 rows["Hand"].append({"job": len(rows["Job"]) - 1, "item": _uint(record["key"]["id"])})
         motion = add_skill(job, j, slot, kind, weapon, skill, region)
         add_clips(player_key, [*combo, motion])
         vagrant = vagrant or (job, j, slot, kind, weapon)
+    # the Mercenary's factors over the Vagrant's sword row: GetWeaponATK takes its constants from the weapon type and only
+    # its factor from the job (MoverAttack.cpp:371-375), and the job changes every other propJob column
+    mrow = _one((r for r in job_table["records"] if r[0].get("symbol") == "JOB_MERCENARY"), "JOB_MERCENARY")
+    m = dict(zip(job_table["columns"], mrow, strict=True))
+    _need(m["job"]["domain"] == "job", "JOB_MERCENARY is not a job row")
+    rows["Job"].append(
+        {
+            **rows["Job"][0],
+            "id": m["job"]["id"],
+            **{k: m[k] for k in ("hp", "mp", "fp", "defense", "block", "critical")},
+            "weapon": m["sword"],
+            "speed": m["attackSpeed"],
+            "hp_recovery": m["recoverHP"],
+            "mp_recovery": m["recoverMP"],
+            "fp_recovery": m["recoverFP"],
+        }
+    )
     # the Vagrant's other job skills after the jobs' first, so ff_skill_specs keeps its first two rows
     for skill in ("SI_VAG_ONE_BRANDISH", "SI_VAG_ONE_OVERCUTTER"):
         add_clips(player_key, [add_skill(*vagrant, skill, "SRO_DIRECT")])

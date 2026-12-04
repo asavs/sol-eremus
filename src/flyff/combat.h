@@ -15,6 +15,7 @@ typedef struct FfFighter {
   b32 critical; // AF_CRITICAL: the last basic hit rolled a critical (MoverAttack.cpp:1355-1357)
   u32 flags;    // the last hit's ATTACK_INFO::dwAtkFlags (ActionMover.h:27-45)
   i32 adj_speed, adj_attack_speed, adj_block_melee, adj_hitrate; // DST_SPEED, DST_ATTACKSPEED, DST_BLOCK_MELEE, DST_ADJ_HITRATE
+  i32 job; // FF_JOB_*: the propJob row its factors come from (prj.GetJobProp(GetJob()))
 } FfFighter;
 
 enum {
@@ -30,6 +31,14 @@ static u32 ff_xrandom(u32 *seed, u32 bound) {
 
 static u32 ff_fighter_roll(FfFighter *s, u32 bound) { return ff_xrandom(&s->seed, bound); }
 
+// the propJob row of the fighter's job, the local sim's Assist preset included; a job without a row reads the Vagrant's
+static const FfJobSpec *ff_fighter_job(const FfFighter *s) {
+  if (s->assist) return &ff_job_specs[1];
+  for (u32 i = 0; i < FF_JOB_SPEC_COUNT; ++i)
+    if ((i32)ff_job_specs[i].id == s->job) return &ff_job_specs[i];
+  return &ff_job_specs[0];
+}
+
 // CMover::GetStr/GetSta/GetDex/GetInt read base + buff parameter (MoverParam.cpp:2746); stat is FF_STAT_* order
 static i32 ff_fighter_stat(const FfFighter *s, i32 stat) {
   return stat==0 ? s->strength+s->adj_str : stat==1 ? s->stamina+s->adj_sta : stat==2 ? s->dexterity+s->adj_dex : s->intelligence+s->adj_int;
@@ -43,7 +52,7 @@ static b32 ff_combat_reach(v3 a, v3 b, f32 range, f32 ra, f32 rb) {
 
 // GetMaxHitPoint / GetMaxManaPoint / GetMaxFatiguePoint; DST_HP_MAX is added after the cast (MoverParam.cpp:2788)
 static void ff_combat_max_pools(const FfFighter *s, i32 *hp, i32 *mp, i32 *fp) {
-  const FfJobSpec *j = &ff_job_specs[s->assist != 0];
+  const FfJobSpec *j = ff_fighter_job(s);
   f32 l = (f32)s->level, sta = (f32)ff_fighter_stat(s,1), intel = (f32)ff_fighter_stat(s,3);
   *hp = (i32)((j->hp*l*.5f)*((l+1)*.25f)*(1+sta/50)+sta*10+80)+s->adj_hp_max;
   *mp = (i32)((2*l+8*intel)*j->mp+22+intel*j->mp)+s->adj_mp_max;
@@ -52,7 +61,7 @@ static void ff_combat_max_pools(const FfFighter *s, i32 *hp, i32 *mp, i32 *fp) {
 
 // the three-second recovery of HP, MP and FP while standing (CMover::ProcessRecovery)
 static void ff_combat_recovery(const FfFighter *s, i32 max_hp, i32 max_mp, i32 max_fp, i32 *hp, i32 *mp, i32 *fp) {
-  const FfJobSpec *j = &ff_job_specs[s->assist != 0];
+  const FfJobSpec *j = ff_fighter_job(s);
   f32 l = (f32)s->level;
   i32 h = (i32)(l/3+max_hp/(500*l)+ff_fighter_stat(s,1)*j->hp_recovery);
   i32 m = (i32)((1.5f*l+max_mp/(500*l)+ff_fighter_stat(s,3)*j->mp_recovery)*.2f);
@@ -79,7 +88,7 @@ static i32 ff_combat_scaled(i32 value, i32 bp) {
 
 // a player's basic hit on a monster (GetAttackResult, GetHitPower, PostCalcGeneric; MoverAttack.cpp:241-281, 1348-1457)
 static i32 ff_combat_basic(FfFighter *s, const FfMobSpec *m) {
-  const FfJobSpec *j = &ff_job_specs[s->assist != 0];
+  const FfJobSpec *j = ff_fighter_job(s);
   i32 la = s->level, ld = m->level;
   i32 dex = ff_fighter_stat(s,2);
   f32 chance = (1.6f*dex/(dex+m->er))*1.5f*(1.2f*la/(la+ld))*100;
@@ -134,7 +143,7 @@ static i32 ff_mob_power(const FfMobSpec *m, const FfFighter *d, i32 atk, f32 rat
 
 // CalcDefense with the defense item's roll and the event script's +1 (MoverAttack.cpp:514-522): the damage before blocking
 static i32 ff_mob_defended(const FfMobSpec *m, const FfFighter *d, i32 power, i32 item) {
-  const FfJobSpec *j = &ff_job_specs[d->assist != 0];
+  const FfJobSpec *j = ff_fighter_job(d);
   i32 ld = d->level, sta = ff_fighter_stat(d,1);
   i32 core = (i32)((2*ld+sta/2)/2.8f-4+(sta-14)*j->defense);
   return MAX(0,power-ff_combat_scaled(MAX(0,core)+item/4+d->adj_def+FF_EVENT_LUA_POWER,m->pc_def_bp));
@@ -143,7 +152,7 @@ static i32 ff_mob_defended(const FfMobSpec *m, const FfFighter *d, i32 power, i3
 // PostCalcGeneric's block with GetBlockFactor's xRandom(80), drawn only when damage remains, then the NPC floor
 // (MoverAttack.cpp:731-760, 1419-1457)
 static i32 ff_mob_dealt(const FfMobSpec *m, const FfFighter *d, i32 power, i32 dmg, i32 roll, u32 *flags) {
-  const FfJobSpec *j = &ff_job_specs[d->assist != 0];
+  const FfJobSpec *j = ff_fighter_job(d);
   i32 la = m->level, ld = d->level, dex = ff_fighter_stat(d,2);
   if (dmg > 0) {
     if (roll >= 75) dmg = (i32)(dmg*.1f), *flags |= FF_AF_BLOCKING;
@@ -189,7 +198,7 @@ static FfSkillSpec ff_combat_skill_at(const FfSkillSpec *k, i32 level) {
 static i32 ff_combat_skill_damage(FfFighter *s, const FfSkillSpec *skill, i32 level, const FfMobSpec *m) {
   FfSkillSpec at_level = ff_combat_skill_at(skill, level);
   const FfSkillSpec *k = &at_level;
-  const FfJobSpec *j = &ff_job_specs[s->assist != 0];
+  const FfJobSpec *j = ff_fighter_job(s);
   i32 str = ff_fighter_stat(s,0);
   i32 ref = (i32)(k->refer/10.f*str+k->rank*(str/50.f));
   i32 lo = ((s->weapon_min+5*(k->min+j->add_skill_min)+ref-20)*(16+k->rank))/13;
@@ -203,7 +212,7 @@ static i32 ff_combat_skill_damage(FfFighter *s, const FfSkillSpec *skill, i32 le
 static f32 ff_combat_attack_speed(const FfFighter *s) {
   static const f32 plus[18] = {.08f,.16f,.24f,.32f,.40f,.48f,.56f,.64f,.72f,.80f,.88f,.96f,1.04f,1.12f,1.20f,
                                1.30f,1.38f,1.50f};
-  const FfJobSpec *j = &ff_job_specs[s->assist != 0];
+  const FfJobSpec *j = ff_fighter_job(s);
   i32 a = (i32)(j->speed+j->weapon_speed*(4.0f*(f32)ff_fighter_stat(s,2)+(f32)s->level/8.0f)-3.0f);
   if (187.5f <= (f32)a) a = 187;
   f32 speed = 50.0f/(200.f-(f32)a)/2.0f+plus[MAX(0,MIN(17,a/10))];

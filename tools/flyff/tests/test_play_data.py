@@ -344,6 +344,7 @@ class Authored:
                     {"dwName": k},
                 )
             )
+        jobs.append([ref("job", "JOB_MERCENARY", 115)] + [3.25] * 11)
         table(
             "propJob.inc",
             "jobs",
@@ -463,7 +464,8 @@ int main(void) {
            ff_spawn_specs[0].rgn_time==43 && ff_spawn_specs[0].seconds==15 &&
            FF_SPAWN_POPULATION==7 && ff_mob_specs[0].gold_max==31 &&
            ff_mob_specs[0].scan==7 && ff_mob_specs[0].speed==0.115f && ff_player_spec.speed==0.123f && ff_level_specs[2].xp==179 && ff_level_specs[3].xp==83 && FF_PARTYLEVEL_SPEC_COUNT==10 && ff_partylevel_specs[9].exp==66 && ff_partylevel_specs[1].exp==41 && ff_partylevel_specs[2].point==4 &&
-           ff_job_specs[1].id==114 && ff_skill_specs[1].range==7 && FF_SKILL_SPEC_COUNT==4 &&
+           ff_job_specs[1].id==114 && FF_JOB_SPEC_COUNT==3 && ff_job_specs[2].id==115 && ff_job_specs[2].hp==3.25f &&
+           ff_job_specs[2].speed==3.25f && ff_job_specs[2].attack_motion==ff_job_specs[0].attack_motion && ff_skill_specs[1].range==7 && FF_SKILL_SPEC_COUNT==4 &&
            ff_skill_specs[2].id==741 && ff_skill_specs[2].level==10 && ff_skill_specs[2].fp==10 &&
            ff_skill_specs[2].refer==8 && ff_skill_specs[3].id==742 && ff_skill_specs[3].min==9 &&
            ff_skill_specs[3].max==10 && ff_skill_specs[3].level==15 && FF_SKILLRANK_SPEC_COUNT==4);

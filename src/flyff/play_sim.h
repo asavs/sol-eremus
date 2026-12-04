@@ -132,7 +132,7 @@ static i32 ff_play_stat(const FfPlay *s, i32 stat) { return ff_fighter_stat(&s->
 
 // CMover::CalcDefenseCore (MoverAttack.cpp:573) with GetDefenseByItem(FALSE): the status window's defense
 static i32 ff_play_defense(const FfPlay *s) {
-  const FfJobSpec *job = ff_job_specs + (s->assist != 0);
+  const FfJobSpec *job = ff_fighter_job(&s->fighter);
   i32 sta = ff_play_stat(s,1);
   i32 core = (i32)((2*s->level+sta/2)/2.8f-4+(sta-14)*job->defense);
   return core+(s->armor_min+(s->armor_max-s->armor_min)/2)/4+s->adj_def;
@@ -148,12 +148,12 @@ static void ff_play_pools(FfPlay *s, b32 refill) {
 }
 
 static i32 ff_play_cap(const FfPlay *s) {
-  return MIN(s->assist ? 60 : 15, FF_LEVEL_SPEC_COUNT-1);
+  return MIN(s->job == (i32)ff_job_specs[0].id ? 15 : 60, FF_LEVEL_SPEC_COUNT-1);
 }
 
 // CMover::SetDestParamEquip / ResetDestParamEquip for the right hand: a bare hand has no weapon ability
 static void ff_play_weapon(FfPlay *s, i32 lo, i32 hi) {
-  const FfJobSpec *job = ff_job_specs + (s->assist != 0);
+  const FfJobSpec *job = ff_fighter_job(&s->fighter);
   i32 stat = (i32)((ff_play_stat(s,0)-(s->assist ? 10 : 12))*job->weapon + s->level*(s->assist ? 1.2f : 1.1f));
   s->weapon_min = lo;
   s->weapon_max = hi;
@@ -164,6 +164,7 @@ static void ff_play_weapon(FfPlay *s, i32 lo, i32 hi) {
 static void ff_play_preset(FfPlay *s, b32 assist) {
   if (s->time > 0 || (assist && FF_LEVEL_SPEC_COUNT <= 28)) return;
   s->assist = assist;
+  s->job = s->fighter.job = (i32)ff_job_specs[assist != 0].id;
   s->level = assist ? 28 : 1;
   s->strength = s->dexterity = s->stamina = s->intelligence = 15;
   s->stat_points = s->skill_points = 0;

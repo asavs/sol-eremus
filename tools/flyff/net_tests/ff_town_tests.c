@@ -9921,3 +9921,252 @@ void test_ff_town_tutorial_06_short(void) {
   if (is_main_thread()) ft_destroy(s);
   lane_sync();
 }
+
+
+// ---------- ASA-29: the level-15 Mercenary job change (call path 06) ----------
+
+// the ff_mob_specs row of a mover id, -1 without one
+hz_internal i32 fj_spec(u32 mover) {
+  for (u32 i = 0; i < ARRAY_SIZE(ff_mob_specs); ++i)
+    if (ff_mob_specs[i].id == mover) return (i32)i;
+  return -1;
+}
+
+// every lane: client k kills the nearest live mob of that spec with real attack requests. Setup: the mob rests calm at
+// one hit point and the avatar stands a metre off it, so the kill and its quest credit are the server's own
+hz_internal void fj_kill(FtSim *s, u32 k, i32 spec) {
+  local_shared i32 mob;
+  local_shared u32 serial;
+  if (is_main_thread()) {
+    mob = ft_mob_resting(s, (u32)spec, FT_SERVER(s, k, FfBody)->pos);
+    test_check_true(mob >= 0);
+    ft_skill_calm(s, (u32)mob);
+    FfMob *m = fm_mob(s, (u32)mob);
+    m->hp = 1, serial = m->serial;
+    fm_place(s, k, v3_add(m->pos, (v3){1.0f, 0.0f, 0.0f}));
+  }
+  lane_sync();
+  ft_run(s, 10);
+  ft_kill(s, k, mob, serial);
+  if (is_main_thread()) test_check_true(fm_mob(s, (u32)mob)->state != FF_TOWN_MOB_ALIVE || fm_mob(s, (u32)mob)->serial != serial);
+  lane_sync();
+}
+
+// every lane: client k, set down in front of the NPC, asks it to begin or end the quest; returns the refusal, 0 when
+// it went ahead. Setup: the walk between Flarine's job NPCs is not under test here
+hz_internal u32 fj_quest(FtSim *s, u32 k, u32 op, CString npc, u32 quest) {
+  local_shared i32 at;
+  local_shared u32 seq, refused;
+  if (is_main_thread()) {
+    at = ft_npc(npc);
+    test_check_true(at >= 0);
+    fm_place(s, k, ft_at_npc(at));
+  }
+  lane_sync();
+  ft_run(s, 10);
+  if (is_main_thread()) seq = FT_SERVER(s, k, FfFeed)->seq;
+  lane_sync();
+  ft_ask(s, k, op, (u32)at, quest, 0, 0);
+  if (is_main_thread()) {
+    const FfFeed *f = FT_SERVER(s, k, FfFeed);
+    refused = 0;
+    for (u32 n = seq; n != f->seq; ++n)
+      if (f->kind[n % FF_TOWN_FEED] == FF_FEED_REFUSED) refused = f->a[n % FF_TOWN_FEED];
+  }
+  lane_sync();
+  return refused;
+}
+
+// main lane: the state of the quest's row in the log, -1 without one
+hz_internal i32 fj_state(const FfQuestLog *l, u32 quest) {
+  for (u32 i = 0; i < l->count; ++i)
+    if (l->id[i] == quest) return l->state[i];
+  return -1;
+}
+
+// main lane: the maxima the combat formulas give the server's character as it stands
+hz_internal void fj_maxima(FtSim *s, u32 k, i32 *hp, i32 *mp, i32 *fp) {
+  FfFighter f = ff_town_gear_fighter(FT_SERVER(s, k, FfCharacter), FT_SERVER(s, k, FfProgress), FT_SERVER(s, k, FfGear),
+                                     FT_SERVER(s, k, FfBuffs));
+  ff_combat_max_pools(&f, hp, mp, fp);
+}
+
+// spec 06 §7: a Vagrant refused BFTRN and TRN1 at level 14, then at level 15 BFTRN's ten Small Aibatts at Mustang, TRN1's
+// five Twinklestones from Aibatt kills to Andy, TRN2's label from Andy to Langdrong and TRN3's Babari to Hyuit, whose
+// #questEndComplete makes it a Mercenary with InitStat's stats and points (propQuest.inc:6322-6760; NpcScript.cpp:
+// 7218-7231; ScriptLib.cpp:571-584, 866-905; MoverParam.cpp:1611-1630). The Mercenary helmet is refused before and worn
+// after (IsInteriorityJob), and the change survives a rejoin on the same guest key
+void test_ff_town_mercenary_job(void) {
+  local_shared FtSim *s;
+  local_shared u32 bftrn, trn1, trn2, trn3, stone, label, helmet;
+  local_shared i32 aibatt, babari, penya, points;
+  if (is_main_thread()) {
+    s = ft_create(NULL);
+    ft_client_open(s, 0, 2901u, 0x2901ull);
+    bftrn = ff_quest_id("QUEST_VOCMER_BFTRN"), trn1 = ff_quest_id("QUEST_VOCMER_TRN1");
+    trn2 = ff_quest_id("QUEST_VOCMER_TRN2"), trn3 = ff_quest_id("QUEST_VOCMER_TRN3");
+    stone = ff_item_id("II_GEN_GEM_GEM_TWINKLESTONE"), label = ff_item_id("II_SYS_SYS_QUE_NTSKILL");
+    helmet = ff_item_id("II_ARM_M_MER_HELMET0101");
+    aibatt = fj_spec(ff_quest_prop(bftrn)->kill_npc[0]), babari = fj_spec(ff_quest_prop(trn3)->kill_npc[0]);
+    test_check_true(bftrn == 151 && trn1 == 152 && trn2 == 153 && trn3 == 154 && stone && label && helmet);
+    // the private profile must list MI_BABARI (spec 06 §5)
+    test_check_true(aibatt >= 0 && babari >= 0 && ff_mob_specs[babari].level == 15);
+  }
+  lane_sync();
+  ft_run(s, 60);
+  // setup: a level-14 Vagrant with its points unspent and the helmet in the bag
+  if (is_main_thread()) {
+    EcsEntity e = ft_avatar(s, 0);
+    ecs_component_get_mut(s->sw, e, FfCharacter)->level = 14;
+    ecs_component_get_mut(s->sw, e, FfProgress)->stat_points = 26;
+    ff_slots_add(ff_town_bag(ecs_component_get_mut(s->sw, e, FfPurse)), helmet, 1, (i32)ff_item_prop(helmet)->endurance);
+  }
+  lane_sync();
+  // level 14: BFTRN, then TRN1 with BFTRN done, both refused with no row (oracle G23-14-BFTRN, G23-14-TRN1)
+  test_check_true(fj_quest(s, 0, FF_REQ_QUEST_BEGIN, "MaFl_Mustang", bftrn) == FF_TID_QUEST_CONDITION);
+  if (is_main_thread()) {
+    test_check_true(fj_state(ft_log(s, 0), bftrn) < 0);
+    FfQuestLog *l = ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfQuestLog);
+    l->done[l->done_count++] = (u16)bftrn;
+  }
+  lane_sync();
+  test_check_true(fj_quest(s, 0, FF_REQ_QUEST_BEGIN, "MaFl_Mustang", trn1) == FF_TID_QUEST_CONDITION);
+  // setup: level 15 with its two points, BFTRN not done after all, and 5 STR spent so InitStat has something to undo
+  if (is_main_thread()) {
+    test_check_true(fj_state(ft_log(s, 0), trn1) < 0);
+    EcsEntity e = ft_avatar(s, 0);
+    FfQuestLog *l = ecs_component_get_mut(s->sw, e, FfQuestLog);
+    l->done_count = 0;
+    ecs_component_get_mut(s->sw, e, FfCharacter)->level = 15;
+    FfProgress *g = ecs_component_get_mut(s->sw, e, FfProgress);
+    g->str = 20, g->stat_points = 23;
+    ff_town_pools(ecs_component_get_mut(s->sw, e, FfCharacter), g, FT_SERVER(s, 0, FfGear), FT_SERVER(s, 0, FfBuffs), true);
+  }
+  lane_sync();
+  // BFTRN: begun at Mustang as [151, 0, 0, 0] (oracle G23-15-BFTRN), refused at 9 kills, paid 1500 Penya at 10
+  test_check_true(fj_quest(s, 0, FF_REQ_QUEST_BEGIN, "MaFl_Mustang", bftrn) == 0);
+  if (is_main_thread()) test_check_true(fj_state(ft_log(s, 0), bftrn) == 0 && ft_kills(ft_log(s, 0), bftrn) == 0);
+  lane_sync();
+  for (u32 n = 0; n < 9; ++n) fj_kill(s, 0, aibatt);
+  if (is_main_thread()) test_check_true(ft_kills(ft_log(s, 0), bftrn) == 9);
+  lane_sync();
+  test_check_true(fj_quest(s, 0, FF_REQ_QUEST_END, "MaFl_Mustang", bftrn) == FF_TID_QUEST_CONDITION);
+  fj_kill(s, 0, aibatt);
+  if (is_main_thread()) penya = FT_SERVER(s, 0, FfPurse)->penya;
+  lane_sync();
+  test_check_true(fj_quest(s, 0, FF_REQ_QUEST_END, "MaFl_Mustang", bftrn) == 0);
+  if (is_main_thread()) {
+    test_check_true(ft_quest_done(ft_log(s, 0), bftrn) && FT_SERVER(s, 0, FfPurse)->penya == penya + 1500);
+    test_check_true(FT_SERVER(s, 0, FfCharacter)->job == FF_JOB_VAGRANT);
+  }
+  lane_sync();
+  // TRN1: each Aibatt kill drops a Twinklestone into the bag (QuestItem at 3e9 of 3e9); Andy refuses four, takes five
+  test_check_true(fj_quest(s, 0, FF_REQ_QUEST_BEGIN, "MaFl_Mustang", trn1) == 0);
+  for (u32 n = 0; n < 4; ++n) fj_kill(s, 0, aibatt);
+  if (is_main_thread()) test_check_true(ft_bag_count(FT_SERVER(s, 0, FfPurse), stone) == 4);
+  lane_sync();
+  test_check_true(fj_quest(s, 0, FF_REQ_QUEST_END, "MaFl_Andy", trn1) == FF_TID_QUEST_CONDITION);
+  fj_kill(s, 0, aibatt);
+  if (is_main_thread()) {
+    test_check_true(ft_bag_count(FT_SERVER(s, 0, FfPurse), stone) == 5);
+    penya = FT_SERVER(s, 0, FfPurse)->penya;
+  }
+  lane_sync();
+  test_check_true(fj_quest(s, 0, FF_REQ_QUEST_END, "MaFl_Andy", trn1) == 0);
+  if (is_main_thread()) {
+    const FfPurse *u = FT_SERVER(s, 0, FfPurse);
+    test_check_true(ft_quest_done(ft_log(s, 0), trn1) && !ft_bag_count(u, stone) && u->penya == penya + 1500);
+    penya = u->penya;
+  }
+  lane_sync();
+  // TRN2: begun at Andy as [153, 0, 0, 0] (oracle G23-15-TRN2); Langdrong hands over the Label of Technique and 1500
+  test_check_true(fj_quest(s, 0, FF_REQ_QUEST_BEGIN, "MaFl_Andy", trn2) == 0);
+  if (is_main_thread()) test_check_true(fj_state(ft_log(s, 0), trn2) == 0);
+  lane_sync();
+  test_check_true(fj_quest(s, 0, FF_REQ_QUEST_END, "MaFl_Langdrong", trn2) == 0);
+  if (is_main_thread()) {
+    const FfPurse *u = FT_SERVER(s, 0, FfPurse);
+    test_check_true(ft_quest_done(ft_log(s, 0), trn2) && ft_bag_count(u, label) == 1 && u->penya == penya + 1500);
+    // still a Vagrant: the Mercenary helmet is refused (IsInteriorityJob)
+  }
+  lane_sync();
+  if (is_main_thread()) ff_town_ask(&s->c[0].asks, FF_REQ_USE, (u32)ft_bag_slot(FT_SERVER(s, 0, FfPurse), helmet), 0, 0, 0);
+  lane_sync();
+  ft_run(s, 30);
+  if (is_main_thread()) {
+    test_check_true(ft_bag_count(FT_SERVER(s, 0, FfPurse), helmet) == 1);
+    test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_CANNOT_EQUIP);
+  }
+  lane_sync();
+  // TRN3: begun at Langdrong; Hyuit refuses it before Babari falls, and nothing changes
+  test_check_true(fj_quest(s, 0, FF_REQ_QUEST_BEGIN, "MaFl_Langdrong", trn3) == 0);
+  test_check_true(fj_quest(s, 0, FF_REQ_QUEST_END, "MaFl_Hyuit", trn3) == FF_TID_QUEST_CONDITION);
+  if (is_main_thread()) {
+    test_check_true(FT_SERVER(s, 0, FfCharacter)->job == FF_JOB_VAGRANT && ft_bag_count(FT_SERVER(s, 0, FfPurse), label) == 1);
+    test_check_true(FT_SERVER(s, 0, FfProgress)->str == 20);
+  }
+  lane_sync();
+  fj_kill(s, 0, babari);
+  if (is_main_thread()) {
+    test_check_true(ft_kills(ft_log(s, 0), trn3) == 1);
+    const FfProgress *g = FT_SERVER(s, 0, FfProgress);
+    points = g->skill_points;
+    // setup: the pools full and the recovery clock held, so the hand-in alone moves them; 20 STR leaves the Vagrant's
+    // 265 / 71 / 40
+    EcsEntity e = ft_avatar(s, 0);
+    FfCharacter *c = ecs_component_get_mut(s->sw, e, FfCharacter);
+    FfProgress *gm = ecs_component_get_mut(s->sw, e, FfProgress);
+    ff_town_pools(c, gm, FT_SERVER(s, 0, FfGear), FT_SERVER(s, 0, FfBuffs), true);
+    ecs_component_get_mut(s->sw, e, FfAvatar)->recovery_at = 1000000;
+    test_check_true(c->max_hp == 265 && gm->mp == 71 && gm->fp == 40);
+  }
+  lane_sync();
+  test_check_true(fj_quest(s, 0, FF_REQ_QUEST_END, "MaFl_Hyuit", trn3) == 0);
+  if (is_main_thread()) {
+    const FfCharacter *c = FT_SERVER(s, 0, FfCharacter);
+    const FfProgress *g = FT_SERVER(s, 0, FfProgress);
+    const FfPurse *u = FT_SERVER(s, 0, FfPurse);
+    test_check_true(ft_quest_done(ft_log(s, 0), trn3) && !ft_bag_count(u, label));
+    static const char *const rewards[4] = {"II_SYS_SYS_SCR_RECCURENCE", "II_CHR_FOO_COO_BULLHAMS", "II_CHR_POT_DRI_VITALX",
+                                           "II_CHR_SYS_SCR_ACTIVITION"};
+    for (u32 n = 0; n < 4; ++n) test_check_true(ft_bag_count(u, ff_item_id((CString)rewards[n])) == 1);
+    // ChangeJob(1), InitStat: four stats of 15 and (15 - 1) x 2 points; +40 skill points from TRN3
+    test_check_true(c->job == FF_JOB_MERCENARY && c->level == 15 && g->skill_points == points + 40);
+    test_check_true(g->str == 15 && g->sta == 15 && g->dex == 15 && g->intl == 15 && g->stat_points == 28);
+    // the Mercenary row's maxima (spec 06 §3), the pools left where they were
+    i32 hp, mp, fp;
+    fj_maxima(s, 0, &hp, &mp, &fp);
+    test_check_true(hp == 288 && mp == 104 && fp == 94 && c->max_hp == 288);
+    test_check_true(c->hp == 265 && g->mp == 71 && g->fp == 40);
+  }
+  lane_sync();
+  ft_run(s, 30);
+  if (is_main_thread()) {
+    test_check_true(FT_CLIENT(s, 0, FfCharacter)->job == FF_JOB_MERCENARY && FT_CLIENT(s, 0, FfCharacter)->max_hp == 288);
+    test_check_true(FT_CLIENT(s, 0, FfProgress)->stat_points == 28 && FT_CLIENT(s, 0, FfProgress)->str == 15);
+    ff_town_ask(&s->c[0].asks, FF_REQ_USE, (u32)ft_bag_slot(FT_SERVER(s, 0, FfPurse), helmet), 0, 0, 0);
+  }
+  lane_sync();
+  ft_run(s, 30);
+  if (is_main_thread()) {
+    test_check_true(!ft_bag_count(FT_SERVER(s, 0, FfPurse), helmet));
+    test_check_true(FT_SERVER(s, 0, FfGear)->item[ff_item_prop(helmet)->parts] == helmet);
+  }
+  lane_sync();
+  // a rejoin on the same guest key: the roster gives back the Mercenary, its stats, points, helmet and quest log
+  ft_leave(s, 0);
+  if (is_main_thread()) ft_client_open(s, 0, 2902u, 0x2901ull);
+  lane_sync();
+  ft_rejoined(s, 0);
+  ft_run(s, 30);
+  if (is_main_thread()) {
+    const FfCharacter *c = FT_SERVER(s, 0, FfCharacter);
+    const FfProgress *g = FT_SERVER(s, 0, FfProgress);
+    test_check_true(c->job == FF_JOB_MERCENARY && c->level == 15 && c->max_hp == 288);
+    test_check_true(g->str == 15 && g->stat_points == 28 && g->skill_points == points + 40);
+    test_check_true(FT_SERVER(s, 0, FfGear)->item[ff_item_prop(helmet)->parts] == helmet && ft_quest_done(ft_log(s, 0), trn3));
+    test_check_true(FT_CLIENT(s, 0, FfCharacter)->job == FF_JOB_MERCENARY);
+    ft_destroy(s);
+  }
+  lane_sync();
+}
