@@ -264,19 +264,22 @@ static void scene_step(FlyffRuntime *s, AppMemory *memory) {
   f32 cw = (f32)memory->canvas_width, ch = (f32)memory->canvas_height;
   s->hud.hidden = (ff_applet_find_open(&s->applets, 577, NULL) < 0 ? 1u : 0u) |
                   (ff_applet_find_open(&s->applets, 1000, NULL) < 0 ? 4u : 0u);
-  b32 play_blocked = s->hud.confirm_reset || s->play.hp <= 0;
+  b32 funds_box = ff_applet_find_open(&s->applets, FF_APP_MESSAGEBOX, NULL) >= 0;
+  b32 play_blocked = funds_box || s->hud.confirm_reset || s->play.hp <= 0;
   b32 tutorial_over = ff_tutorial_input(&s->tutorial, s->ui, in, cw, ch, memory->dt, play_blocked);
   b32 npc_over = !play_blocked && ff_npcs_over(&s->town, in);
   if (!play_blocked) ff_npcs_input(&s->town, &s->applets, in, cw, ch, memory->dt);
-  b32 over_hud = tutorial_over || npc_over || ff_applets_over(&s->applets, in, cw, ch);
+  b32 over_hud = funds_box || tutorial_over || npc_over || ff_applets_over(&s->applets, in, cw, ch);
   ++s->tut_report;
   __typeof__(in->buttons) typed_keys;
-  b32 typing = s->applets.typing || s->items.typing;
+  b32 typing = funds_box || s->applets.typing || s->items.typing;
   if (typing) {
     memcpy(typed_keys, in->buttons, sizeof typed_keys);
     memset(in->buttons, 0, sizeof in->buttons);
-    in->buttons[MOUSE_LEFT] = typed_keys[MOUSE_LEFT];
-    in->buttons[MOUSE_RIGHT] = typed_keys[MOUSE_RIGHT];
+    if (!funds_box) {
+      in->buttons[MOUSE_LEFT] = typed_keys[MOUSE_LEFT];
+      in->buttons[MOUSE_RIGHT] = typed_keys[MOUSE_RIGHT];
+    }
   }
   ff_play_controls(s, memory, over_hud);
   if (typing) memcpy(in->buttons, typed_keys, sizeof typed_keys);
@@ -372,7 +375,7 @@ static void scene_step(FlyffRuntime *s, AppMemory *memory) {
     ff_parity_report(s, cw, ch);
   }
   FfAppletView view = ff_applet_view(s);
-  if (!play_blocked) ff_item_ui_input(&s->items, &s->applets, &s->play, &s->hud, in, cw, ch, memory->dt,
+  if (!play_blocked || funds_box) ff_item_ui_input(&s->items, &s->applets, &s->play, &s->hud, in, cw, ch, memory->dt,
                                      ff_item_ui_presses(&memory->input_events));
   ff_build_input(&s->build, &s->applets, &s->play, in, memory->dt, !play_blocked && !tutorial_over);
   if (play_blocked || !tutorial_over)

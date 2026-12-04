@@ -3,12 +3,13 @@
 #include "engine/ui/ui.h"
 #undef assert
 #include <assert.h>
+#undef log_info
 #define log_info(...) ((void)0)
 
 typedef struct {
   i32 running, hide_mobs, confirm_reset, start_menu;
   i32 applet_created;
-  u32 applet_serial;
+  u32 applet_serial, item_slots;
   const char *player_name;
 } FfPlayHud;
 typedef struct { GpuTexture textures[8]; } FfMedia;
@@ -50,6 +51,29 @@ String _str_format(Allocator *allocator, const char *fmt, const FmtArgs *args) {
 
 #include "guide_applets.h"
 
+b32 cstr_equal(const char *a, const char *b) { return !strcmp(a,b); }
+#include "items.h"
+typedef struct {
+  i32 level,job,sex,hp,mp,fp,max_hp,max_mp,max_fp,strength,stamina,dexterity,intelligence,adj_def,armor_min,armor_max,defense;
+  u32 weapon_id;
+  v3 position;
+} FfPlay;
+typedef struct { u32 count, op; } FfTownAsks;
+enum { FF_REQ_USE, FF_REQ_TAKE_OFF, FF_REQ_BUY, FF_REQ_SELL, FF_REQ_BANK_OPEN, FF_REQ_BANK_CLOSE, FF_REQ_BANK_PENYA,
+       FF_REQ_BANK_GET, FF_REQ_BANK_PUT, FF_MMI_TRADE, FF_MMI_BANKING, FF_NPC_COUNT = 1 };
+static const struct { CString key; v3 position; u32 first_menu, menu_count; } ff_npcs[] = {{"MaFl_Luda",{0},0,1}};
+static const struct { u32 id; } ff_npc_menus[] = {{FF_MMI_TRADE}};
+static u32 ff_town_ask(FfTownAsks *q,u32 op,u32 a,u32 b,u32 c,u32 d) { q->op=op; return ++q->count; }
+#define ff_hud_message(...) assert(0 && "shop drop must not use a HUD notice")
+#define ff_play_pools(...) ((void)0)
+#define ff_play_defense(...) 0
+#define ff_play_weapon(...) ((void)0)
+static const FfPlayHudRect ff_hud_slots[] = {{0}};
+static FfPlayHudRect ff_hud_box(FfPlayHudRect r,f32 x,f32 y,f32 w,f32 h) {
+  return (FfPlayHudRect){r.x+x,r.y+y,w,h,r.anchor};
+}
+#include "play_items.h"
+
 static InputSystem frame(i32 key) {
   InputSystem in = {0};
   if (key) in.buttons[key].pressed_this_frame = true;
@@ -65,7 +89,49 @@ static void type_text(FfApplets *a, const char *text) {
   }
 }
 
-int main(void) {
+static void shop(void) {
+  FfApplets a = {0};
+  FfTownAsks asks = {0};
+  FfPlayHud hud = {0};
+  FfPlay p = {.hp=230};
+  FfItemUi u;
+  ff_item_ui_start(&u,&asks);
+  ff_applets_start(&a);
+  ff_applets_place(&a,1280,720);
+  ff_item_ui_npc(&u,&a,0,FF_MMI_TRADE);
+  FfAppletRect stock = ff_item_shop_area(&a), bag = ff_item_bag_area(&a);
+  for (u32 i=0; i<3; ++i) {
+    u.items.penya = i ? 190 : 189;
+    if (i==2)
+      for (u32 j=0; j<u.items.bag.size; ++j) u.items.bag.slots[j]=(FfItemElem){.item=23,.count=1};
+    InputSystem in = frame(MOUSE_LEFT);
+    in.mouse_pos = (v2){stock.x+16,stock.y+16};
+    assert(ff_item_ui_input(&u,&a,&p,&hud,&in,1280,720,1,1) && u.press_src==FF_ITEM_SRC_SHOP);
+    in = frame(0);
+    in.mouse_pos = (v2){bag.x+16,bag.y+16};
+    in.buttons[MOUSE_LEFT].released_this_frame = true;
+    assert(ff_item_ui_input(&u,&a,&p,&hud,&in,1280,720,.1f,0));
+    assert((ff_applet_find_open(&a,FF_APP_MESSAGEBOX,NULL)>=0) == (i==0));
+    assert((ff_applet_find_open(&a,FF_APP_CONFIRM_BUY,NULL)>=0) == (i==1));
+    assert(asks.count == (i==2));
+    if (i==2) break;
+    i32 dialog = i ? FF_APP_CONFIRM_BUY : FF_APP_MESSAGEBOX;
+    FfAppletRect ok = ff_item_control(&a,dialog,"WIDC_OK");
+    assert(ok.w && ok.h);
+    in = frame(MOUSE_LEFT);
+    if (!i) {
+      in.mouse_pos = (v2){stock.x+16,stock.y+16};
+      assert(ff_item_ui_input(&u,&a,&p,&hud,&in,1280,720,.1f,1));
+      assert(ff_applet_find_open(&a,dialog,NULL)>=0 && !u.press_src && asks.count==0);
+    }
+    in.mouse_pos = (v2){ok.x+ok.w/2,ok.y+ok.h/2};
+    assert(ff_item_ui_input(&u,&a,&p,&hud,&in,1280,720,.1f,1));
+    assert(ff_applet_find_open(&a,dialog,NULL)<0 && asks.count==i && (!i || asks.op==FF_REQ_BUY));
+  }
+}
+
+int main(int argc, char **argv) {
+  if (argc==2 && !strcmp(argv[1],"shop")) { shop(); return 0; }
   FfPlayHud hud = {.player_name = "Vagrant"};
   FfApplets a = {0};
   ff_applets_attach(&a, &hud);

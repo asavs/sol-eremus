@@ -14,11 +14,11 @@ ID_OF = {"APP_STATUS1":577,"APP_NAVIGATOR":1000,"APP_CHARACTER3":764,"APP_INVENT
          "APP_VENDOR_REVISION":591,"APP_QUEST_EX_LIST":859,"APP_MOTION":172,"APP_PARTY":195,
          "APP_MESSENGER_EX":302,"APP_MAP":228,"APP_COMMON_BANK":396,"APP_COMMUNICATION_CHAT":1014,
          "APP_SHOPEX":280,"APP_CONFIRM_BUYEX":306,"APP_CONFIRM_SELL":114,"APP_CONFIRM_BANK":256,
-         "APP_TRADE_GOLD":116,"APP_SKILL3":622,"APP_STATE_CONFIRM":287,"APP_QUEITMWARNING":482}
+         "APP_TRADE_GOLD":116,"APP_SKILL3":622,"APP_STATE_CONFIRM":287,"APP_QUEITMWARNING":482,"APP_MESSAGEBOX":500}
 SIZES = {577:(220,112), 1000:(144,160), 764:(208,512), 1003:(240,464), 591:(448,464),
          859:(336,416), 172:(304,320), 195:(448,336), 302:(352,368), 228:(300,300),
          396:(528,256), 1014:(528,128), 280:(272,416), 306:(272,208), 114:(272,176), 256:(272,176),
-         116:(272,128), 622:(256,624), 287:(304,128), 482:(320,160)}
+         116:(272,128), 622:(256,624), 287:(304,128), 482:(320,160), 500:(256,144)}
 CONTROLS = {1003:[("WIDC_INVENTORY","WTYPE_TABCTRL",(8,250,226,400)),
                  ("WIDC_GOLD_NUM","WTYPE_STATIC",(102,404,206,424)),
                  ("WIDC_GOLD","WTYPE_CUSTOM",(72,403,93,424))],
@@ -26,7 +26,9 @@ CONTROLS = {1003:[("WIDC_INVENTORY","WTYPE_TABCTRL",(8,250,226,400)),
                   ("WIDC_EDIT","WTYPE_CUSTOM",(120,110,482,124)),
                   ("WIDC_CUSTOM1","WTYPE_CUSTOM",(-4,8,508,78)),
                   ("WIDC_CLOSE","WTYPE_BUTTON",(498,80,513,94))],
-            764:[("WIDC_TABCTRL1","WTYPE_TABCTRL",(8,12,204,466))]}
+            764:[("WIDC_TABCTRL1","WTYPE_TABCTRL",(8,12,204,466))],
+            280:[("WIDC_INVENTORY","WTYPE_TABCTRL",(8,20,228,244))],
+            306:[("WIDC_OK","WTYPE_BUTTON",(44,132,100,152))]}
 
 
 class AppletPack:
@@ -101,7 +103,7 @@ class GuideAppletTests(unittest.TestCase):
 
     def test_windows_controls_menu_and_close_come_from_the_catalog(self):
         text, refs, textures = self.prepare()
-        self.assertIn("FF_APPLET_WINDOW_COUNT = 20", text)
+        self.assertIn("FF_APPLET_WINDOW_COUNT = 21", text)
         for symbol, _ in APPLETS:
             self.assertIn(f'"{symbol}"', text)
         self.assertIn('{1003,5,{12,272,218,150},"WIDC_INVENTORY",', text)         # grid area, inset applied
@@ -134,15 +136,26 @@ class GuideAppletTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("clang") and (ROOT / "hz/src/engine/ui/ui.h").is_file(),
                          "requires clang and the Kaigen SDK headers")
-    def test_open_toggle_notification_and_chat_typing(self):
+    def run_ui_probe(self, *args):
+        from tools.flyff.tests.test_items import items_inc, shops_inc
         area = self.pack.root
         (area / "private").mkdir()
         (area / "private/applets.inc").write_text(self.prepare()[0])
-        shutil.copyfile(ROOT / "src/flyff/guide_applets.h", area / "guide_applets.h")
-        args = ["clang", "-std=c11", "-O1", "-D_GNU_SOURCE=1", "-DLINUX=1", "-DVULKAN_BACKEND=1",
+        (area / "private/items.inc").write_text(items_inc())
+        (area / "private/shops.inc").write_text(shops_inc())
+        (area / "private/icons.inc").write_text("enum {FF_ITEM_ICON_COUNT=0}; static const FfItemIcon ff_item_icons[]={{0}};")
+        for name in ("guide_applets.h", "play_items.h", "items.h"):
+            shutil.copyfile(ROOT / "src/flyff" / name, area / name)
+        build = ["clang", "-std=c11", "-O1", "-D_GNU_SOURCE=1", "-DLINUX=1", "-DVULKAN_BACKEND=1",
                 "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections", "-I", str(area)]
         for d in ["", "engine", "vendor", "generated", "generated/engine", "vendor/Vulkan-Headers/include"]:
-            args += ["-isystem", str(ROOT / "hz/src" / d)]
-        subprocess.run([*args, str(Path(__file__).with_name("guide_applets_probe.c")), "-lm",
+            build += ["-isystem", str(ROOT / "hz/src" / d)]
+        subprocess.run([*build, str(Path(__file__).with_name("guide_applets_probe.c")), "-lm",
                         "-o", str(area / "probe")], check=True)
-        subprocess.run([area / "probe"], check=True)
+        subprocess.run([area / "probe", *args], check=True)
+
+    def test_open_toggle_notification_and_chat_typing(self):
+        self.run_ui_probe()
+
+    def test_shop_drag_funds_dialog_confirm_and_full_bag(self):
+        self.run_ui_probe("shop")

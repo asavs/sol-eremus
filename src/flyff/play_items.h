@@ -5,7 +5,7 @@
 
 enum {
   FF_APP_CONFIRM_SELL = 114, FF_APP_CONFIRM_BANK = 256, FF_APP_SHOP = 280, FF_APP_CONFIRM_BUY = 306,
-  FF_APP_BANK = 396, FF_APP_INVENTORY = 1003, FF_ITEM_LOG = 32, FF_ITEM_CELL = 32,
+  FF_APP_BANK = 396, FF_APP_MESSAGEBOX = 500, FF_APP_INVENTORY = 1003, FF_ITEM_LOG = 32, FF_ITEM_CELL = 32,
   FF_APP_TRADE_GOLD = 116, // ResData.h:21
 };
 typedef struct { u32 item; u32 tex; } FfItemIcon;
@@ -307,7 +307,11 @@ static b32 ff_item_ui_trading(const FfApplets *a) {
   return ff_applet_find_open(a, FF_APP_SHOP, NULL) >= 0 || ff_applet_find_open(a, FF_APP_BANK, NULL) >= 0;
 }
 
-static void ff_item_ui_drop(FfItemUi *u, FfApplets *a, FfPlay *p, FfPlayHud *hud, f32 x, f32 y, f32 w, f32 h) {
+static CString ff_item_message_text(const FfApplets *a) {
+  return ff_applet_find_open(a, FF_APP_MESSAGEBOX, NULL) >= 0 ? "Not enough penya." : NULL;
+}
+
+static void ff_item_ui_drop(FfItemUi *u, FfApplets *a, FfPlay *p, f32 x, f32 y, f32 w, f32 h) {
   i32 target = ff_item_top_id(a, x, y);
   i32 src = u->press_src, index = u->press_index;
   if (src == FF_ITEM_SRC_SHOP && target == FF_APP_INVENTORY) {
@@ -319,7 +323,7 @@ static void ff_item_ui_drop(FfItemUi *u, FfApplets *a, FfPlay *p, FfPlayHud *hud
     if (!ip) return;
     const u32 pre = ff_items_shop_preflight(u->items.penya, &u->items.bag, ip);
     if (pre == FF_SHOP_PREFLIGHT_PAY) {
-      ff_hud_message(hud, p, "Not enough penya.");
+      ff_item_open_centered(a, FF_APP_MESSAGEBOX);
       return;
     }
     if (pre == FF_SHOP_PREFLIGHT_ROOM) return;
@@ -438,6 +442,15 @@ static u32 ff_item_ui_presses(const AppInputEvents *events) {
 static b32 ff_item_ui_input(FfItemUi *u, FfApplets *a, FfPlay *p, FfPlayHud *hud, const InputSystem *in, f32 w, f32 h,
                             f32 dt, u32 presses) {
   u->time += dt;
+  FfAppletRect box;
+  if (ff_applet_find_open(a, FF_APP_MESSAGEBOX, &box) >= 0) {
+    f32 x = in->mouse_pos.x, y = in->mouse_pos.y;
+    if (in->buttons[KEY_ENTER].pressed_this_frame || in->buttons[KEY_ESCAPE].pressed_this_frame ||
+        ((in->buttons[MOUSE_LEFT].pressed_this_frame || presses) &&
+         (ff_item_hit(a, FF_APP_MESSAGEBOX, "WIDC_OK", x, y) || ff_applet_inside(ff_applet_close_rect(box), x, y))))
+      ff_applets_close(a, FF_APP_MESSAGEBOX);
+    return true;
+  }
   hud->item_slots = 0;
   for (i32 i = 0; i < 9; ++i) {
     if (!u->taskbar[i]) continue;
@@ -530,7 +543,7 @@ static b32 ff_item_ui_input(FfItemUi *u, FfApplets *a, FfPlay *p, FfPlayHud *hud
   }
   if (in->buttons[MOUSE_LEFT].released_this_frame && u->press_src != FF_ITEM_SRC_NONE) {
     f32 dx = x - u->press_at[0], dy = y - u->press_at[1];
-    if (dx * dx + dy * dy > 16) ff_item_ui_drop(u, a, p, hud, x, y, w, h);
+    if (dx * dx + dy * dy > 16) ff_item_ui_drop(u, a, p, x, y, w, h);
     u->press_src = FF_ITEM_SRC_NONE;
     return true;
   }
@@ -601,6 +614,13 @@ static void ff_item_ui_draw(const FfItemUi *u, const FfApplets *a, const FfMedia
   Allocator ta = FF_APPLET_ALLOC();
   f32 mx = a->mouse[0], my = a->mouse[1];
   HzUIColor text = {232,228,216,255};
+  CString message = ff_item_message_text(a);
+  if (message) {
+    i16 z = ff_item_window_z(a, FF_APP_MESSAGEBOX);
+    ff_applet_label(ff_item_control(a, FF_APP_MESSAGEBOX, "WIDC_TEXT"), cstr_to_str(message), 12,
+                    (HzUIColor){30,30,30,255}, z);
+    ff_item_button(a, FF_APP_MESSAGEBOX, "WIDC_OK", "OK", z);
+  }
   if (ff_applet_find_open(a, FF_APP_INVENTORY, NULL) >= 0) {
     i16 z = ff_item_window_z(a, FF_APP_INVENTORY);
     FfAppletRect area = ff_item_bag_area(a);

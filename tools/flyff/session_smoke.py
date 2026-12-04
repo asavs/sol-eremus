@@ -9,10 +9,10 @@ run from the server log and the clients' "Flaris: parity" lines. Its logs and sc
 content, so keep OUT_DIR private.
 
 Checks (each needs fresh level-one characters, which a fresh roster gives):
-  12  dragging a sword into the bag at 0 Penya is refused with "Not enough penya."; then sell the
+  12  dragging a sword into the bag at 0 Penya opens the funds dialog; dismiss it, then sell the
       biscuit (+8), buy the Wooden Sword (-8), restart the server on the same roster and rejoin on a new
       ticket: the same character comes back with the sword and 0 Penya
-  13  dragging a Long Sword at 0 Penya shows the notice without opening a buy confirmation or buying it
+  13  dragging a Long Sword at 0 Penya opens the dismissible funds dialog without confirming or buying
   3   client A kills a Small Aibatt and both clients see its Penya; client B clicks it inside the 7 s loot
       priority and is refused with "Another player has priority on this item.", then takes it after 7 s
 
@@ -51,9 +51,10 @@ SHOP = taps((3.0, 841, 305), (7.3, 664, 302), (11.5, 640, 302), (15.7, 640, 302)
             (23.6, 1198, 367), (28.0, 992, 343), (30.5, 1101, 326))
 SWORD, TO_BAG, BUY_OK = (790, 368), [(850, 390), (1000, 420), (1100, 450)], (588, 412)
 BISCUIT, TO_SHOP, SELL_OK = (1084, 576), [(1000, 500), (900, 450), (850, 450)], (584, 408)
+FUNDS_OK = (638, 404)
 SCRIPT_1 = ";".join([
     SHOP, "32.5:screenshot:shots/c1_shop.png",
-    drag(33, SWORD, *TO_BAG), "34.6:screenshot:shots/c1_refused.png",
+    drag(33, SWORD, *TO_BAG), "34.6:screenshot:shots/c1_refused.png", taps((35.0, *FUNDS_OK)),
     drag(37, BISCUIT, *TO_SHOP), "38.8:screenshot:shots/c2_sellconfirm.png",
     taps((39.5, *SELL_OK)), "40.8:screenshot:shots/c2_sold.png",
     drag(41.5, SWORD, *TO_BAG), "43.2:screenshot:shots/c2_buyconfirm.png",
@@ -61,7 +62,8 @@ SCRIPT_1 = ";".join([
 SCRIPT_2 = "8:screenshot:shots/c2_rejoin.png;9:quit"
 # check 13: the guide, then Luda's shop, then the Long Sword dragged into the bag at 0 Penya
 SCRIPT_13 = ";".join([SHOP, "32.5:screenshot:shots/c13_shop.png", drag(33, (822, 368), *TO_BAG),
-                     "34.6:screenshot:shots/c13_refused.png", "36:quit"])
+                     "34.6:screenshot:shots/c13_refused.png", taps((35.0, *FUNDS_OK)),
+                     "36:screenshot:shots/c13_dismissed.png", "37:quit"])
 
 # check 3 in fixed-dt game time: guide Next, a half turn, then land clicks east to the Small Aibatt field
 FIELD = ";".join(["0.2:max_dpr:1", "0.5:frame_rate:60", taps((1.5, 1068, 676)), "3:key_down:Left", "3.7:key_up:Left",
@@ -87,6 +89,19 @@ def parity(log, key):
 def last(log, key):
     values = parity(log, key)
     return values[-1] if values else {}
+
+
+def funds_box_dismissed(log):
+    seen = False
+    for sample in parity(log, "windows"):
+        windows = sample["open"]
+        if any(w.startswith("APP_CONFIRM_") for w in windows):
+            return False
+        if "APP_MESSAGEBOX" in windows and sample.get("message_box_text") == "Not enough penya.":
+            seen = True
+        elif seen and "APP_SHOP_" in windows and "APP_MESSAGEBOX" not in windows and not sample.get("message_box_text"):
+            return True
+    return False
 
 
 class Session:
@@ -131,7 +146,7 @@ def check_12(s):
     c1, c2 = s.text("client1"), s.text("client2")
     penya = [p["penya"] for p in parity(c1, "player")]
     return {
-        "1 refused at 0 Penya": "notice Not enough penya." in c1,
+        "1 funds dialog opened and dismissed before the sale": funds_box_dismissed(c1),
         "2 sold the biscuit for 8": 8 in penya,
         "2 bought the sword back to 0": 8 in penya and penya[-1] == 0,
         "2 server1 kept the character": "character 0 kept (level 1, 0 Penya)" in s.text("server1"),
@@ -150,7 +165,7 @@ def check_13(s):
     c = s.text("client")
     opened = [app for w in parity(c, "windows") for app in w.get("open", [])]
     return {
-        "13 refused the drag at 0 Penya": "notice Not enough penya." in c,
+        "13 funds dialog opened and dismissed at 0 Penya": funds_box_dismissed(c),
         "13 opened no buy confirm": not any(app.startswith("APP_CONFIRM_BUY") for app in opened),
         "13 nothing bought": all(p.get("penya", 0) == 0 for p in parity(c, "player")) and
                              last(c, "inventory").get("bag", {}).get("II_WEA_SWO_LONG") is None,
@@ -198,8 +213,9 @@ def main():
             s = Session(project, out)
             got = {"12": check_12, "13": check_13}.get(check, lambda s: check_3(s, args.a_delay))(s)
             (out / "shots").mkdir(exist_ok=True)
-            for shot in (project / "shots").glob("c[123]_*.png"):
-                shutil.move(str(shot), str(out / "shots" / shot.name))
+            for prefix in {"12": ("c1_", "c2_"), "13": ("c13_",), "3": ("c3_",)}[check]:
+                for shot in (project / "shots").glob(prefix + "*.png"):
+                    shutil.move(str(shot), str(out / "shots" / shot.name))
             print(json.dumps({"run": str(out), **got}), flush=True)
             results[check] = got
             if all(got.values()):

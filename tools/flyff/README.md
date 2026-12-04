@@ -89,8 +89,8 @@ python3 tools/flyff/session_smoke.py /private/session-run --project .flyff-build
 
 It starts `--server --offscreen` on a fresh roster in the output directory and joins 1280x720 clients on its tickets. The shop and restart clients run offscreen; the two-client loot check opens windows. The runner judges each check from the server log and the clients' `Flaris: parity` lines, prints one JSON line per run, and exits 0 only when every check passes.
 
-- **Checks 1 and 2** (`--checks 12`): dragging the Wooden Sword at 0 Penya shows "Not enough penya." The character sells the biscuit for 8 and buys the sword. The server is then restarted on the same roster, and the client rejoins on a new ticket with the sword and 0 Penya.
-- **Shop preflight** (`--checks 13`): dragging the Long Sword at 0 Penya shows the notice without opening a buy confirmation, adding an item, or changing the balance.
+- **Checks 1 and 2** (`--checks 12`): dragging the Wooden Sword at 0 Penya opens the "Not enough penya." message box. The character dismisses it with OK, sells the biscuit for 8 and buys the sword. The server is then restarted on the same roster, and the client rejoins on a new ticket with the sword and 0 Penya.
+- **Shop preflight** (`--checks 13`): dragging the Long Sword at 0 Penya opens the same message box. OK dismisses it without opening a buy confirmation, adding an item, or changing the balance.
 - **Check 3** (`--checks 3`): client A kills a Small Aibatt and both clients see its Penya. Client B clicks the Penya inside the 7 s loot priority and gets "Another player has priority on this item.", then takes it after 7 s.
   - Client B runs as a copy of the binary named `sol-eremus-b`. The engine keeps app data per executable name, so the copy has its own guest key and joins as a second character.
   - Both clients run with `--fixed-dt`, but loot priority and combat follow the server's real-time clock and dice. The check therefore retries (`--tries`, default 6) and passes on the first try that meets every step. On the Mac it took 1 of 4 tries; the misses were B's click landing beside the Penya or after the priority had run out.

@@ -34,6 +34,7 @@ APPLETS = [
     ("APP_SKILL3", "K"),
     ("APP_STATE_CONFIRM", None),
     ("APP_QUEITMWARNING", None),
+    ("APP_MESSAGEBOX", None),
 ]
 
 VALUES = {"WIDC_GOLD_NUM", "WIDC_LEVEL", "WIDC_EXP", "WIDC_POINT", "WIDC_NAME",
@@ -140,6 +141,11 @@ def prepare_guide_applets(pack, selection, textures=None):
         rows.append("{" + ",".join([str(ident), str(ord(key) if key else 0), str(plate), str(w), str(h),
                                     str(x), str(y), str(w - l - r), str(h - t - b), str(owned),
                                     _c(symbol), _c(captions[ident])]) + "},")
+        if symbol == "APP_MESSAGEBOX":
+            # CWndMessageBox::OnInitialUpdate creates the text and MB_OK button inside the client, not in resdata.
+            cw, ch = w - l - r, h - t - b
+            controls.append(f'{{{ident},5,{{{l+10},{t+10},{cw-20},{ch-45}}},"WIDC_TEXT","",{{-1,-1,-1}}}},')
+            controls.append(f'{{{ident},3,{{{l+cw//2-30},{t+ch-30},60,25}},"WIDC_OK","OK",{{-1,-1,-1}}}},')
         for ctrl in win["controls"]:
             _need(ctrl["parentId"] == win["id"] and ctrl["parentSymbol"] == symbol, "applet control parent mismatch")
             a, c, d, e = ctrl["rect"]
