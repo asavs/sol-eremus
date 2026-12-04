@@ -18,6 +18,10 @@ translates are the NpcScriptHelper.cpp bodies:
 
 A body with control flow, assignments or any other call reads server state (quests, level,
 inventory, events) and is recorded with the calls it needs instead of being run.
+
+The job instructors' #questEndComplete bodies (mafl_hyuit_8, mafl_kidmen_8: NpcScript.cpp L7218-7231) are one
+if (GetQuestState(q) == QS_END && GetPlayerJob() == j && GetPlayerLvl() == l) { ChangeJob(n); InitStat(); } else Exit();
+each such body is also listed under "job_changes" for the server to run.
 """
 
 import json
@@ -28,6 +32,10 @@ from pathlib import Path
 SOURCE = "NukeZero/Flyff-v15 937ca24f966410e13a1a8f8330261b49d5751c51"
 NOOPS = {"SetScriptTimer", "EndSay", "SayName", "SpeakName"}
 VOICE = re.compile(r"switch\s*\(\s*Random\s*\(\s*\d+\s*\)\s*\)\s*\{(?:\s*case\s+\d+\s*:\s*PlaySound\s*\(\s*\d+\s*\)\s*;\s*break\s*;)*\s*\}")
+JOB_CHANGE = re.compile(
+    r"if\s*\(\s*GetQuestState\s*\(\s*(QUEST_\w+)\s*\)\s*==\s*QS_END\s*&&\s*GetPlayerJob\s*\(\s*\)\s*==\s*(\d+)\s*&&"
+    r"\s*GetPlayerLvl\s*\(\s*\)\s*==\s*(\d+)\s*\)\s*\{\s*ChangeJob\s*\(\s*(\d+)\s*\)\s*;\s*InitStat\s*\(\s*\)\s*;\s*\}"
+    r"\s*else\s*\{\s*Exit\s*\(\s*\)\s*;\s*\}")
 FLOW = re.compile(r"\b(if|else|for|while|switch|return|case|goto)\b|[^=!<>]=[^=]")
 
 
@@ -87,12 +95,16 @@ def translate(script_cpp, helper_cpp, prefixes):
         raise ValueError("g_nKeys not found")
     registered = set(re.findall(r'\{\s*"(\w+)"\s*,\s*&CNpcScript::(\w+)\s*\}', _strip(helper_cpp)))
     registered = {name for name, target in registered if name == target}
-    scripts = {}
+    scripts, job_changes = {}, []
     for (name, key), body in sorted(_bodies(text).items()):
         if not name.startswith(prefixes) or f"{name}_{key}" not in registered:
             continue
         entry = None
         body = VOICE.sub("", body)
+        change = JOB_CHANGE.fullmatch(body.strip())
+        if change:
+            job_changes.append({"script": name, "key": key, "quest": change.group(1), "job": int(change.group(2)),
+                                "level": int(change.group(3)), "to": int(change.group(4))})
         if not FLOW.search(body):
             ops = []
             for stmt in (s.strip() for s in body.split(";")):
@@ -106,7 +118,8 @@ def translate(script_cpp, helper_cpp, prefixes):
             if ops is not None:
                 entry = {"ops": ops}
         scripts.setdefault(name, {})[str(key)] = entry or {"needs": _calls(body)}
-    return {"source": SOURCE, "keys": [int(v) for v in re.findall(r"-?\d+", keys.group(1))], "scripts": scripts}
+    return {"source": SOURCE, "keys": [int(v) for v in re.findall(r"-?\d+", keys.group(1))], "scripts": scripts,
+            "job_changes": job_changes}
 
 
 def main(argv):

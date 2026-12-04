@@ -362,7 +362,7 @@ static void ff_play_start_session(FlyffRuntime *s, b32 assist) {
   s->player_seq = 0;
   ff_play_init(&s->play, s->assets);
   ff_play_preset(&s->play, assist);
-  s->play.job = assist ? FF_JOB_ASSIST : FF_JOB_VAGRANT, s->play.sex = FF_SEX_MALE;
+  s->play.sex = FF_SEX_MALE;
   s->play.on_cue = ff_game_cue;
   s->play.cue_context = s;
   s->play.remote = s->net != NULL;
