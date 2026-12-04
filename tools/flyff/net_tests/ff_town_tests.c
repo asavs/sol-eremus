@@ -11,6 +11,13 @@
 #include "lib/thread_context.h"
 #include "flyff/private/ready.h"
 #include "flyff/town.h"
+#if FF_PLAYABLE
+#include "flyff/models.h"
+#include "flyff/world.h"
+#include "flyff/navigation.h"
+#include "flyff/play_sim.h"
+#include "flyff/play_interact.h"
+#endif
 
 #define FT_MAX 3
 #define FT_PACKETS 8192
@@ -1999,6 +2006,108 @@ void test_ff_town_overkill(void) {
     test_check_true(FT_SERVER(s, 0, FfProgress)->xp == xp0 && FT_SERVER(s, 1, FfProgress)->xp == xp1);
     test_check_true(ft_ground_owned(s->sw, ft_avatar(s, 0)) != NULL && ft_ground_owned(s->sw, ft_avatar(s, 1)) == NULL);
     test_check_true(ft_kills(ft_log(s, 1), counted) == 1 && ft_kills(ft_log(s, 0), counted) == 0);
+    ft_destroy(s);
+  }
+  lane_sync();
+}
+
+void test_ff_town_skill_obstruction(void) {
+  const v3 actor = {6970.798f, 99.714f, -3040.713f};
+  const v3 across = {6971.479f, 99.714f, -3040.294f};
+  const v3 front = {6970.968f, 99.714f, -3040.608f};
+  local_shared FtSim *s;
+  local_shared u32 slot, serial;
+  if (is_main_thread()) {
+    s = ft_create(NULL);
+    ft_client_open(s, 0, 7061u, 7061u);
+  }
+  lane_sync();
+  ft_run(s, 60);
+  if (is_main_thread()) {
+    slot = (u32)ft_mob(s, 0, ff_play_start);
+    FfMob *mob = ecs_component_get_mut(s->sw, ecs_resource_get(s->sw, FfTownMobs)->entity[slot], FfMob);
+    serial = mob->serial;
+    mob->pos = across;
+    EcsEntity e = ft_avatar(s, 0);
+    ecs_component_get_mut(s->sw, e, FfBody)->pos = actor;
+    ecs_component_get_mut(s->sw, e, FfCharacter)->level = 5;
+    FfProgress *g = ecs_component_get_mut(s->sw, e, FfProgress);
+    g->skill[0] = 1, g->fp = 20;
+    ecs_component_get_mut(s->sw, e, FfAvatar)->recovery_at = 100;
+    v3 raise = {0, .5f, 0};
+    f32 f;
+    test_check_true(ff_combat_reach(actor, across, ff_skill_specs[0].reach, ff_player_spec.radius, ff_mob_specs[mob->spec].radius));
+    test_check_true(ff_collision_line(v3_add(actor, raise), v3_add(across, raise), &f));
+    test_check_true(!ff_collision_line(v3_add(actor, raise), v3_add(front, raise), &f));
+  }
+  lane_sync();
+  ft_ask(s, 0, FF_REQ_ATTACK, slot, serial, 1, 0);
+  if (is_main_thread()) {
+    test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_RANGE);
+    test_check_true(FT_SERVER(s, 0, FfStride)->swings == 0 && FT_SERVER(s, 0, FfProgress)->fp == 20);
+    test_check_true(ft_mob_get(s->sw, slot)->strike_seq == 0);
+    ecs_component_get_mut(s->sw, ecs_resource_get(s->sw, FfTownMobs)->entity[slot], FfMob)->pos = front;
+  }
+  lane_sync();
+  ft_ask(s, 0, FF_REQ_ATTACK, slot, serial, 1, 0);
+  if (is_main_thread()) {
+    FfSkillSpec learned = ff_combat_skill_at(&ff_skill_specs[0], 1);
+    test_check_true(FT_SERVER(s, 0, FfStride)->swings == 1 && FT_SERVER(s, 0, FfProgress)->fp == 20 - learned.fp);
+    ft_destroy(s);
+  }
+  lane_sync();
+}
+
+void test_ff_town_chain_substep(void) {
+  local_shared FtSim *s;
+  local_shared FfPlay ref;
+  local_shared FfPlayMob target;
+  local_shared u32 slot, markers;
+  if (is_main_thread()) {
+    s = ft_create(NULL);
+    ft_client_open(s, 0, 7062u, 7062u);
+    s->c[0].keys = FF_KEY_CHAIN;
+  }
+  lane_sync();
+  ft_run(s, 71);
+  if (is_main_thread()) {
+    test_check_true(ff_town_steps(s->tick + 1) == 2);
+    slot = (u32)ft_mob(s, 0, ff_play_start);
+    const FfMob *mob = ft_mob_get(s->sw, slot);
+    EcsEntity e = ft_avatar(s, 0);
+    FfCharacter *c = ecs_component_get_mut(s->sw, e, FfCharacter);
+    c->level = 2;
+    FfStride *t = ecs_component_get_mut(s->sw, e, FfStride);
+    FfFighter stats = ff_town_gear_fighter(c, FT_SERVER(s, 0, FfProgress), FT_SERVER(s, 0, FfGear));
+    const FfMotionDef *clip = ff_model_motion_def(ff_player_type, ff_player_spec.id, (CString)ff_job_specs[0].attack_motion);
+    ff_town_swing_begin(t, FT_SERVER(s, 0, FfBody)->pos, mob->pos, clip, ff_combat_attack_speed(&stats), false);
+    t->serial = mob->serial, t->target = slot, t->frame = t->last, t->flags |= FF_STRIDE_SWING_END;
+    target = (FfPlayMob){.serial = mob->serial, .hp = 100000, .spec = &ff_mob_specs[mob->spec], .pos = mob->pos};
+    ref = (FfPlay){.swing = ff_town_swing_of(t), .fighter = stats, .hp = c->hp, .chain = true, .next_action = -1,
+                   .pending_serial = target.serial, .count = 1, .mobs = &target};
+    markers = 0;
+  }
+  lane_sync();
+  for (u32 n = 0; n < 160; ++n) {
+    NetTick before = s->tick;
+    ft_run(s, 1);
+    if (is_main_thread() && s->tick != before) {
+      for (u32 j = 0; j < ff_town_steps(s->tick); ++j) {
+        i32 fired = ref.swing.fired;
+        ff_play_swing(&ref);
+        if (ref.swing.fired >= 0 && fired != ref.swing.fired) ++markers;
+      }
+      const FfStride *t = FT_SERVER(s, 0, FfStride);
+      test_check_true((t->flags & FF_STRIDE_SWING) == (ref.swing.active ? FF_STRIDE_SWING : 0));
+      test_check_true(t->frame == ref.swing.frame && t->old == ref.swing.old && t->pause == ref.swing.pause);
+      test_check_true(t->swings == 2 && t->releases == (ref.swing.active ? 1u : 2u) && t->combo == ref.combo);
+      test_check_true(t->contacts == markers && t->contacts == ft_mob_get(s->sw, slot)->strike_seq);
+    }
+    lane_sync();
+    if (!ref.swing.active) break;
+  }
+  if (is_main_thread()) {
+    test_check_true(!ref.swing.active && markers > 0);
     ft_destroy(s);
   }
   lane_sync();

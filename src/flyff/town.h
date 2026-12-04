@@ -376,19 +376,29 @@ static void ff_town_gain(FfCharacter *c, FfProgress *g, FfFeed *f, i64 amount) {
 // the right hand as a weapon the port resolves: the converter lists each one sharing the Vagrant row's sword factor,
 // speed, reach and skill bonus (play_data.py, MoverAttack.cpp:69-85, 371-380, 424-446); any other hand, an empty one
 // included, is refused rather than swung as a sword
-static b32 ff_town_hand(const FfItems *items) {
-  u32 item = items->equip[FF_PARTS_RWEAPON].item;
+static b32 ff_town_hand_id(u32 item) {
   for (u32 i = 0; item && i < FF_HAND_SPEC_COUNT; ++i)
     if (ff_hand_specs[i].job == 0 && ff_hand_specs[i].item == item) return true;
   return false;
 }
 
+static b32 ff_town_gear_hand(const FfGear *gear) { return ff_town_hand_id(gear->item[FF_PARTS_RWEAPON]); }
+
 // the numbers the combat formulas read: the character's stats with its gear, as ff_item_ui_stats gives the sim
-static FfFighter ff_town_fighter(const FfCharacter *c, const FfProgress *g, const FfItems *items) {
-  FfItemsBonus b = ff_items_bonus(items);
+static FfFighter ff_town_fighter_bonus(const FfCharacter *c, const FfProgress *g, FfItemsBonus b) {
   return (FfFighter){.level = c->level, .strength = g->str + b.stat[0], .stamina = g->sta + b.stat[1],
                      .dexterity = g->dex + b.stat[2], .intelligence = g->intl + b.stat[3], .weapon_min = b.weapon_min,
                      .weapon_max = b.weapon_max, .armor_min = b.armor_min, .armor_max = b.armor_max, .adj_def = b.adj_def};
+}
+
+static FfFighter ff_town_gear_fighter(const FfCharacter *c, const FfProgress *g, const FfGear *gear) {
+  FfItemsBonus b = {0};
+  for (i32 part = 0; part < FF_TOWN_PARTS; ++part) ff_items_part_bonus(&b, part, ff_item_prop(gear->item[part]));
+  return ff_town_fighter_bonus(c, g, b);
+}
+
+static FfFighter ff_town_fighter(const FfCharacter *c, const FfProgress *g, const FfItems *items) {
+  return ff_town_fighter_bonus(c, g, ff_items_bonus(items));
 }
 
 // the pools against their maxima: a level reached refills them (ff_play_gain), otherwise they only clamp
@@ -783,13 +793,36 @@ static void ff_town_stand(FfStride *t) {
                   .swings = t->swings, .contacts = t->contacts, .releases = t->releases};
 }
 
+// ActionMoverState.cpp:802-849 dispatches the next ATKn against the held target without a new approach/range test.
+static b32 ff_town_chain(EcsWorld *world, FfStride *t, FfMotion *m, FfSwing *w, const FfCharacter *c,
+                         const FfProgress *g, const FfGear *gear) {
+  if (w->skill || t->combo < 0 || t->combo >= 3 || c->level < (t->combo == 0 ? 2 : t->combo == 1 ? 8 : 12) ||
+      c->hp <= 0 || m->jump != FF_JUMP_NONE || !ff_town_gear_hand(gear) || t->target >= FF_SPAWN_POPULATION) return false;
+  const FfTownMobs *ms = ecs_resource_get(world, FfTownMobs);
+  const FfMob *mob = ms ? ecs_component_get(world, ms->entity[t->target], FfMob) : NULL;
+  if (!mob || mob->state != FF_TOWN_MOB_ALIVE || mob->serial != t->serial) return false;
+  const FfJobSpec *j = &ff_job_specs[0];
+  CString token = (CString)(t->combo == 0 ? j->attack2_motion : t->combo == 1 ? j->attack3_motion : j->attack4_motion);
+  const FfMotionDef *clip = ff_model_motion_def(ff_player_type, ff_player_spec.id, token);
+  if (!clip || clip->duration <= 0 || clip->hit_time < 0) return false;
+  FfFighter fighter = ff_town_gear_fighter(c, g, gear);
+  ff_town_swing_begin(t, m->pos, mob->pos, clip, ff_combat_attack_speed(&fighter), false);
+  ++t->combo;
+  m->angle = t->angle, m->turn = 0, m->move = FF_MOVE_STAND;
+  *w = ff_town_swing_of(t);
+  ff_swing_hit(w, ff_town_contact, t);
+  ff_swing_advance(w);
+  return true;
+}
+
 // both sides, each tick: the avatar's mover in ff_play_step's order. The input's new destination is set (SetDestPos)
 // and a destination it dropped stops the mover (ProcessMoveArrival, MoverMove.cpp:250-254); then each 16 ms step runs
 // CMover::Process, the swing, and ControlPlayer's messages from the keys (WndWorld.cpp:8500-8557). A basic swing let go
 // still reads the marker its last advance crossed (ActionMoverState.cpp:953-954, 1080-1088). The server runs it for
 // every avatar, a client for the one it predicts
 ecs_system(ff_town_stride, EcsIn(FfInput), EcsInOut(FfBody), EcsInOut(FfStride), EcsOptional(NetPredicted),
-           EcsResIn(NetSimTime)) {
+           EcsIn(FfCharacter), EcsIn(FfProgress), EcsIn(FfGear), EcsResIn(NetSimTime),
+           ecs_deps(EcsExternIn(FfMob), EcsExternIn(FfTownMobs))) {
   NetTick tick = net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step);
   u32 steps = ff_town_steps(tick);
   for (i32 i = 0; i < it->count; i++) {
@@ -813,8 +846,11 @@ ecs_system(ff_town_stride, EcsIn(FfInput), EcsInOut(FfBody), EcsInOut(FfStride),
       ff_motion_process(&m, ff_player_spec.speed, &ff_motion_world);
       m.died = m.blocked = false;
       if (ff_swing_step(&w, ff_town_contact, t) == FF_SWING_RELEASED) {
-        if (!w.skill) ff_swing_hit(&w, ff_town_contact, t);
         ++t->releases;
+        if (!w.skill && (!(in->keys & FF_KEY_CHAIN) ||
+            !ff_town_chain(it->world, t, &m, &w, ecs_sys_get_component(FfCharacter, i),
+                           ecs_sys_get_component(FfProgress, i), ecs_sys_get_component(FfGear, i))))
+          ff_swing_hit(&w, ff_town_contact, t);
       }
       keys.locked = (in->keys & FF_KEY_LOCKED) || w.active;
       ff_motion_command(&m, keys);
@@ -838,17 +874,27 @@ static u32 ff_town_attack(FfTownCtx *x, u32 slot, u32 serial, u32 skill) {
   // a dead mover is in an action state, which refuses OBJMSG_ATKn (ActionMoverMsg.cpp:600-601); reach is the full 3D
   // distance (Obj.cpp:794-815)
   if (c->hp <= 0) return FF_TID_INVALID;
-  if (!ff_town_hand(&x->items)) return FF_TID_HAND;
+  if (!ff_town_gear_hand(x->p.gear)) return FF_TID_HAND;
   v3 at = x->p.body->pos;
   if (!ff_combat_reach(at, m->pos, k ? k->reach : ff_job_specs[0].reach, ff_player_spec.radius, ff_mob_specs[m->spec].radius))
     return FF_TID_RANGE;
+
+  // a skill's line again here: IntersectObjLine between the actor and the mob, both at +0.5 m (MoverMove.cpp:83-99,
+  // 168-182). The client refuses a blocked line with TID_GAME_BLOCKTARGETING before it sends anything, and the server
+  // drops it as silently as any other out-of-range request
+  if (k) {
+    v3 from = {at.x, at.y + .5f, at.z}, to = m->pos;
+    to.y += .5f;
+    f32 f;
+    if (ff_collision_line(from, to, &f)) return FF_TID_RANGE;
+  }
   // an attack in progress or a jump refuses another (MoverMsg.cpp:427-445; WndWorld.cpp:6197-6205)
   if ((t->flags & FF_STRIDE_SWING) || t->jump != FF_JUMP_NONE) return FF_TID_TOOFAST;
   const FfMotionDef *clip =
       ff_model_motion_def(ff_player_type, ff_player_spec.id, k ? (CString)k->motion : (CString)ff_job_specs[0].attack_motion);
   if (!clip || clip->duration <= 0 || clip->hit_time < 0) return FF_TID_INVALID;
   FfProgress *g = x->p.progress;
-  FfFighter f = ff_town_fighter(c, g, &x->items);
+  FfFighter f = ff_town_gear_fighter(c, g, x->p.gear);
   i32 learned = 0;
   if (k) {
     for (i32 i = 0; i < FF_JOB_SKILL_COUNT; ++i) learned = ff_job_skills[i].id == k->id ? g->skill[i] : learned;
@@ -878,38 +924,12 @@ static void ff_town_contacts(FfTownCtx *x) {
     if (!ff_town_live(x, t->target, t->serial) || x->fight->count == FF_TOWN_FIGHT) continue;
     x->fight->hits[x->fight->count++] =
         (FfTownHit){.avatar = x->self, .mob = t->target, .serial = t->serial, .skill = t->skill,
-                    .fighter = ff_town_fighter(x->p.character, x->p.progress, &x->items)};
+                    .fighter = ff_town_gear_fighter(x->p.character, x->p.progress, x->p.gear)};
   }
-}
-
-// the swing's markers and end on the server tick. Each marker reached lands on the swing's mob if it still lives that
-// life (ActionMoverState.cpp:1080-1088, ActionMoverDmg.cpp:54-60); a basic swing that ends with the attack still held
-// chains ATK2, ATK3 and ATK4 at levels 2, 8 and 12 at the same live target, and the new clip's marker is read before
-// its first advance (l.802-849, 953-954; Mover.cpp:3819, 3862)
-static void ff_town_fight(FfTownCtx *x, const FfInput *in) {
-  FfStride *t = x->stride;
   FfAvatar *a = x->p.avatar;
-  ff_town_contacts(x);
   if (a->releases == t->releases) return;
   a->releases = t->releases;
-  const i32 chain_level[3] = {2, 8, 12};
-  const FfMob *m = ff_town_live(x, t->target, t->serial);
-  if (t->skill || !(in->keys & FF_KEY_CHAIN) || (t->flags & FF_STRIDE_SWING) || t->combo >= 3 ||
-      x->p.character->level < chain_level[t->combo] || !m || !ff_town_hand(&x->items))
-    return;
-  const FfJobSpec *j = &ff_job_specs[0];
-  const char *combo[3] = {j->attack2_motion, j->attack3_motion, j->attack4_motion};
-  const FfMotionDef *clip = ff_model_motion_def(ff_player_type, ff_player_spec.id, (CString)combo[t->combo]);
-  if (!clip || clip->duration <= 0 || clip->hit_time < 0) return;
-  FfFighter f = ff_town_fighter(x->p.character, x->p.progress, &x->items);
-  ff_town_swing_begin(t, x->p.body->pos, m->pos, clip, ff_combat_attack_speed(&f), false);
-  ++t->combo;
-  a->attack_mode = x->now + 10;
-  FfSwing w = ff_town_swing_of(t);
-  ff_swing_hit(&w, ff_town_contact, t);
-  ff_swing_advance(&w);
-  ff_town_swing_keep(t, &w);
-  ff_town_contacts(x);
+  if (t->combo && (t->flags & FF_STRIDE_SWING)) a->attack_mode = x->now + 10;
 }
 
 // AddExperienceSolo for one enemy's part of fExpValue (Mover.cpp:6150): its share of all the damage, 70%, 40% or 10% at
@@ -1230,7 +1250,7 @@ ecs_system(ff_town_tick, EcsIn(FfInput), EcsInOut(FfAvatar), EcsInOut(FfBody), E
     }
     // the tick's own events (the swing's markers and end, a patrol area entered) stand whatever the request does
     ff_town_open(x);
-    if (fought) ff_town_fight(x, in);
+    if (fought) ff_town_contacts(x);
     ff_quests_on_move(&x->quests, 1, p.body->pos.x, -p.body->pos.z);
     ff_town_commit(x, 0, 0);
     if (asked) {

@@ -259,20 +259,19 @@ typedef struct {
   i32 stat[4], adj_def, armor_min, armor_max, weapon_min, weapon_max;
 } FfItemsBonus;
 
-static FfItemsBonus ff_items_bonus(const FfItems *s) {
+static void ff_items_part_bonus(FfItemsBonus *b, i32 part, const FfItemProp *e) {
   static const i32 dst[5] = {FF_DST_STR, FF_DST_STA, FF_DST_DEX, FF_DST_INT, FF_DST_ADJDEF};
+  if (!e) return;
+  if (e->kind2 == FF_IK2_ARMOR || e->kind2 == FF_IK2_ARMORETC) b->armor_min += e->ability_min, b->armor_max += e->ability_max;
+  for (i32 i = 0; i < 3; ++i)
+    for (i32 k = 0; k < 5; ++k)
+      if (e->dst[i] == dst[k]) *(k < 4 ? &b->stat[k] : &b->adj_def) += e->adj[i];
+  if (part == FF_PARTS_RWEAPON) b->weapon_min = e->ability_min, b->weapon_max = e->ability_max;
+}
+
+static FfItemsBonus ff_items_bonus(const FfItems *s) {
   FfItemsBonus b = {0};
-  for (i32 part = 0; part < FF_PARTS_MAX; ++part) {
-    const FfItemProp *e = ff_item_prop(s->equip[part].item);
-    if (!e) continue;
-    if (e->kind2 == FF_IK2_ARMOR || e->kind2 == FF_IK2_ARMORETC) b.armor_min += e->ability_min, b.armor_max += e->ability_max;
-    for (i32 i = 0; i < 3; ++i)
-      for (i32 k = 0; k < 5; ++k)
-        if (e->dst[i] == dst[k]) *(k < 4 ? &b.stat[k] : &b.adj_def) += e->adj[i];
-  }
-  const FfItemProp *w = ff_item_prop(s->equip[FF_PARTS_RWEAPON].item);
-  b.weapon_min = w ? w->ability_min : 0;
-  b.weapon_max = w ? w->ability_max : 0;
+  for (i32 part = 0; part < FF_PARTS_MAX; ++part) ff_items_part_bonus(&b, part, ff_item_prop(s->equip[part].item));
   return b;
 }
 
