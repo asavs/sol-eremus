@@ -813,7 +813,58 @@ static void remote_drop(u32 item) {
   ff_play_destroy(&p,NULL,&assets);
 }
 
+// the avatar's pose in network play over many draws: death from the server's HP, held whatever the feed did, and the
+// struck reaction on its own clock beside a swing (ActionMoverMsg.cpp:964-966, ActionMoverState.cpp:531-533)
+static void death_pose(void) {
+  AssetSystem assets = {0};
+  FfPlay p;
+  ff_play_init(&p, &assets);
+  p.remote = true;
+  FfMotion m = ff_motion_start((v3){0}, 0);
+  b32 loop;
+  f32 seek;
+  CString stand = ff_play_pose(&p, &m, false, &loop, &seek);
+  assert(strcmp(stand, "MTI_DIE1") && seek < 0);
+  // a struck reaction plays its whole clip, not one pass, and then the stance returns
+  ff_play_player_hurt(&p, "MTI_DMG1");
+  for (i32 i = 0; i < 40; ++i, p.time += .016f)
+    assert(!strcmp(ff_play_pose(&p, &m, false, &loop, &seek), "MTI_DMG1") && seek < 0 && !loop);
+  p.time += .1f;
+  assert(!strcmp(ff_play_pose(&p, &m, false, &loop, &seek), stand));
+  // a swing the server's stride holds outranks the reaction
+  ff_play_player_hurt(&p, "MTI_DMG1");
+  p.swing.active = true, p.swing.frame = 6, p.player_motion = "fixture-swing";
+  assert(!strcmp(ff_play_pose(&p, &m, false, &loop, &seek), "fixture-swing") && seek == .2f);
+  p.swing.active = false, p.player_motion = NULL;
+  // a delayed snapshot: the client first sees the avatar with 0 HP and no death in its feed; it lies at MTI_DIE1's last
+  // frame from the first draw and for every draw after
+  p.hp = 0, p.reaction = NULL;
+  for (i32 i = 0; i < 600; ++i, p.time += .016f) {
+    assert(!strcmp(ff_play_pose(&p, &m, false, &loop, &seek), "MTI_DIE1") && !loop && seek == .7f);
+    m.move = i & 1 ? FF_MOVE_FORWARD : FF_MOVE_STAND;
+  }
+  // the fall seen through the feed plays from its start, and is still the pose long after the feed pass
+  p.fell = true;
+  ff_play_player_hurt(&p, "MTI_DMG1");
+  for (i32 i = 0; i < 600; ++i, p.time += .016f)
+    assert(!strcmp(ff_play_pose(&p, &m, false, &loop, &seek), "MTI_DIE1") && seek < 0 && !loop);
+  // only the server's revival ends it
+  ff_play_revived(&p);
+  assert(!strcmp(ff_play_pose(&p, &m, false, &loop, &seek), "MTI_DIE1"));
+  p.hp = 46;
+  m.move = FF_MOVE_STAND;
+  assert(!strcmp(ff_play_pose(&p, &m, false, &loop, &seek), stand) && !p.fell && seek < 0);
+  // solo play keeps its own reaction clock in player_motion
+  p.remote = false, p.hp = 0, p.player_motion = "MTI_DIE1";
+  assert(!strcmp(ff_play_pose(&p, &m, false, &loop, &seek), "MTI_DIE1") && seek < 0);
+  ff_play_destroy(&p, NULL, &assets);
+}
+
 int main(int argc, char **argv) {
+  if (argc > 1 && !strcmp(argv[1], "death")) {
+    death_pose();
+    return 0;
+  }
   if (argc > 1 && !strcmp(argv[1], "drop")) {
     remote_drop(0);
     remote_drop(17);

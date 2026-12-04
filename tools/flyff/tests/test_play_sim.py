@@ -20,7 +20,7 @@ def authored(label, **fields):
 @unittest.skipUnless(shutil.which("cc") and (ROOT / "hz/src/lib/hzmath.h").is_file(),
                      "requires a host C compiler and Kaigen math headers")
 class PlaySimTests(unittest.TestCase):
-    def test_local_encounter(self):
+    def run_probe(self, *args):
         mob = authored("Mob", id=71, name="Authored mob", level=2, hp=100, sta=8, dex=1,
                        hr=9, er=5, atk_min=8, atk_max=15, reattack_ms=2000, xp=12,
                        scan=5, speed=.05, radius=.5, scale=1, attack_range=2,
@@ -46,4 +46,14 @@ class PlaySimTests(unittest.TestCase):
             subprocess.run(["cc","-std=c11","-O2","-Wall","-Wextra","-Werror","-Wno-unused-parameter","-Wno-unused-function",
                             "-isystem",str(ROOT/"hz/src"),"-I",str(root),
                             str(Path(__file__).with_name("play_sim_probe.c")),"-lm","-o",str(root/"probe")],check=True)
-            subprocess.run([root/"probe"],check=True)
+            subprocess.run([root/"probe",*args],check=True)
+
+    def test_local_encounter(self):
+        self.run_probe()
+
+    def test_remote_corpse_follows_the_server_phases_until_its_ghost_empties(self):
+        # finding 7: a watched kill plays MTI_DIE1 from its start with one death cue; the corpse outlives the local clip
+        # through CORPSE and DISAPPEAR; an observer joining mid-corpse or mid-disappear sees it lying at the clip's last
+        # frame (ANILOOP_CONT); the slot clears only when the ghost goes EMPTY or leaves relevance
+        # (ActionMoverMsg.cpp:964-974, ActionMoverState.cpp:531-579)
+        self.run_probe("mirror")

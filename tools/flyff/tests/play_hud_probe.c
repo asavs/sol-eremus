@@ -1,6 +1,7 @@
 #include "engine/ui/ui.h"
 #undef assert
 #include <assert.h>
+#include <string.h>
 
 typedef struct { GpuTexture textures[128]; } FfMedia;
 enum { FF_PLACEMENTS_COUNT = 3 };
@@ -10,7 +11,7 @@ typedef struct {
   i32 target,hp,mp,fp,max_hp,max_mp,max_fp,level,next_action,cmd,pending_slot,request_slot;
   i64 xp,next_xp;
   u32 count;
-  b32 assist;
+  b32 assist, remote;
   f32 time;
   struct { b32 active; } swing;
 } FfPlay;
@@ -23,7 +24,68 @@ static b32 ff_play_targetable(const FfPlayMob *m) { return m->hp>0 && m->model.c
 #define log_info(...) ((void)0)
 #include "play_hud.h"
 
-int main(void) {
+static void revival(void) {
+  InputSystem in={0};
+  FfPlayMob mob={.hp=2,.model.count=1,.serial=52};
+  FfPlay p={.hp=1,.mobs=&mob,.count=1,.next_action=-1,.cmd=-1,.pending_slot=-1,.request_slot=-1};
+  // finding 6: the revival window opens from the server's HP alone and its Lodestar button, 12,12-152,32 in a 176-wide
+  // window centred at y 70 (resdata.inc:10964-10974; WndField.cpp:12205-12208), asks once per click
+  FfPlayHud dead={0};
+  p.remote=true; p.hp=0;
+  assert(ff_hud_revival_open(&p));
+  in.mouse_pos=(v2){523,92};
+  in.buttons[MOUSE_LEFT].pressed_this_frame=true;
+  assert(ff_play_hud_input(&dead,&p,&in,1200,900));
+  in.buttons[MOUSE_LEFT].pressed_this_frame=false;
+  in.buttons[MOUSE_LEFT].released_this_frame=true;
+  in.mouse_pos=(v2){524,82};
+  ff_play_hud_input(&dead,&p,&in,1200,900);
+  in.buttons[MOUSE_LEFT].released_this_frame=false;
+  assert(!dead.revive);
+  for (i32 click=0; click<2; ++click) {
+    in.mouse_pos=(v2){click ? 663 : 524, click ? 101 : 82};
+    in.buttons[MOUSE_LEFT].pressed_this_frame=true;
+    assert(ff_play_hud_input(&dead,&p,&in,1200,900) && !dead.revive && dead.revival_down);
+    in.buttons[MOUSE_LEFT].pressed_this_frame=false;
+    in.buttons[MOUSE_LEFT].released_this_frame=true;
+    ff_play_hud_input(&dead,&p,&in,1200,900);
+    in.buttons[MOUSE_LEFT].released_this_frame=false;
+    assert(dead.revive && !dead.revival_down);
+    // the runtime takes the click as FF_REQ_REVIVE; the window stays until the server's HP says otherwise
+    dead.revive=false;
+    ff_play_hud_input(&dead,&p,&in,1200,900);
+    assert(!dead.revive && ff_hud_revival_open(&p));
+  }
+  // a press that leaves the button before release asks nothing
+  in.mouse_pos=(v2){600,90};
+  in.buttons[MOUSE_LEFT].pressed_this_frame=true;
+  ff_play_hud_input(&dead,&p,&in,1200,900);
+  in.buttons[MOUSE_LEFT].pressed_this_frame=false;
+  in.buttons[MOUSE_LEFT].released_this_frame=true;
+  in.mouse_pos=(v2){600,150};
+  ff_play_hud_input(&dead,&p,&in,1200,900);
+  in.buttons[MOUSE_LEFT].released_this_frame=false;
+  assert(!dead.revive);
+  // the server revives the avatar: the window is gone and the same click asks nothing
+  p.hp=46;
+  assert(!ff_hud_revival_open(&p));
+  in.mouse_pos=(v2){600,90};
+  in.buttons[MOUSE_LEFT].pressed_this_frame=true;
+  ff_play_hud_input(&dead,&p,&in,1200,900);
+  in.buttons[MOUSE_LEFT].pressed_this_frame=false;
+  in.buttons[MOUSE_LEFT].released_this_frame=true;
+  ff_play_hud_input(&dead,&p,&in,1200,900);
+  assert(!dead.revive);
+  // solo play has no server window: Enter revives locally
+  p.remote=false; p.hp=0;
+  assert(!ff_hud_revival_open(&p));
+}
+
+int main(int argc, char **argv) {
+  if (argc > 1 && !strcmp(argv[1], "revival")) {
+    revival();
+    return 0;
+  }
   FfPlayHud hud={0};
   FfPlayMob mob={.hp=2,.model.count=1,.serial=52};
   FfPlay p={.hp=1,.mobs=&mob,.count=1,.next_action=-1,.cmd=-1,.pending_slot=-1,.request_slot=-1};
