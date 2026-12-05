@@ -149,4 +149,5 @@ void test_app_register(void) {
   REGISTER_TEST_MULTICORE(test_ff_town_item_rest_heights);
   REGISTER_TEST_MULTICORE(test_ff_town_reversed_box_prediction);
   REGISTER_TEST_MULTICORE(test_ff_town_bank_event_npc);
+  REGISTER_TEST_MULTICORE(test_ff_town_client_expiry_wrap);
 }

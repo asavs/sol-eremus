@@ -50,8 +50,10 @@ static void ff_town_client_ground(EcsWorld *w, FfPlay *p, const FfFeed *feed) {
       if (!g[i].serial) continue;
       FfPlayCoin *c = p->coins;
       while (c && c->serial != g[i].serial) c = c->next;
-      if (!c) c = ff_play_place_coin(p, g[i].serial, g[i].item, g[i].amount, g[i].pos,
-                                           (f32)(g[i].drop_tick + FF_TOWN_DROP_TICKS) / 60.0f);
+      if (!c) {
+        c = ff_play_place_coin(p, g[i].serial, g[i].item, g[i].amount, g[i].pos, 0);
+        c->drop_tick = g[i].drop_tick, c->ticks = FF_TOWN_DROP_TICKS;
+      }
       c->seen = true;
     }
   }

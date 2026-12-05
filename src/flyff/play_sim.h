@@ -33,7 +33,9 @@ typedef struct FfPlayCoin {
   FfModelInstance model;
   v3 pos;
   i32 amount;
-  f32 expires;
+  f32 expires;   // the sim's clock: when it leaves the ground
+  u32 drop_tick; // remote: the server tick it fell, which it outlasts by ticks
+  u32 ticks;
   b32 asked; // remote: a pickup request is out for it
   u32 request; // its ticket once queued
   b32 seen;  // remote: the server still has it this frame
@@ -67,7 +69,8 @@ typedef struct {
   i32 job, sex; // the character's, as the quest and item rules read them
   b32 remote; // the server owns the mobs, the pools and every hit: the sim only animates what it replicates
   b32 casting, cast_cancel; // remote: the server's item cast runs; a command was spent on cancelling it
-  f32 server_time; // remote: the server's seconds, which a replicated drop's expiry counts in
+  f32 server_time; // remote: the server's seconds
+  u32 server_tick; // remote: the server's tick, which a replicated drop's age counts in
   u32 weapon_id, motion_seq, kills, impacts;
   v3 position;
   CString player_motion;
@@ -553,8 +556,11 @@ static void ff_play_player_reaction(FfPlay *s, CString token) {
   ++s->motion_seq;
 }
 
-// the clock a coin's expiry counts in: the server's in network play, the sim's otherwise
-static f32 ff_play_coin_clock(const FfPlay *s) { return s->remote ? s->server_time : s->time; }
+// a coin still on the ground: a replicated one by the server's whole ticks since it fell, unsigned so a wrap keeps the
+// server's count (ff_town_ground_expired), the sim's own by its clock
+static b32 ff_play_coin_lasts(const FfPlay *s, const FfPlayCoin *c) {
+  return s->remote ? s->server_tick - c->drop_tick <= c->ticks : s->time <= c->expires;
+}
 
 // a Penya pile or item exactly where the server put it and until when it keeps it: its mesh may appear later, its place
 // and reach do not change
@@ -566,7 +572,7 @@ static FfPlayCoin *ff_play_place_coin(FfPlay *s, u64 serial, u32 item, i32 amoun
 }
 
 static b32 ff_play_coin_live(const FfPlay *s, const FfPlayCoin *c) {
-  return c->amount > 0 && ff_play_coin_clock(s) <= c->expires;
+  return c->amount > 0 && ff_play_coin_lasts(s, c);
 }
 
 static b32 ff_play_coin_in_range(const FfPlay *s, const FfPlayCoin *c) {
@@ -599,7 +605,7 @@ static void ff_play_coins(FfPlay *s,EcsWorld *w,AssetSystem *assets) {
   FfPlayCoin **link=&s->coins;
   while (*link) {
     FfPlayCoin *c=*link;
-    if (ff_play_coin_clock(s)>c->expires || !c->amount) {
+    if (!ff_play_coin_lasts(s,c) || !c->amount) {
       *link=c->next;
       ff_model_release(w,assets,&c->model);
       ALLOC_FREE(s->allocator,c);

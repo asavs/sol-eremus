@@ -3468,7 +3468,8 @@ void test_ff_town_lossless(void) {
   if (is_main_thread()) {
     TempAllocator ta = tctx_temp_allocator_begin(NULL);
     FfPlay *p = ALLOC(&ta.allocator, FfPlay);
-    *p = (FfPlay){.hp = 1, .remote = true, .allocator = &ta.allocator, .server_time = (f32)ft_server_now(s)};
+    *p = (FfPlay){.hp = 1, .remote = true, .allocator = &ta.allocator, .server_time = (f32)ft_server_now(s),
+                 .server_tick = net_sim_tick(ecs_resource_get(s->sw, NetSimTime), 0)};
     ff_town_client_ground(s->c[0].w, p, &s->c[0].view.said.feed);
     const FfGround *g = ft_ground(s->sw, far_serial);
     FfPlayCoin *c = p->coins;
@@ -8403,54 +8404,66 @@ hz_internal u32 fp_rolls(u64 rng, i32 first_gap, i32 second_gap, FfTownDropRoll 
 void test_ff_party_level_deaths(void) {
   local_shared FtSim *s;
   local_shared i32 mob[2];
-  local_shared u32 serial[2], before, expect;
+  local_shared u32 serial[2], before, expect, as[2], bs[2];
+  local_shared u64 seed;
+  local_shared b32 landed;
   local_shared FfTownDropRoll *rolls;
-  if (is_main_thread()) s = fp_create(3, 8, 9560);
-  lane_sync();
-  ft_run(s, 60);
+  static const u32 ks[2] = {1, 2}, ops[2] = {FF_REQ_ATTACK, FF_REQ_ATTACK};
   if (is_main_thread()) {
-    v3 at = {7014, 0, -3425};
-    test_check_true(flyff_world_height(at.x, at.z, &at.y) && !ff_town_safe(at));
-    v3 there = fp_ground_off(at, 1.0f, 4.0f);
-    mob[0] = ft_mob_resting(s, 0, fp_pos(s, 0));
-    mob[1] = -1;
-    for (u32 i = 0; i < 8 && mob[1] < 0; ++i)
-      if ((i32)i != mob[0] && ft_mob_get(s->sw, i) && ft_mob_get(s->sw, i)->state == FF_TOWN_MOB_ALIVE) mob[1] = (i32)i;
-    test_check_true(mob[0] >= 0 && mob[1] >= 0);
-    fp_mob_owed(s, mob[0], at, ft_avatar(s, 0));
-    fp_mob_owed(s, mob[1], there, ft_avatar(s, 0));
-    serial[0] = fm_mob(s, (u32)mob[0])->serial, serial[1] = fm_mob(s, (u32)mob[1])->serial;
-    fp_put(s, 0, fp_ground_off(at, -1.0f, 2.0f));
-    fp_put(s, 1, fp_ground_off(at, -1.0f, 1.0f));
-    fp_put(s, 2, fp_ground_off(there, 1.0f, 1.0f));
-    FfCharacter *c = ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfCharacter);
-    c->level = 3;
-    ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfProgress)->xp = ff_level_specs[4].xp - 2;
-    test_check_true(ft_exp_share(2, 5, 6, 3, 1, ff_level_specs[3].cap) == 1 && ft_exp_share(2, 1, 6, 1, 1, 100) == 0);
+    s = fp_create(3, 8, 9560);
     rolls = ALLOC_ARRAY(&s->a, FfTownDropRoll, 4 * (FF_MOBDROP_SPEC_COUNT + FF_MOBKIND_SPEC_COUNT + 1));
     FfTownDropRoll *wrong = rolls + 2 * (FF_MOBDROP_SPEC_COUNT + FF_MOBKIND_SPEC_COUNT + 1);
-    u64 seed = 1;
-    for (;; ++seed) {
+    for (seed = 1; seed < 4096; ++seed) {
       u32 n = fp_rolls(seed, 2, 3, rolls), m = fp_rolls(seed, 3, 3, wrong);
       b32 same = n == m;
       for (u32 i = 0; same && i < n; ++i) same = rolls[i].item == wrong[i].item && rolls[i].amount == wrong[i].amount;
       if (!same && n) break;
     }
-    ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfAvatar)->rng = seed;
+    test_check_true(seed < 4096);
     expect = fp_rolls(seed, 2, 3, rolls);
-    before = ecs_resource_get(s->sw, FfTownGround)->next_serial;
+    landed = false;
   }
   lane_sync();
-  static const u32 ks[2] = {1, 2}, ops[2] = {FF_REQ_ATTACK, FF_REQ_ATTACK};
-  local_shared u32 as[2], bs[2];
-  if (is_main_thread()) as[0] = (u32)mob[0], as[1] = (u32)mob[1], bs[0] = serial[0], bs[1] = serial[1];
-  lane_sync();
-  fp_ask_together(s, 2, ks, ops, as, bs);
   ft_run(s, 60);
+  // a killing swing can miss (AF_MISS): the pair is set up again on two more Aibatts until both land on one tick
+  for (u32 attempt = 0; attempt < 8 && !landed; ++attempt) {
+    if (is_main_thread()) {
+      v3 at = {7014, 0, -3425};
+      test_check_true(flyff_world_height(at.x, at.z, &at.y) && !ff_town_safe(at));
+      v3 there = fp_ground_off(at, 1.0f, 4.0f);
+      mob[0] = mob[1] = -1;
+      for (u32 i = 0; i < 8 && mob[1] < 0; ++i) {
+        const FfMob *m = ft_mob_get(s->sw, i);
+        if (!m || m->state != FF_TOWN_MOB_ALIVE) continue;
+        if (mob[0] < 0) mob[0] = (i32)i;
+        else mob[1] = (i32)i;
+      }
+      test_check_true(mob[0] >= 0 && mob[1] >= 0);
+      fp_mob_owed(s, mob[0], at, ft_avatar(s, 0));
+      fp_mob_owed(s, mob[1], there, ft_avatar(s, 0));
+      serial[0] = fm_mob(s, (u32)mob[0])->serial, serial[1] = fm_mob(s, (u32)mob[1])->serial;
+      as[0] = (u32)mob[0], as[1] = (u32)mob[1], bs[0] = serial[0], bs[1] = serial[1];
+      fp_put(s, 0, fp_ground_off(at, -1.0f, 2.0f));
+      fp_put(s, 1, fp_ground_off(at, -1.0f, 1.0f));
+      fp_put(s, 2, fp_ground_off(there, 1.0f, 1.0f));
+      ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfCharacter)->level = 3;
+      ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfProgress)->xp = ff_level_specs[4].xp - 2;
+      test_check_true(ft_exp_share(2, 5, 6, 3, 1, ff_level_specs[3].cap) == 1 && ft_exp_share(2, 1, 6, 1, 1, 100) == 0);
+      ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfAvatar)->rng = seed;
+      before = ecs_resource_get(s->sw, FfTownGround)->next_serial;
+    }
+    lane_sync();
+    fp_ask_together(s, 2, ks, ops, as, bs);
+    ft_run(s, 60);
+    if (is_main_thread()) {
+      const FfMob *a = fm_mob(s, (u32)mob[0]), *b = fm_mob(s, (u32)mob[1]);
+      landed = a->state != FF_TOWN_MOB_ALIVE && b->state != FF_TOWN_MOB_ALIVE &&
+               fm_brain(s, (u32)mob[0])->died_tick == fm_brain(s, (u32)mob[1])->died_tick;
+    }
+    lane_sync();
+  }
   if (is_main_thread()) {
-    const FfMob *a = fm_mob(s, (u32)mob[0]), *b = fm_mob(s, (u32)mob[1]);
-    test_check_true(a->state != FF_TOWN_MOB_ALIVE && b->state != FF_TOWN_MOB_ALIVE);
-    test_check_true(fm_brain(s, (u32)mob[0])->died_tick == fm_brain(s, (u32)mob[1])->died_tick);
+    test_check_true(landed);
     test_check_true(FT_SERVER(s, 0, FfCharacter)->level == 4 && fp_xp(s, 0) == 0 && FT_CLIENT(s, 0, FfCharacter)->level == 4);
     u32 got = 0;
     for (u32 serial_at = before + 1; serial_at <= ecs_resource_get(s->sw, FfTownGround)->next_serial; ++serial_at) {
@@ -9330,14 +9343,37 @@ void test_ff_party_chain_battle(void) {
 // main lane: party feed entries of event (b unless INT32_MIN) since from on client k's own replicated feed
 hz_internal u32 fp_heard(FtSim *s, u32 k, u32 from, u32 event, i32 b) { return fp_feed(FT_CLIENT(s, k, FfFeed), from, FF_FEED_PARTY, event, b); }
 
+// main lane: the first drop since serial from that avatar k's kill owns
+hz_internal const FfGround *fp_fresh(FtSim *s, u32 k, u32 from) {
+  const FfTownGround *ground = ecs_resource_get(s->sw, FfTownGround);
+  for (u32 serial = from + 1; serial <= ground->next_serial; ++serial) {
+    const FfGround *g = ft_ground(s->sw, serial);
+    if (g && g->mob && g->owner == ft_avatar(s, k)) return g;
+  }
+  return NULL;
+}
+
+// main lane, setup: a point at height y two places 32 m apart along x share, near the town's revival point
+hz_internal b32 fp_flat_pair(v3 *near, v3 *far) {
+  for (i32 dz = 0; dz < 64; ++dz)
+    for (i32 dx = -64; dx < 64; ++dx) {
+      v3 a = {6972.0f + (f32)dx, 0, -3337.0f - (f32)dz}, b = {a.x + 32.0f, 0, a.z};
+      if (!flyff_world_height(a.x, a.z, &a.y) || !flyff_world_height(b.x, b.z, &b.y) || a.y != b.y) continue;
+      *near = a, *far = b;
+      return true;
+    }
+  return false;
+}
+
 // one session of two networked clients, every step a client's request and every result checked on both clients'
-// replicated state: A invites, B sees the invite and accepts; a kill with B at hand pays each the party share and the
-// party its EXP; B's pick of A's Penya splits at 10 m and not at 32 m; B takes A's fresh drop inside its seven seconds;
-// B leaves, the party of one is gone for both, and A's next fresh drop is B's to wait for again
+// replicated state: A invites, B sees the invite and accepts; a kill with B at hand pays each the party share and
+// the party its EXP; B's pick of A's Penya splits at 10 m and, with A exactly 32 m off, not at all
+// (MoverEquip.cpp:2327-2365, a literal 32.0f under Mover.cpp:6039-6044's strict <); B takes A's fresh drop inside
+// its seven seconds; B leaves, the party of one is gone for both, and A's next fresh drop is B's to wait for again
 void test_ff_party_session(void) {
   local_shared FtSim *s;
-  local_shared u32 sa, sb, f[2], serial;
-  local_shared i32 penya;
+  local_shared u32 sa, sb, f[2], serial, item, from;
+  local_shared i32 penya[2], amount, had;
   local_shared FpGold g;
   if (is_main_thread()) s = fp_create(2, 8, 9530);
   lane_sync();
@@ -9359,23 +9395,52 @@ void test_ff_party_session(void) {
   if (is_main_thread()) {
     test_check_true(g.gain[0] == 3 + (g.lucky == 0) && g.gain[1] == 3 + (g.lucky == 1) && g.told[0] == g.gain[0]);
     test_check_true(g.told[1] == g.gain[1] && g.rng_kept);
+    from = ecs_resource_get(s->sw, FfTownGround)->next_serial;
   }
-  lane_sync();
-  fp_gold_split(s, FF_PARTY_LOOT_RANGE, 0, &g);
-  if (is_main_thread()) test_check_true(g.gain[0] == 0 && g.gain[1] == 7 && g.told[1] == 7);
   lane_sync();
   fp_kill(s, 0);
   if (is_main_thread()) {
-    const FfGround *d = ft_ground_owned(s->sw, ft_avatar(s, 0));
-    test_check_true(d && d->mob && ft_ground(s->c[1].w, d->serial));
-    serial = d->serial, penya = FT_SERVER(s, 0, FfPurse)->penya + FT_SERVER(s, 1, FfPurse)->penya;
+    const FfGround *d = fp_fresh(s, 0, from);
+    test_check_true(d && !d->item);
+    serial = d->serial;
+    ft_ground_mut(s, serial)->amount = 7;  // setup: the odd pile of the 10 m split
+    v3 near, far;
+    test_check_true(fp_flat_pair(&near, &far));
+    ft_ground_mut(s, serial)->pos = far;
+    fp_put(s, 1, far), fp_put(s, 0, near);
+    test_check_true(v3_distancesq(fp_pos(s, 0), fp_pos(s, 1)) == 1024.0f);
+    for (u32 k = 0; k < 2; ++k) penya[k] = FT_SERVER(s, k, FfPurse)->penya, f[k] = FT_SERVER(s, k, FfFeed)->seq;
+  }
+  lane_sync();
+  ft_ask(s, 1, FF_REQ_PICKUP, serial, 0, 0, 0);
+  if (is_main_thread()) {
+    test_check_true(!ft_ground(s->sw, serial) && fp_feed_of(s, 1)->refused == 0);
+    test_check_true(v3_distancesq(fp_pos(s, 0), fp_pos(s, 1)) == 1024.0f);
+    test_check_true(FT_SERVER(s, 0, FfPurse)->penya == penya[0] && FT_SERVER(s, 1, FfPurse)->penya == penya[1] + 7);
+    test_check_true(FT_CLIENT(s, 0, FfPurse)->penya == penya[0] && FT_CLIENT(s, 1, FfPurse)->penya == penya[1] + 7);
+    test_check_true(fm_feed_sum(fp_feed_of(s, 1), f[1], FF_FEED_PENYA) == 7 &&
+                    fm_feed_count(fp_feed_of(s, 0), f[0], FF_FEED_PENYA) == 0);
+    fp_put(s, 0, fp_ground_off(fp_pos(s, 1), -1.0f, 2.0f));
+    from = ecs_resource_get(s->sw, FfTownGround)->next_serial;
+  }
+  lane_sync();
+  fp_kill(s, 0);
+  if (is_main_thread()) {
+    const FfGround *d = fp_fresh(s, 0, from);
+    test_check_true(d && ft_ground(s->c[1].w, d->serial));
+    serial = d->serial, item = d->item, amount = d->amount;
+    penya[0] = FT_SERVER(s, 0, FfPurse)->penya, penya[1] = FT_SERVER(s, 1, FfPurse)->penya;
+    had = item ? ft_bag_count(FT_SERVER(s, 1, FfPurse), item) : 0;
     fp_put(s, 1, d->pos);
   }
   lane_sync();
   fp_pickup_aged(s, 1, serial, 1);
   if (is_main_thread()) {
     test_check_true(fp_feed_of(s, 1)->refused == 0 && !ft_ground(s->sw, serial) && !ft_ground(s->c[1].w, serial));
-    test_check_true(FT_CLIENT(s, 0, FfPurse)->penya + FT_CLIENT(s, 1, FfPurse)->penya >= penya);
+    if (item) test_check_true(ft_bag_count(FT_CLIENT(s, 1, FfPurse), item) == had + amount);
+    else
+      test_check_true(FT_CLIENT(s, 0, FfPurse)->penya + FT_CLIENT(s, 1, FfPurse)->penya ==
+                      penya[0] + penya[1] + amount);
     f[0] = FT_CLIENT(s, 0, FfFeed)->seq, f[1] = FT_CLIENT(s, 1, FfFeed)->seq;
   }
   lane_sync();
@@ -9383,20 +9448,22 @@ void test_ff_party_session(void) {
   if (is_main_thread()) {
     test_check_true(fp_rows(s) == 0 && FP_SHOWS(s, 0, NULL) && FP_SHOWS(s, 1, NULL));
     test_check_true(fp_heard(s, 0, f[0], FF_PARTY_DESTROY, 0) == 1 && fp_heard(s, 1, f[1], FF_PARTY_EXIT, 0) == 1);
+    from = ecs_resource_get(s->sw, FfTownGround)->next_serial;
   }
   lane_sync();
   fp_kill(s, 0);
   if (is_main_thread()) {
-    const FfGround *d = ft_ground_owned(s->sw, ft_avatar(s, 0));
-    test_check_true(d && d->mob);
-    serial = d->serial, penya = FT_SERVER(s, 1, FfPurse)->penya;
+    const FfGround *d = fp_fresh(s, 0, from);
+    test_check_true(d != NULL);
+    serial = d->serial, penya[1] = FT_SERVER(s, 1, FfPurse)->penya;
     fp_put(s, 1, d->pos);
   }
   lane_sync();
   fp_pickup_aged(s, 1, serial, 1);
   if (is_main_thread()) {
     test_check_true(fp_feed_of(s, 1)->refused == FF_TID_PRIORITY && FT_CLIENT(s, 1, FfFeed)->refused == FF_TID_PRIORITY);
-    test_check_true(ft_ground(s->sw, serial) && ft_ground(s->c[1].w, serial) && FT_CLIENT(s, 1, FfPurse)->penya == penya);
+    test_check_true(ft_ground(s->sw, serial) && ft_ground(s->c[1].w, serial) &&
+                    FT_CLIENT(s, 1, FfPurse)->penya == penya[1]);
     ft_destroy(s);
   }
   lane_sync();
@@ -11915,26 +11982,28 @@ hz_internal f32 fw_land(f32 x, f32 z) {
   return 0;
 }
 
-// a respawned item's height at three Flaris points, each against a value that does not come from ff_town_item_rest
-// (GetUnderHeight then AddObj's land clamp, WorldIntersect.cpp:283-320, World.cpp:405-438): an empty land cell where
-// the bilinear land and the cell's walking triangle differ by over a metre takes the bilinear land; the river bridge's
-// deck over the 95 m bed holds it at the deck the stride tests stand on; a model face buried under the land is met first
-// and clamped up to the land
+// a respawned item's height at three Flaris points, each against a value that does not come from ff_town_item_rest,
+// from a row height metres off it: the row's y is only the drop's origin, one above (Respawn.cpp:597-601), then
+// GetUnderHeight and AddObj's land clamp (WorldIntersect.cpp:283-320, World.cpp:405-438). An empty land cell where the
+// bilinear land and the cell's walking triangle differ by over a metre takes the bilinear land; the river bridge's deck
+// over the 95 m bed holds it at the deck the stride tests stand on; a model face buried under the land is met first and
+// clamped up to the land
 void test_ff_town_item_rest_heights(void) {
   if (is_main_thread()) {
     f32 land = fw_land(5747, -3189), tri = 0, y = 0;
     test_check_true(flyff_world_height(5747, -3189, &tri) && m_absf(land - tri) > 1);
-    test_check_true(!ff_collision_under((v3){5747, land + 1, -3189}, FF_COLL_SERVER, &y));
-    FfItemSpawnSpec g = {.y = land};
+    FfItemSpawnSpec g = {.y = land + 6};
+    test_check_true(!ff_collision_under((v3){5747, g.y + 1, -3189}, FF_COLL_SERVER, &y));
     i32 open[2] = {5747, 3189}, deck[2] = {7066, 3244}, buried[2] = {5803, 3201};
     v3 rest = ff_town_item_rest(&g, open);
     test_check_true(rest.x == 5747 && rest.z == -3189 && m_absf(rest.y - land) < 1e-4f);
-    g.y = 101.0558f;
+    g.y = 104;
+    test_check_true(m_absf(fw_land(7066, -3244) - 95) < .5f);
     rest = ff_town_item_rest(&g, deck);
-    test_check_true(m_absf(fw_land(7066, -3244) - 95) < .5f && m_absf(rest.y - 101.0558f) < .01f);
+    test_check_true(m_absf(rest.y - 101.0558f) < .01f);
     land = fw_land(5803, -3201);
-    test_check_true(ff_collision_under((v3){5803, land + 1, -3201}, FF_COLL_SERVER, &y) && y < land - 1);
-    g.y = land;
+    g.y = land + 3;
+    test_check_true(ff_collision_under((v3){5803, g.y + 1, -3201}, FF_COLL_SERVER, &y) && y < land - 1);
     rest = ff_town_item_rest(&g, buried);
     test_check_true(m_absf(rest.y - land) < 1e-4f);
   }
@@ -12010,7 +12079,7 @@ void test_ff_town_reversed_box_prediction(void) {
 // fills and an invented character are refused, and nothing changes
 void test_ff_town_bank_event_npc(void) {
   local_shared FtSim *s;
-  local_shared u32 helper, bank;
+  local_shared u32 helper, bank, plain;
   if (is_main_thread()) {
     s = ft_create(NULL);
     ft_client_open(s, 0, 3103u, 0x3103ull);
@@ -12020,10 +12089,17 @@ void test_ff_town_bank_event_npc(void) {
   if (is_main_thread()) {
     v3 at = FT_SERVER(s, 0, FfBody)->pos;
     for (u32 i = 0; i < FF_NPC_COUNT; ++i) test_check_true(!ff_town_npc_close(s->sw, i, FF_MMI_BANKING, at));
-    test_check_true(!ff_town_event_npc(s->sw, "MaFl_Bank_Event", at));
-    helper = FF_NPC_COUNT, bank = FF_NPC_COUNT + 1;
+    test_check_true(!ff_town_event_npc(s->sw, "MaFl_Bank_Event", at) &&
+                    ecs_resource_get(s->sw, FfTownEventNpcs)->count == 0);
+    helper = FF_NPC_COUNT, bank = FF_NPC_COUNT + 1, plain = FF_NPC_COUNT + 2;
     test_check_true(ff_town_event_npc(s->sw, "MaFl_Helper", v3_add(at, (v3){2, 0, 0})));
     test_check_true(ff_town_event_npc(s->sw, "MaFl_InstantBank", v3_add(at, (v3){0, 0, 2})));
+    // a character.inc character with no menu at all (MaFl_Karin, character.inc:7493-7509) is still one
+    test_check_true(ff_town_event_npc(s->sw, "MaFl_Karin", v3_add(at, (v3){-2, 0, 0})));
+    test_check_true(!ff_town_npc_close(s->sw, plain, FF_MMI_BANKING, at) &&
+                    !ff_town_npc_close(s->sw, plain, FF_MMI_TRADE, at));
+    test_check_true(!ff_town_event_npc(s->sw, "MaFl_Bank_Event", at) &&
+                    ecs_resource_get(s->sw, FfTownEventNpcs)->count == 3);
     test_check_true(ff_town_npc_close(s->sw, helper, FF_MMI_NPC_BUFF, at) && !ff_town_npc_close(s->sw, helper, FF_MMI_BANKING, at));
     test_check_true(ff_town_npc_close(s->sw, bank, FF_MMI_BANKING, at) && !ff_town_npc_close(s->sw, bank, FF_MMI_NPC_BUFF, at));
     ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfPurse)->penya = 100;
@@ -12031,7 +12107,8 @@ void test_ff_town_bank_event_npc(void) {
   lane_sync();
   ft_run(s, 10);
   ft_pin_refused(s, 0, FF_REQ_BANK_OPEN, helper, 0, FF_TID_RANGE);
-  ft_pin_refused(s, 0, FF_REQ_BANK_OPEN, bank + 1, 0, FF_TID_RANGE);
+  ft_pin_refused(s, 0, FF_REQ_BANK_OPEN, plain, 0, FF_TID_RANGE);
+  ft_pin_refused(s, 0, FF_REQ_BANK_OPEN, plain + 1, 0, FF_TID_RANGE);
   ft_bank_refused(s, 0, FF_REQ_BANK_PENYA, helper, 0, 1, 0, FF_TID_BANK_CLOSED);
   ft_pin_ask(s, 0, FF_REQ_BANK_OPEN, bank, 0);
   if (is_main_thread()) ft_bank_open_is(s, 0, bank + 1);
@@ -12040,6 +12117,44 @@ void test_ff_town_bank_event_npc(void) {
   if (is_main_thread()) {
     test_check_true(FT_SERVER(s, 0, FfBank)->penya[0] == 1 && FT_CLIENT(s, 0, FfBank)->penya[0] == 1);
     test_check_true(FT_SERVER(s, 0, FfPurse)->penya == 99 && FT_CLIENT(s, 0, FfPurse)->penya == 99);
+    ft_destroy(s);
+  }
+  lane_sync();
+}
+
+// the client's own pickup gate counts a replicated drop's age as the server does, whole ticks since its drop_tick,
+// unsigned: a pile that fell 256 ticks before the tick counter wrapped is live at age 0, through the wrap and at
+// exactly 10,800, and gone at 10,801 (CItem::Process's strict >, Item.cpp:550-555); the server keeps it meanwhile
+void test_ff_town_client_expiry_wrap(void) {
+  local_shared FtSim *s;
+  local_shared u32 serial;
+  if (is_main_thread()) {
+    s = ft_create(NULL);
+    ft_client_open(s, 0, 3104u, 0x3104ull);
+  }
+  lane_sync();
+  ft_run(s, 60);
+  if (is_main_thread()) {
+    serial = ft_drop(s, (FfGround){.amount = 5, .pos = FT_SERVER(s, 0, FfBody)->pos});
+    ft_ground_mut(s, serial)->drop_tick = 0xffffff00u;  // setup: it fell 256 ticks before the wrap
+  }
+  lane_sync();
+  ft_run(s, 30);
+  if (is_main_thread()) {
+    const FfGround *seen = ft_ground(s->c[0].w, serial);
+    test_check_true(ft_ground(s->sw, serial) && seen && seen->drop_tick == 0xffffff00u);
+    static const u32 ages[5] = {0, 256, 10800, 10801, 20000};
+    for (u32 n = 0; n < 5; ++n) {
+      TempAllocator ta = tctx_temp_allocator_begin(NULL);
+      FfPlay *p = ALLOC(&ta.allocator, FfPlay);
+      *p = (FfPlay){.hp = 1, .remote = true, .allocator = &ta.allocator, .server_tick = 0xffffff00u + ages[n]};
+      p->position = seen->pos;
+      ff_town_client_ground(s->c[0].w, p, &s->c[0].view.said.feed);
+      FfPlayCoin *c = p->coins;
+      b32 live = ages[n] <= 10800;
+      test_check_true(c && c->serial == serial && ff_play_coin_live(p, c) == live && ff_play_pickup(p) == live);
+      tctx_temp_allocator_end(ta);
+    }
     ft_destroy(s);
   }
   lane_sync();
