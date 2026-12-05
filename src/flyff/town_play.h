@@ -86,6 +86,7 @@ static void ff_town_client_input(FfTownSeen *view, FfTownAsks *asks, FfInput *in
   in->keys = view->keys | (view->jump ? FF_KEY_JUMP : 0) | (view->clear ? FF_KEY_CLEAR : 0);
   in->dest = view->dest;
   in->click = view->click;
+  in->walk_count = view->walk_count;
   view->jump = view->clear = false;
   ff_town_ask_send(asks, in, view->said.feed.ack);
 }

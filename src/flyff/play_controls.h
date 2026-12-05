@@ -141,9 +141,9 @@ static void ff_town_character(FlyffRuntime *s, const FfCharacter *c, const FfPro
 
 // what the buff window shows: the server's rows at its tick in network play, the solo list otherwise
 static FfTownBuffView ff_town_buffs_shown(FlyffRuntime *s) {
-  if (!s->net) return ff_build_buff_view(&s->build.buffs);
+  if (!s->client) return ff_build_buff_view(&s->build.buffs);
   f32 fraction;
-  return ff_town_buff_view(&s->seen.said.buffs, netcode_client_server_tick(netcode_client(s->net), &fraction));
+  return ff_town_buff_view(&s->seen.said.buffs, netcode_client_server_tick(s->client, &fraction));
 }
 
 // main lane: this machine's guest key from its store (IndexedDB in a browser). A missing one is made from the OS's
@@ -210,7 +210,7 @@ static b32 ff_town_predicted(FlyffRuntime *s, FfMotion *m) {
 
 // main lane, before the netcode samples input: the owned avatar's input, then what the server says it holds
 static void ff_town_client(FlyffRuntime *s) {
-  if (!s->net) return;
+  if (!s->client) return;
   for (u32 i = 0; i < s->play.picked_count; ++i) {
     u32 request = ff_town_ask(&s->asks, FF_REQ_PICKUP, s->play.picked[i], 0, 0, 0);
     for (FfPlayCoin *c = s->play.coins; c; c = c->next)
@@ -231,7 +231,8 @@ static void ff_town_client(FlyffRuntime *s) {
       }
   }
   FfSession session;
-  if (!own && ff_town_read_session(s->ecs, waiting, netcode_client(s->net), &session)) ff_town_waiting(s, waiting, &session);
+  if (!own && ff_town_read_session(s->ecs, waiting, s->client, &session)) ff_town_waiting(s, waiting, &session);
+  if (s->seen.own != own) s->seen.joined = false;
   s->seen.own = own;
   if (!own) return;
   FfInput *in = ecs_component_get_mut(s->ecs, own, FfInput);
@@ -240,7 +241,7 @@ static void ff_town_client(FlyffRuntime *s) {
   if (!in || !body || !ghost) return;
   // what the server holds of the avatar comes from its newest snapshot, which the predicted entity takes only when a
   // rollback restores it
-  if (!ff_town_read_avatar(netcode_client(s->net), ghost->id, &s->seen)) return;
+  if (!ff_town_read_avatar(s->client, ghost->id, &s->seen)) return;
   const FfPurse *purse = &s->seen.said.purse;
   const FfBank *bank = &s->seen.said.bank;
   const FfGear *gear = &s->seen.said.gear;
@@ -251,6 +252,8 @@ static void ff_town_client(FlyffRuntime *s) {
   if (!s->seen.joined) {
     // a returning character stands where it left, facing the way it faced, the camera behind it
     s->seen.joined = true;
+    s->seen.walk_count = s->seen.said.stride.walk_count;
+    s->seen.walk_key = false;
     s->focus = s->play.position = body->pos;
     s->seen.feed_seq = feed->seq;
     s->seen.swings_seen = s->seen.said.stride.swings;
@@ -266,9 +269,9 @@ static void ff_town_client(FlyffRuntime *s) {
   ff_town_client_combat(&s->seen, &s->asks, &s->play, &s->interact);
   if (ff_town_client_bank(&s->seen, &s->asks, body->pos, s->items.bank_closing)) ff_item_ui_moved(&s->items, &s->applets);
   s->items.bank_closing = false;
-  ff_town_client_input(&s->seen, &s->asks, in, netcode_client_input_tick(netcode_client(s->net)));
+  ff_town_client_input(&s->seen, &s->asks, in, netcode_client_input_tick(s->client));
   f32 fraction = 0;
-  s->play.server_time = (f32)netcode_client_server_tick(netcode_client(s->net), &fraction) / 60.0f;
+  s->play.server_time = (f32)netcode_client_server_tick(s->client, &fraction) / 60.0f;
   // the server's item cast as its gauge fills: the time since it began over dwSkillReadyType (MoverRender.cpp:1997-2003)
   const FfCast *cast = &s->seen.said.cast;
   const FfItemProp *casting = cast->slot ? ff_item_prop(cast->item) : NULL;
@@ -365,7 +368,7 @@ static void ff_play_start_session(FlyffRuntime *s, b32 assist) {
   s->play.sex = FF_SEX_MALE;
   s->play.on_cue = ff_game_cue;
   s->play.cue_context = s;
-  s->play.remote = s->net != NULL;
+  s->play.remote = s->client != NULL;
   s->play.line_blocked = ff_play_line_blocked;
   s->play.pose_at = ff_model_seek;
   s->focus = ff_play_start;
@@ -382,7 +385,7 @@ static void ff_play_start_session(FlyffRuntime *s, b32 assist) {
   s->asks = (FfTownAsks){0};
   s->seen = (FfTownSeen){0};
   ff_item_ui_start(&s->items, &s->asks);
-  ff_party_ui_start(&s->party, &s->allocator, s->net != NULL);
+  ff_party_ui_start(&s->party, &s->allocator, s->client != NULL);
   s->town.asks = &s->asks;
   s->build = (FfBuild){.asks = &s->asks};
   ff_quests_init(&s->quests, (FfQuestHost){s, ff_qh_level, ff_qh_job, ff_qh_sex, ff_qh_gold, ff_qh_exp_percent, ff_qh_item_count,
@@ -470,7 +473,7 @@ static void ff_world_press(void *ctx, u32 key) {
   InputSystem *in = &s->input;
   AppMemory *memory = f->memory;
   // the training class switch is local play only: the server owns a network character's job
-  if (key == KEY_F10 && !s->net) s->hud.confirm_reset = !s->hud.confirm_reset;
+  if (key == KEY_F10 && !s->client) s->hud.confirm_reset = !s->hud.confirm_reset;
   if (key == KEY_ESCAPE) {
     s->hud.confirm_reset = false;
     ff_play_escape(p, &s->interact, &s->motion);
@@ -481,7 +484,7 @@ static void ff_world_press(void *ctx, u32 key) {
       ff_equipment_release(s->ecs,s->assets,&s->equipped);
       ff_play_destroy(p,s->ecs,s->assets);
       ff_play_start_session(s,assist);
-    } else if (p->hp <= 0 && !s->net) {
+    } else if (p->hp <= 0 && !s->client) {
       ff_play_revive(p);
       s->focus = ff_play_revival;
       flyff_world_height(s->focus.x,s->focus.z,&s->focus.y);
@@ -572,9 +575,14 @@ static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_ov
   // network play: the frame's clicks and steps start from the mover the netcode predicts, and what they set becomes
   // the input
   FfMotion predicted;
-  b32 net_motion = s->net && ff_town_predicted(s, &predicted);
+  b32 net_motion = s->client && s->seen.joined && ff_town_predicted(s, &predicted);
   if (net_motion) {
     s->motion = predicted;
+    u32 pending = s->seen.walk_count - predicted.walk_count;
+    s->motion.walk ^= pending & 1u;
+    if (pending && !(s->seen.keys & FF_KEY_DEST)) s->motion.has_dest = false;
+    s->motion.walk_count = s->seen.walk_count;
+    s->motion.walk_key = s->seen.walk_key;
     s->focus = predicted.pos;
   }
   for (u32 i=0; i<KEY_MAX; i++) {
@@ -627,7 +635,7 @@ static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_ov
     // the revival window's Lodestar button: PACKETTYPE_REVIVAL_TO_LODESTAR (WndField.cpp:12268-12270)
     if (s->hud.revive) {
       s->hud.revive = false;
-      if (s->net && p->hp <= 0) ff_town_ask(&s->asks, FF_REQ_REVIVE, 0, 0, 0, 0);
+      if (s->client && p->hp <= 0) ff_town_ask(&s->asks, FF_REQ_REVIVE, 0, 0, 0, 0);
     }
   }
   b32 wasd = w || back || left || right, dragging = s->keys.down[MOUSE_RIGHT];
@@ -637,7 +645,7 @@ static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_ov
     s->queued.clear = false;
     // with no server a skill request is accepted before the next step, the earliest OnUseSkill could land; with one,
     // when the server starts its swing (ff_town_client)
-    if (!s->net) ff_interact_accept(&s->interact, p);
+    if (!s->client) ff_interact_accept(&s->interact, p);
     ff_play_hud_step(&s->hud, p);
     if (ff_play_step(p, &s->interact, &s->motion, input, s->keys.down[MOUSE_LEFT], ff_player_spec.speed,
                      &ff_motion_world, s->ecs, s->assets))
@@ -658,8 +666,10 @@ static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_ov
       ++s->seen.click;
       s->seen.dest = s->motion.dest;
     }
+    s->seen.walk_key = s->motion.walk_key;
+    if (p->hp > 0) s->seen.walk_count = s->motion.walk_count;
     s->seen.keys = (w ? FF_KEY_AHEAD : 0) | (back ? FF_KEY_BACK : 0) | (left ? FF_KEY_LEFT : 0) |
-                   (right ? FF_KEY_RIGHT : 0) | (input.walk ? FF_KEY_WALK : 0) | (input.jump ? FF_KEY_JUMP : 0) |
+                   (right ? FF_KEY_RIGHT : 0) | (input.jump ? FF_KEY_JUMP : 0) |
                    (s->hud.confirm_reset ? FF_KEY_LOCKED : 0) | (p->chain && p->next_action < 0 ? FF_KEY_CHAIN : 0) |
                    (s->motion.has_dest ? FF_KEY_DEST : 0);
     s->motion = predicted;
@@ -676,9 +686,9 @@ static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_ov
     b32 shift = in->buttons[KEY_LEFT_SHIFT].is_pressed || in->buttons[KEY_RIGHT_SHIFT].is_pressed;
     for (i32 i=0; i<4; i++) {
       if (!shift || !in->buttons[KEY_1+i].pressed_this_frame) continue;
-      if (s->net && p->hp > 0 && p->stat_points > 0)
+      if (s->client && p->hp > 0 && p->stat_points > 0)
         ff_town_ask(&s->asks, FF_REQ_STATS, i == 0, i == 1, i == 2, i == 3);
-      else if (!s->net) ff_play_allocate(p,i);
+      else if (!s->client) ff_play_allocate(p,i);
     }
   }
 }

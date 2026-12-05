@@ -169,6 +169,8 @@ typedef struct FtPacket {
 typedef struct FtClient {
   EcsWorld *w;
   NetcodeClient *cl;
+  FlyffRuntime *player;
+  AppMemory *frame;
   u32 conn, client_id;
   EcsEntity conn_entity;
   b32 up, joining;
@@ -393,7 +395,10 @@ hz_internal void ft_client_frame(FtSim *s, u32 k) {
       c->input_tick = tick;
       ff_town_ask_send(&c->asks, ecs_component_get_mut(c->w, waiting, FfInput), 0);
     }
-    if (own && ff_town_read_avatar(c->cl, ecs_component_get(c->w, own, NetGhost)->id, &c->view)) {
+    if (c->player) {
+      ff_play_frame(c->player,c->frame);
+      c->frame->input_events.len = 0;
+    } else if (own && ff_town_read_avatar(c->cl, ecs_component_get(c->w, own, NetGhost)->id, &c->view)) {
       FfInput *in = ecs_component_get_mut(c->w, own, FfInput);
       const FfFeed *feed = &c->view.said.feed;
       // as ff_town_client: a revival stands the character where the server put it
@@ -11673,3 +11678,5 @@ void test_ff_town_reversed_box_prediction(void) {
   }
   lane_sync();
 }
+
+#include "ff_click_wire_tests.inc"

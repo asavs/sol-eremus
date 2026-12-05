@@ -638,6 +638,8 @@ typedef struct FfTownSeen {
   b32 session_shown; // why the server refused the session is on the HUD
   EcsEntity own;     // the avatar this client predicts, 0 before it plays
   u32 keys, click;   // the movement FfInput carries: FF_KEY_* levels and the destinations set so far
+  u32 walk_count;
+  b32 walk_key;
   v3 dest;
   b32 jump, clear;   // a Space press or a ClearDest since the last input tick
   u32 attack_request, swings_seen, contacts_seen;
@@ -1313,7 +1315,7 @@ static FfMotion ff_town_motion(const FfBody *b, const FfStride *t) {
                     .turn = t->turn, .ground = t->ground, .walk = (t->flags & FF_STRIDE_WALK) != 0,
                     .has_dest = (t->flags & FF_STRIDE_DEST) != 0, .dest_x = (t->flags & FF_STRIDE_DEST_X) != 0,
                     .dest_z = (t->flags & FF_STRIDE_DEST_Z) != 0, .jump_latch = (t->flags & FF_STRIDE_LATCH) != 0,
-                    .locked = (t->flags & FF_STRIDE_LOCKED) != 0, .walk_key = (t->flags & FF_STRIDE_WALK_KEY) != 0};
+                    .locked = (t->flags & FF_STRIDE_LOCKED) != 0, .walk_count = t->walk_count};
 }
 
 static void ff_town_motion_keep(FfBody *b, FfStride *t, const FfMotion *m) {
@@ -1321,10 +1323,11 @@ static void ff_town_motion_keep(FfBody *b, FfStride *t, const FfMotion *m) {
   b->yaw = ff_motion_heading(m);
   t->dest = m->dest, t->angle = m->angle, t->vy = m->vy, t->move = m->move, t->jump = m->jump, t->turn = m->turn;
   t->ground = m->ground;
+  t->walk_count = m->walk_count;
   t->flags = (t->flags & (FF_STRIDE_SWING | FF_STRIDE_SWING_END | FF_STRIDE_SWING_SKILL)) |
              (m->walk ? FF_STRIDE_WALK : 0) | (m->has_dest ? FF_STRIDE_DEST : 0) | (m->dest_x ? FF_STRIDE_DEST_X : 0) |
              (m->dest_z ? FF_STRIDE_DEST_Z : 0) | (m->jump_latch ? FF_STRIDE_LATCH : 0) |
-             (m->locked ? FF_STRIDE_LOCKED : 0) | (m->walk_key ? FF_STRIDE_WALK_KEY : 0);
+             (m->locked ? FF_STRIDE_LOCKED : 0);
 }
 
 static FfSwing ff_town_swing_of(const FfStride *t) {
@@ -1369,6 +1372,7 @@ static void ff_town_swing_begin(FfStride *t, v3 at, v3 to, const FfMotionDef *cl
 // a REPLACE: standing still on the ground at the new place, nothing swung or followed
 static void ff_town_stand(FfStride *t) {
   FfStride stand = {.angle = t->angle, .ground = 1, .flags = t->flags & FF_STRIDE_WALK, .click = t->click,
+                    .walk_count = t->walk_count,
                     .swings = t->swings, .contacts = t->contacts, .releases = t->releases};
   mem_cpy(stand.started_clip, t->started_clip, sizeof stand.started_clip);
   mem_cpy(stand.started_speed, t->started_speed, sizeof stand.started_speed);
@@ -1418,7 +1422,13 @@ ecs_system(ff_town_stride, EcsIn(FfInput), EcsInOut(FfBody), EcsInOut(FfStride),
     FfMotion m = ff_town_motion(b, t);
     FfSwing w = ff_town_swing_of(t);
     // a dead mover's action state refuses every move message (OBJSTA_DEAD, ActionMoverMsg.cpp ~963)
-    u32 held = ecs_sys_get_component(FfCharacter, i)->hp > 0 ? in->keys : 0;
+    b32 alive = ecs_sys_get_component(FfCharacter, i)->hp > 0;
+    u32 held = alive ? in->keys : 0;
+    u32 walks = in->walk_count - m.walk_count;
+    if (walks && walks < 0x80000000u) {
+      m.walk_count = in->walk_count;
+      if (alive && (walks & 1u)) m.walk = !m.walk;
+    }
     if (!(held & FF_KEY_DEST)) {
       if (m.has_dest && m.jump == FF_JUMP_NONE) m.move = FF_MOVE_STAND;
       m.has_dest = false;
@@ -1427,7 +1437,7 @@ ecs_system(ff_town_stride, EcsIn(FfInput), EcsInOut(FfBody), EcsInOut(FfStride),
       ff_motion_set_dest(&m, in->dest);
     }
     FfMotionInput keys = ff_motion_keys(held & FF_KEY_AHEAD, held & FF_KEY_BACK, held & FF_KEY_LEFT,
-                                        held & FF_KEY_RIGHT, held & FF_KEY_WALK, held & FF_KEY_JUMP);
+                                        held & FF_KEY_RIGHT, false, held & FF_KEY_JUMP);
     keys.clear = (held & FF_KEY_CLEAR) != 0;
     const FfBuffs *buffs = ecs_sys_get_component(FfBuffs, i);
     f32 speed = ff_town_run_speed(buffs);
