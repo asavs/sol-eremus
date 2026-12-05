@@ -751,6 +751,12 @@ static b32 ff_town_hand_id(u32 item) {
 
 static b32 ff_town_gear_hand(const FfGear *gear) { return ff_town_hand_id(gear->item[FF_PARTS_RWEAPON]); }
 
+// GetActiveHandItemProp on the server (Mover.cpp:2949-2953): the right hand's row, II_WEA_HAN_HAND's when it is empty
+static const FfItemProp *ff_town_hold(const FfGear *gear) {
+  const FfItemProp *p = ff_item_prop(gear->item[FF_PARTS_RWEAPON]);
+  return p ? p : ff_item_prop(FF_II_WEA_HAN_HAND);
+}
+
 // the bonus's right hand as the combat formulas read it
 static FfHand ff_town_hand(const FfItemsBonus *b) {
   return (FfHand){.weapon_type = b->weapon_type, .add_skill_min = b->add_skill_min, .add_skill_max = b->add_skill_max,
@@ -775,15 +781,12 @@ static FfFighter ff_town_gear_fighter(const FfCharacter *c, const FfProgress *g,
 }
 
 
-// the pools against their maxima: a level reached refills them (ff_play_gain), otherwise they only clamp
-static void ff_town_pools(FfCharacter *c, FfProgress *g, const FfGear *gear, const FfBuffs *buffs, b32 refill) {
+// the pools filled to their maxima, as a level reached fills them (AddExperience, MoverParam.cpp:1414-1418); a
+// maximum that drops leaves the currents where they are (ff_town_max_hp)
+static void ff_town_pools(FfCharacter *c, FfProgress *g, const FfGear *gear, const FfBuffs *buffs) {
   FfFighter f = ff_town_gear_fighter(c, g, gear, buffs);
-  i32 hp, mp, fp;
-  ff_combat_max_pools(&f, &hp, &mp, &fp);
-  c->max_hp = hp;
-  c->hp = refill ? hp : MIN(c->hp, hp);
-  g->mp = refill ? mp : MIN(g->mp, mp);
-  g->fp = refill ? fp : MIN(g->fp, fp);
+  ff_combat_max_pools(&f, &c->max_hp, &g->mp, &g->fp);
+  c->hp = c->max_hp;
 }
 
 // GetMaxHitPoint with the hit points left where they are: SetDestParam and ResetDestParam never write them
@@ -822,7 +825,7 @@ static void ff_town_new(FfTownSave *s) {
     const FfItemProp *b = ff_item_prop(ff_item_id((CString)bag[i].symbol));
     if (b) ff_slots_add(ff_town_bag(&s->purse), b->id, bag[i].count, (i32)b->endurance);
   }
-  ff_town_pools(&s->character, &s->progress, &s->gear, &s->buffs, true);
+  ff_town_pools(&s->character, &s->progress, &s->gear, &s->buffs);
 }
 
 // ---------- the mobs ----------
@@ -1514,8 +1517,10 @@ static u32 ff_town_attack(FfTownCtx *x, u32 slot, u32 serial, u32 skill, u32 use
   // a dead mover is in an action state, which refuses OBJMSG_ATKn (ActionMoverMsg.cpp:600-601); reach is the full 3D
   // distance (Obj.cpp:794-815)
   if (c->hp <= 0) return job ? FF_TOWN_IGNORED : FF_TID_INVALID;
-  // these skills' dwLinkKind is NULL_ID: any held weapon passes (MoverSkill.cpp:562-567); a basic swing needs a hand
-  // this port resolves
+  // these skills' dwLinkKind is NULL_ID: any held weapon kind passes (MoverSkill.cpp:562-567), but a skill naming a
+  // dwHanded takes only a held item of that hold, the empty hand's NULL_ID refused too (:600-619; Mover.cpp:2949-2953);
+  // a basic swing needs a hand this port resolves
+  if (job && job->handed >= 0 && ff_town_hold(x->p.gear)->handed != job->handed) return FF_TID_WRONGITEM;
   if (!job && !ff_town_gear_hand(x->p.gear)) return FF_TID_HAND;
   // below dwReqDisLV DoUseSkill refuses without a word (MoverSkill.cpp:631-632); short of the dwReSkill1 prerequisite's
   // rank it sends the raw text "SkillLevel1 " (:638-646)
@@ -1633,10 +1638,10 @@ static void ff_town_arrive(FfTownCtx *x) {
 // (:1786) and takes the whole bar or none of it (spec 05 §9.2)
 static u32 ff_town_skill_bar(FfTownCtx *x, u32 packed) {
   if (x->p.bar->queue >= 0) return FF_TID_INVALID;
-  u8 slot[FF_TOWN_ACTION_SLOTS];
-  for (u32 i = 0; i < FF_TOWN_ACTION_SLOTS; ++i) slot[i] = (u8)((packed >> (3 * i)) & 7u);
-  if (!ff_town_bar_fits(slot, x->p.progress->skill)) return FF_TID_INVALID;
-  mem_cpy(x->p.bar->slot, slot, sizeof slot);
+  FfSkillBar next = *x->p.bar;
+  for (u32 i = 0; i < FF_TOWN_ACTION_SLOTS; ++i) next.slot[i] = (u8)((packed >> (3 * i)) & 7u);
+  if (!ff_town_bar_fits(next.slot, x->p.progress->skill)) return FF_TID_INVALID;
+  *x->p.bar = next;
   return 0;
 }
 
@@ -1950,7 +1955,7 @@ static void ff_party_award(EcsWorld *w, EcsEntity e, i64 exp) {
   if (!c || !g || !f) return;
   i32 level = c->level;
   ff_town_gain(c, g, f, exp);
-  if (c->level > level) ff_town_pools(c, g, ecs_component_get(w, e, FfGear), ecs_component_get(w, e, FfBuffs), true);
+  if (c->level > level) ff_town_pools(c, g, ecs_component_get(w, e, FfGear), ecs_component_get(w, e, FfBuffs));
   ecs_component_get_mut(w, e, FfAvatar)->save_dirty = true;
 }
 
@@ -2393,7 +2398,7 @@ static u32 ff_town_quest_request(FfTownCtx *x, const FfInput *in) {
       *x->p.purse = pay->purse, x->p.avatar->rng = pay->rng;
       i32 level = x->p.character->level;
       for (u32 i = 0; i < pay->effects.len; ++i) ff_town_quest_effect(x, pay->effects.items[i]);
-      if (x->p.character->level > level) ff_town_pools(x->p.character, x->p.progress, x->p.gear, x->p.buffs, true);
+      if (x->p.character->level > level) ff_town_pools(x->p.character, x->p.progress, x->p.gear, x->p.buffs);
       if (!begin) ff_town_quest_end_complete(x, in->a, quests);
       refused = 0;
     } else refused = FF_TID_QUEST_NOSPACE;

@@ -16,6 +16,7 @@ typedef enum { FF_KEY_WORLD, FF_KEY_CHAT, FF_KEY_EDITOR, FF_KEY_MODAL, FF_KEY_CH
 
 typedef struct {
   b32 down[KEY_MAX], pressed[KEY_MAX], released[KEY_MAX];
+  b32 held[KEY_MAX]; // every key's level whoever owned its messages: a down message for a held key is a repeat
   b32 focus_lost, rmb_held_during;
 } FfKeys;
 
@@ -45,7 +46,7 @@ static void ff_keys_capture(FfKeys *k, FfKeyOwner owner) {
 static void ff_keys_begin(FfKeys *k, const AppInputEvents *events) {
   k->focus_lost = events->focus_lost;
   for (u32 key = 0; key < KEY_MAX; ++key) {
-    if (k->focus_lost) k->down[key] = false;
+    if (k->focus_lost) k->down[key] = k->held[key] = false;
     k->pressed[key] = k->released[key] = false;
   }
   k->rmb_held_during = k->down[MOUSE_RIGHT];
@@ -55,6 +56,7 @@ static void ff_keys_message(FfKeys *k, const AppInputEvent *e, b32 world_owns) {
   if (k->focus_lost || (e->type != INPUT_EVENT_KEYDOWN && e->type != INPUT_EVENT_KEYUP)) return;
   u32 key = e->key.type;
   if (key >= KEY_MAX) return;
+  k->held[key] = e->type == INPUT_EVENT_KEYDOWN;
   if (e->type == INPUT_EVENT_KEYUP) {
     if (world_owns) k->released[key] = true;
     k->down[key] = false;

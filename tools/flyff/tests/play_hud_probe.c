@@ -21,6 +21,8 @@ static i32 uses, last;
 // play_interact probe's to check)
 static b32 ff_play_use(FfPlay *p,i32 slot) { ++uses; last=slot; if (accepted) p->cmd=slot; return accepted; }
 static b32 ff_play_targetable(const FfPlayMob *m) { return m->hp>0 && m->model.count; }
+// ff_play_learned's contract here: every skill shortcut is learned (the native tests check the rank gate)
+static b32 ff_play_learned(const FfPlay *p,i32 slot) { (void)p; return slot>0; }
 static i32 stops, room;
 // the request queue: room requests fit before it is full
 static b32 ask_stop(void *ctx) { (void)ctx; if (!room) return false; --room; ++stops; return true; }
