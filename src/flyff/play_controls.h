@@ -666,8 +666,6 @@ static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_ov
   if (was_walk != s->motion.walk) log_info("Flaris: %", fmt_cstr(s->motion.walk ? "walk" : "run"));
   s->heading = ff_motion_heading(&s->motion);
   s->navigating = s->motion.has_dest;
-  flyff_world_update(s->ecs,s->assets,&s->field,s->focus);
-  report_first_window(s);
   if (before_kills != p->kills)
     log_info("Flaris: kills %, earned XP %, player HP %/%",fmt_u32(p->kills),fmt_i64(p->earned_xp),
              fmt_i32(p->hp),fmt_i32(p->max_hp));
@@ -680,6 +678,12 @@ static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_ov
       else if (!s->net) ff_play_allocate(p,i);
     }
   }
+}
+
+static void ff_play_present(FlyffRuntime *s) {
+  FfPlay *p = &s->play;
+  flyff_world_update(s->ecs,s->assets,&s->field,s->focus);
+  report_first_window(s);
   if (!s->player_live)
     s->player_live = ff_model_spawn_player(s->ecs,s->assets,actor_transform(s),&s->player);
   if (s->player_live) {

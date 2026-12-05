@@ -1,3 +1,5 @@
+#include "ff_frame_fixture.h"
+
 // WndWorld.cpp:6855,6989-7001,7104-7112; WndWorldControlPlayer.cpp:76,151-155,313-334,383-402.
 void test_ff_target_click_controls(void) {
   if (!is_main_thread()) return;
@@ -77,4 +79,33 @@ void test_ff_move_key_keeps_next_target(void) {
   test_check_true(!i.has_next && p.target == 0);
   tctx_temp_allocator_end(ta);
   ecs_world_destroy(ecs);
+}
+
+void test_ff_frame_move_keeps_next_target(void) {
+  if (!is_main_thread()) return;
+  TempAllocator ta = tctx_temp_allocator_begin(NULL);
+  FlyffRuntime *s = ft_frame_runtime(&ta.allocator);
+  s->ecs = ecs_world_create();
+  s->play.remote = true;
+  s->play.count = 2;
+  s->play.mobs = ALLOC_ARRAY(&ta.allocator,FfPlayMob,2);
+  for (u32 k=0; k<2; ++k) {
+    FfDraw *draw = ALLOC(&ta.allocator,FfDraw);
+    draw->entity = ecs_entity_create(s->ecs);
+    s->play.mobs[k] = (FfPlayMob){.model={.count=1,.draws=draw},.spec=&ff_mob_specs[0],
+                                 .serial=11+k,.hp=1,.state=FF_MOB_IDLE,.pos=s->focus};
+  }
+  s->play.target = 0;
+  s->interact = (FfInteraction){.mode=FF_INTERACT_AUTO,.mob=0,.mob_serial=11,.has_next=true,.next=1,.next_serial=12};
+  AppMemory m = {.dt=FF_STEP_SECONDS,.canvas_width=1024,.canvas_height=768,
+                 .input_events={.len=1,.events={{.type=INPUT_EVENT_KEYDOWN,.key.type=KEY_W}}}};
+  ff_play_frame(s,&m);
+  test_check_true(s->keys.down[KEY_W] && s->motion.move == FF_MOVE_FORWARD);
+  test_check_true(s->interact.mode == FF_INTERACT_IDLE && !s->play.chain && s->play.target == 0);
+  test_check_true(s->interact.has_next && s->interact.next == 1 && s->interact.next_serial == 12);
+  m.input_events.events[0].key.type = KEY_ESCAPE;
+  ff_play_frame(s,&m);
+  test_check_true(!s->interact.has_next && s->play.target == 0);
+  ecs_world_destroy(s->ecs);
+  tctx_temp_allocator_end(ta);
 }

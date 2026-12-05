@@ -137,6 +137,7 @@ HZ_APP_API void app_init(AppMemory *memory) {
                                                                .replication = {.max_connections = FF_TOWN_PLAYERS, .play_space = FF_TOWN_SPACE}},
                                                     .client = {.ticket = args.ticket, .ticket_len = args.ticket_len},
                                                     .dev = args.dev, .alloc = &s->allocator});
+    if (s->net) s->client = netcode_client(s->net);
     if (s->net && s->server) ecs_resource_get_mut(s->server, FfTownSide)->srv = netcode_server(s->net);
   }
   s->camera.fov = FF_CAMERA_FOV;
@@ -152,18 +153,10 @@ HZ_APP_API void app_init(AppMemory *memory) {
   log_info("FlyFF local: prepared scene loaded; requesting selected world assets");
 }
 
-static void scene_step(FlyffRuntime *s, AppMemory *memory) {
+#if FF_PLAYABLE
+void ff_play_frame(FlyffRuntime *s, AppMemory *memory) {
   InputSystem *in = &s->input;
   input_update(in, &memory->input_events, memory->total_time);
-#if !FF_PLAYABLE
-  if (in->buttons[MOUSE_RIGHT].is_pressed) {
-    s->yaw -= in->mouse_delta.x * 0.005f;
-    s->pitch = m_clampf(s->pitch + in->mouse_delta.y * 0.004f, -0.2f, 1.25f);
-  }
-  s->distance = m_clampf(s->distance - in->scroll_delta.y +
-                         0.6f * ((f32)in->buttons[KEY_PAGE_DOWN].is_pressed - (f32)in->buttons[KEY_PAGE_UP].is_pressed), 2, 45);
-#endif
-#if FF_PLAYABLE
   f32 cw = (f32)memory->canvas_width, ch = (f32)memory->canvas_height;
   s->hud.hidden = (ff_applet_find_open(&s->applets, 577, NULL) < 0 ? 1u : 0u) |
                   (ff_applet_find_open(&s->applets, 1000, NULL) < 0 ? 4u : 0u);
@@ -311,7 +304,22 @@ static void scene_step(FlyffRuntime *s, AppMemory *memory) {
 
   ff_tutorial_finish_frame(&s->tutorial);
   if (ff_tutorial_take_cue(&s->tutorial)) ff_media_play(&s->media, 12, false, false);
+}
+#endif
+
+static void scene_step(FlyffRuntime *s, AppMemory *memory) {
+  InputSystem *in = &s->input;
+#if FF_PLAYABLE
+  ff_play_frame(s, memory);
+  ff_play_present(s);
 #else
+  input_update(in, &memory->input_events, memory->total_time);
+  if (in->buttons[MOUSE_RIGHT].is_pressed) {
+    s->yaw -= in->mouse_delta.x * 0.005f;
+    s->pitch = m_clampf(s->pitch + in->mouse_delta.y * 0.004f, -0.2f, 1.25f);
+  }
+  s->distance = m_clampf(s->distance - in->scroll_delta.y +
+                         0.6f * ((f32)in->buttons[KEY_PAGE_DOWN].is_pressed - (f32)in->buttons[KEY_PAGE_UP].is_pressed), 2, 45);
   f32 advance = in->buttons[KEY_W].is_pressed - in->buttons[KEY_S].is_pressed;
   f32 across = in->buttons[KEY_D].is_pressed - in->buttons[KEY_A].is_pressed;
   f32 dx = m_sinf(s->yaw)*advance - m_cosf(s->yaw)*across;

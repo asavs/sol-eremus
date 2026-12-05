@@ -101,6 +101,7 @@ typedef struct {
   EcsWorld *server; // the authoritative world: a host's second one, a dedicated server's own
   b32 dedicated;    // --server: no player in this process
   Netcode *net;
+  NetcodeClient *client;
   OsStoreOp *guest_op; // reading or writing this machine's guest key
   u64 guest;           // the key, once read or made
   b32 guest_ready;     // the key is read, or made and kept
@@ -112,6 +113,7 @@ typedef struct {
 
 #if FF_PLAYABLE
 void ff_world_frame_inputs(FlyffRuntime *s, AppMemory *memory, b32 over_ui);
+void ff_play_frame(FlyffRuntime *s, AppMemory *memory);
 #endif
 
 #endif
