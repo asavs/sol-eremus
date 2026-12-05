@@ -29,4 +29,10 @@ typedef struct {
 enum { FF_NPC_SAY, FF_NPC_ADDKEY, FF_NPC_SPEAK, FF_NPC_EXIT, FF_NPC_LAUNCHQUEST, FF_NPC_REMOVEALLKEY, FF_NPC_REMOVEKEY };
 #include "private/npcs.inc"
 
+// ShowMoverMenu's per-character filter (WndWorld.cpp:6671-6676): MMI_GUILDBANKING needs a guild, MMI_ARENA_ENTER a job
+// past the base one (IsBaseJob)
+static b32 ff_npc_menu_shown(u32 id, b32 base_job) {
+  return id != FF_MMI_GUILDBANKING && !(id == FF_MMI_ARENA_ENTER && base_job);
+}
+
 #endif

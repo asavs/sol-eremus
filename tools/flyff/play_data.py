@@ -36,8 +36,9 @@ SCHEMA = {
     "Job": {
         "unsigned": "id item_id",
         "const char *": "symbol name attack_motion attack2_motion attack3_motion attack4_motion",
-        "float": "hp mp fp defense block critical weapon reach speed weapon_speed hp_recovery mp_recovery fp_recovery",
-        "int": "atk_min atk_max add_skill_min add_skill_max",
+        "float": "hp mp fp defense block critical sword axe staff stick knuckle wand yoyo reach speed weapon_speed hp_recovery "
+        "mp_recovery fp_recovery",
+        "int": "atk_min atk_max add_skill_min add_skill_max weapon_type",
     },
     "Skill": {
         "unsigned": "id",
@@ -809,9 +810,17 @@ def prepare_play(pack, selection):
         return motion
 
     vagrant = None
-    for job, slot, kind, offset, skill, region in (
-        ("JOB_VAGRANT", "sword", "IK3_SWD", 200, "SI_VAG_ONE_CLEANHIT", "SRO_DIRECT"),
-        ("JOB_ASSIST", "knuckle", "IK3_KNUCKLEHAMMER", 700, "SI_ASS_KNU_BURSTCRACK", "SRO_REGION"),
+    # GetWeaponATK switches on dwWeaponType (MoverAttack.cpp:371-404); its values are defineAttribute.h's
+    weapon_types = {}
+    for (side, _), doc in pack.tables.items():
+        if side == "server" and doc.get("category") == "definitions" and doc.get("status") == "parsed":
+            for key, value in doc["data"].get("symbols", {}).items():
+                if key.startswith("WT_"):
+                    weapon_types.setdefault(key, value)
+    factors = ("sword", "axe", "staff", "stick", "knuckle", "wand", "yoyo")
+    for job, slot, kind, offset, skill, region, wtype in (
+        ("JOB_VAGRANT", "sword", "IK3_SWD", 200, "SI_VAG_ONE_CLEANHIT", "SRO_DIRECT", "WT_MELEE_SWD"),
+        ("JOB_ASSIST", "knuckle", "IK3_KNUCKLEHAMMER", 700, "SI_ASS_KNU_BURSTCRACK", "SRO_REGION", "WT_MELEE_KNUCKLE"),
     ):
         jrow = _one((r for r in job_table["records"] if r[0].get("symbol") == job), job)
         j = dict(zip(job_table["columns"], jrow, strict=True))
@@ -823,7 +832,9 @@ def prepare_play(pack, selection):
             and weapon["dwItemKind3"] == kind
             and weapon["dwAttackRange"] == "AR_SHORT"
             and weapon["eItemType"] == "_NONE"
-            and (slot != "sword" or weapon["dwHanded"] == "HD_ONE"),
+            and (slot != "sword" or weapon["dwHanded"] == "HD_ONE")
+            and weapon["dwWeaponType"] == wtype
+            and wtype in weapon_types,
             "incompatible player weapon",
         )
         # CMover::SetMotion moves MTI_ATK1..MTI_ATK4 to the weapon's combat slots (Mover.cpp:4864-4898)
@@ -847,7 +858,7 @@ def prepare_play(pack, selection):
                 "defense": j["defense"],
                 "block": j["block"],
                 "critical": j["critical"],
-                "weapon": j[slot],
+                **{k: j[k] for k in factors},
                 "reach": 0.0,
                 "atk_min": weapon["dwAbilityMin"],
                 "atk_max": weapon["dwAbilityMax"],
@@ -858,6 +869,7 @@ def prepare_play(pack, selection):
                 "fp_recovery": j["recoverFP"],
                 "add_skill_min": _optional_count(weapon["dwAddSkillMin"]),
                 "add_skill_max": _optional_count(weapon["dwAddSkillMax"]),
+                "weapon_type": _count(weapon_types[wtype]),
                 "attack_motion": attack,
                 "attack2_motion": combo[1],
                 "attack3_motion": combo[2],
@@ -889,7 +901,7 @@ def prepare_play(pack, selection):
             "symbol": "JOB_MERCENARY",
             "name": _one((job_names[k] for k in ["JOB_MERCENARY"] if k in job_names), "JOB_MERCENARY name"),
             **{k: m[k] for k in ("hp", "mp", "fp", "defense", "block", "critical")},
-            "weapon": m["sword"],
+            **{k: m[k] for k in factors},
             "speed": m["attackSpeed"],
             "hp_recovery": m["recoverHP"],
             "mp_recovery": m["recoverMP"],

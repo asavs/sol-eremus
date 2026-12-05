@@ -738,9 +738,9 @@ static void ff_town_gain(FfCharacter *c, FfProgress *g, FfFeed *f, i64 amount) {
   if (!ff_town_next_xp(c)) g->xp = 0;
 }
 
-// the right hand as a weapon the port resolves: the converter lists each one sharing the Vagrant row's sword factor,
-// speed, reach and skill bonus (play_data.py, MoverAttack.cpp:69-85, 371-380, 424-446); any other hand, an empty one
-// included, is refused rather than swung as a sword
+// the right hand a basic swing takes: the converter lists each sword sharing the Vagrant row's combo motions, reach and
+// speed (play_data.py, MoverAttack.cpp:69-85, 156-189); any other hand, an empty one included, is refused a basic swing
+// rather than swung as a sword. The sheet and skills read every hand's own row (ff_items_hand)
 static b32 ff_town_hand_id(u32 item) {
   for (u32 i = 0; item && i < FF_HAND_SPEC_COUNT; ++i)
     if (ff_hand_specs[i].job == 0 && ff_hand_specs[i].item == item) return true;
@@ -749,18 +749,25 @@ static b32 ff_town_hand_id(u32 item) {
 
 static b32 ff_town_gear_hand(const FfGear *gear) { return ff_town_hand_id(gear->item[FF_PARTS_RWEAPON]); }
 
-// the numbers the combat formulas read: the character's stats with its gear, as ff_item_ui_stats gives the sim, and its
+// the bonus's right hand as the combat formulas read it
+static FfHand ff_town_hand(const FfItemsBonus *b) {
+  return (FfHand){.weapon_type = b->weapon_type, .add_skill_min = b->add_skill_min, .add_skill_max = b->add_skill_max,
+                  .speed = b->weapon_speed};
+}
+
+// the numbers the combat formulas read: the character's stats with its gear, as ff_town_play_gear gives the sim, and its
 // buffs' parameters
 static FfFighter ff_town_fighter_bonus(const FfCharacter *c, const FfProgress *g, FfItemsBonus b, const FfBuffs *buffs) {
   FfFighter f = {.level = c->level, .job = c->job, .strength = g->str + b.stat[0], .stamina = g->sta + b.stat[1],
                  .dexterity = g->dex + b.stat[2], .intelligence = g->intl + b.stat[3], .weapon_min = b.weapon_min,
-                 .weapon_max = b.weapon_max, .armor_min = b.armor_min, .armor_max = b.armor_max, .adj_def = b.adj_def};
+                 .weapon_max = b.weapon_max, .armor_min = b.armor_min, .armor_max = b.armor_max, .adj_def = b.adj_def,
+                 .hand = ff_town_hand(&b)};
   ff_town_buff_params(&f, buffs);
   return f;
 }
 
 static FfFighter ff_town_gear_fighter(const FfCharacter *c, const FfProgress *g, const FfGear *gear, const FfBuffs *buffs) {
-  FfItemsBonus b = {0};
+  FfItemsBonus b = ff_items_bare();
   for (i32 part = 0; part < FF_TOWN_PARTS; ++part) ff_items_part_bonus(&b, part, ff_item_prop(gear->item[part]));
   return ff_town_fighter_bonus(c, g, b, buffs);
 }
