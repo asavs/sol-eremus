@@ -8314,63 +8314,112 @@ hz_internal i32 fp_hit_of(FtSim *s, i32 slot, EcsEntity e) {
   return hit;
 }
 
+// every lane: client k asks until the server takes one swing at the mob in slot (a refused ask swings nothing),
+// then ticks on until exactly that one strike lands; its FF_AF_* flags
+hz_internal u32 fp_strike(FtSim *s, u32 k, i32 slot, u32 serial) {
+  local_shared u32 seq, swings, flags;
+  local_shared b32 swung, landed;
+  if (is_main_thread()) {
+    seq = fm_mob(s, (u32)slot)->strike_seq, swings = FT_SERVER(s, k, FfStride)->swings;
+    flags = 0, swung = landed = false;
+  }
+  lane_sync();
+  for (u32 n = 0; n < 20 && !swung; ++n) {
+    ft_ask(s, k, FF_REQ_ATTACK, (u32)slot, serial, 0, 0);
+    if (is_main_thread()) swung = FT_SERVER(s, k, FfStride)->swings != swings;
+    lane_sync();
+  }
+  for (u32 t = 0; t < 120 && swung; ++t) {
+    if (is_main_thread()) {
+      const FfMob *m = fm_mob(s, (u32)slot);
+      landed = m->strike_seq != seq;
+      if (landed) {
+        test_check_true(m->strike_seq == seq + 1 && FT_SERVER(s, k, FfStride)->swings == swings + 1);
+        flags = m->strike_flags[seq % FF_MOB_STRIKES];
+      }
+    }
+    lane_sync();
+    b32 stop = landed;
+    lane_sync();
+    if (stop) break;
+    ft_run(s, 1);
+  }
+  if (is_main_thread()) test_check_true(swung && landed);
+  lane_sync();
+  return flags;
+}
+
 // spec 04 case 18a from two real hits: the far member's own swing lands first, then the killer's; production freezes
 // both in the ledger, pools the party's damage and anchors the share on the lowest entity of the two
 // (Mover.cpp:6049-6083, 6136), which has no member within 64 m, so it takes the whole 2 alone and the party nothing
 void test_ff_party_exp_anchor_hits(void) {
   local_shared FtSim *s;
   local_shared i32 slot;
-  local_shared u32 low, serial, hitter;
+  local_shared u32 low, serial, hitter, stage;
   local_shared v3 at;
   local_shared i64 xp[2];
-  local_shared b32 hit;
   if (is_main_thread()) s = fp_create(2, 4, 9550);
   lane_sync();
   ft_run(s, 60);
   fp_form(s, 0, 1);
   for (u32 killer = 0; killer < 2; ++killer) {
-    if (is_main_thread()) {
-      hitter = 1 - killer;
-      // out on the Small Aibatts' field (MI_AIBATT1's respawn row), where no safety rect lets a target go
-      at = (v3){7014, 0, -3425};
-      test_check_true(flyff_world_height(at.x, at.z, &at.y) && !ff_town_safe(at));
-      slot = fp_mob_at(s, at);
-      fp_put(s, killer, fp_ground_off(at, 1.0f, 1.0f));
-      // setup: it outlives the first swing, at rest with nobody to chase
-      FfMobBrain *rest = fm_brain(s, (u32)slot);
-      fm_mob(s, (u32)slot)->hp = 60, fm_mob(s, (u32)slot)->target = 0;
-      rest->target = rest->damaged = 0, rest->returning = false;
-      serial = fm_mob(s, (u32)slot)->serial;
-      fp_put(s, hitter, fp_ground_off(at, -1.0f, 1.0f));
-      hit = false;
-    }
+    if (is_main_thread()) stage = 0;
     lane_sync();
-    for (u32 n = 0; n < 20 && !hit; ++n) {
-      ft_ask(s, hitter, FF_REQ_ATTACK, (u32)slot, serial, 0, 0);
-      if (is_main_thread()) hit = fp_hit_of(s, slot, ft_avatar(s, hitter)) > 0;
+    // a swing can miss (AF_MISS): only then is the pair set up again on a fresh Small Aibatt
+    for (u32 attempt = 0; attempt < 16 && stage < 3; ++attempt) {
+      if (is_main_thread()) {
+        hitter = 1 - killer;
+        // out on the Small Aibatts' field (MI_AIBATT1's respawn row), where no safety rect lets a target go
+        at = (v3){7014, 0, -3425};
+        test_check_true(flyff_world_height(at.x, at.z, &at.y) && !ff_town_safe(at));
+        slot = fp_mob_at(s, at);
+        fp_put(s, killer, fp_ground_off(at, 1.0f, 1.0f));
+        // setup: it outlives the first swing, at rest with nobody to chase
+        FfMobBrain *rest = fm_brain(s, (u32)slot);
+        fm_mob(s, (u32)slot)->hp = 60, fm_mob(s, (u32)slot)->target = 0;
+        rest->target = rest->damaged = 0, rest->returning = rest->striking = false;
+        serial = fm_mob(s, (u32)slot)->serial;
+        fp_put(s, hitter, fp_ground_off(at, -1.0f, 1.0f));
+        stage = 0;
+      }
+      lane_sync();
+      u32 flags = fp_strike(s, hitter, slot, serial);
+      if (is_main_thread()) {
+        if (!(flags & FF_AF_MISS)) {
+          test_check_true(fp_hit_of(s, slot, ft_avatar(s, hitter)) > 0 &&
+                          fp_hit_of(s, slot, ft_avatar(s, killer)) == 0);
+          // setup: back at rest where it stood with one HP, the ledger as the swing left it; the hitter walks off
+          FfMob *w = fm_mob(s, (u32)slot);
+          w->pos = at, w->hp = 1, w->target = 0, w->moving = false;
+          FfMobBrain *b = fm_brain(s, (u32)slot);
+          b->anchor = b->hit_at = b->stuck_at = at;
+          b->target = b->damaged = 0, b->returning = b->striking = false;
+          fp_put(s, hitter, fp_ground_off(at, -1.0f, 63.5f));
+          test_check_true(v3_distancesq(fp_pos(s, hitter), at) < FF_TOWN_SHARE_RANGE * FF_TOWN_SHARE_RANGE);
+          test_check_true(v3_distancesq(fp_pos(s, hitter), fp_pos(s, killer)) >=
+                          FF_TOWN_SHARE_RANGE * FF_TOWN_SHARE_RANGE);
+          low = ft_avatar(s, 0) < ft_avatar(s, 1) ? 0 : 1;
+          xp[0] = fp_xp(s, 0), xp[1] = fp_xp(s, 1);
+          stage = 1;
+        }
+      }
+      lane_sync();
+      if (stage != 1) continue;
+      flags = fp_strike(s, killer, slot, serial);
+      ft_run(s, 30);
+      if (is_main_thread()) {
+        if (!(flags & FF_AF_MISS)) {
+          test_check_true(fm_mob(s, (u32)slot)->state != FF_TOWN_MOB_ALIVE);
+          test_check_true(fp_hit_of(s, slot, ft_avatar(s, hitter)) > 0 &&
+                          fp_hit_of(s, slot, ft_avatar(s, killer)) == 1);
+          test_check_true(fp_xp(s, low) - xp[low] == 2 && fp_xp(s, 1 - low) == xp[1 - low] && fp_row(s, 1)->exp == 0);
+          test_check_true(FT_CLIENT(s, low, FfProgress)->xp == fp_xp(s, low));
+          stage = 3;
+        }
+      }
       lane_sync();
     }
-    if (is_main_thread()) {
-      test_check_true(hit && fp_hit_of(s, slot, ft_avatar(s, killer)) == 0);
-      // setup: back at rest where it stood with one HP, the ledger as the swing left it; the hitter walks off
-      FfMob *m = fm_mob(s, (u32)slot);
-      m->pos = at, m->hp = 1, m->target = 0, m->moving = false;
-      FfMobBrain *b = fm_brain(s, (u32)slot);
-      b->anchor = b->hit_at = b->stuck_at = at;
-      b->target = b->damaged = 0, b->returning = b->striking = false;
-      fp_put(s, hitter, fp_ground_off(at, -1.0f, 63.5f));
-      test_check_true(v3_distancesq(fp_pos(s, hitter), at) < FF_TOWN_SHARE_RANGE * FF_TOWN_SHARE_RANGE);
-      test_check_true(v3_distancesq(fp_pos(s, hitter), fp_pos(s, killer)) >= FF_TOWN_SHARE_RANGE * FF_TOWN_SHARE_RANGE);
-      low = ft_avatar(s, 0) < ft_avatar(s, 1) ? 0 : 1;
-      xp[0] = fp_xp(s, 0), xp[1] = fp_xp(s, 1);
-    }
-    lane_sync();
-    fp_finish(s, killer, slot);
-    if (is_main_thread()) {
-      test_check_true(fp_hit_of(s, slot, ft_avatar(s, hitter)) > 0 && fp_hit_of(s, slot, ft_avatar(s, killer)) == 1);
-      test_check_true(fp_xp(s, low) - xp[low] == 2 && fp_xp(s, 1 - low) == xp[1 - low] && fp_row(s, 1)->exp == 0);
-      test_check_true(FT_CLIENT(s, low, FfProgress)->xp == fp_xp(s, low));
-    }
+    if (is_main_thread()) test_check_true(stage == 3);
     lane_sync();
   }
   if (is_main_thread()) ft_destroy(s);
@@ -8404,9 +8453,9 @@ hz_internal u32 fp_rolls(u64 rng, i32 first_gap, i32 second_gap, FfTownDropRoll 
 void test_ff_party_level_deaths(void) {
   local_shared FtSim *s;
   local_shared i32 mob[2];
-  local_shared u32 serial[2], before, expect, as[2], bs[2];
+  local_shared u32 serial[2], before, expect, as[2], bs[2], strikes[2];
   local_shared u64 seed;
-  local_shared b32 landed;
+  local_shared b32 settled;
   local_shared FfTownDropRoll *rolls;
   static const u32 ks[2] = {1, 2}, ops[2] = {FF_REQ_ATTACK, FF_REQ_ATTACK};
   if (is_main_thread()) {
@@ -8421,12 +8470,12 @@ void test_ff_party_level_deaths(void) {
     }
     test_check_true(seed < 4096);
     expect = fp_rolls(seed, 2, 3, rolls);
-    landed = false;
+    settled = false;
   }
   lane_sync();
   ft_run(s, 60);
-  // a killing swing can miss (AF_MISS): the pair is set up again on two more Aibatts until both land on one tick
-  for (u32 attempt = 0; attempt < 8 && !landed; ++attempt) {
+  // a killing swing can miss (AF_MISS): only then is the pair set up again on two more Aibatts
+  for (u32 attempt = 0; attempt < 8 && !settled; ++attempt) {
     if (is_main_thread()) {
       v3 at = {7014, 0, -3425};
       test_check_true(flyff_world_height(at.x, at.z, &at.y) && !ff_town_safe(at));
@@ -8443,6 +8492,7 @@ void test_ff_party_level_deaths(void) {
       fp_mob_owed(s, mob[1], there, ft_avatar(s, 0));
       serial[0] = fm_mob(s, (u32)mob[0])->serial, serial[1] = fm_mob(s, (u32)mob[1])->serial;
       as[0] = (u32)mob[0], as[1] = (u32)mob[1], bs[0] = serial[0], bs[1] = serial[1];
+      strikes[0] = fm_mob(s, (u32)mob[0])->strike_seq, strikes[1] = fm_mob(s, (u32)mob[1])->strike_seq;
       fp_put(s, 0, fp_ground_off(at, -1.0f, 2.0f));
       fp_put(s, 1, fp_ground_off(at, -1.0f, 1.0f));
       fp_put(s, 2, fp_ground_off(there, 1.0f, 1.0f));
@@ -8456,14 +8506,23 @@ void test_ff_party_level_deaths(void) {
     fp_ask_together(s, 2, ks, ops, as, bs);
     ft_run(s, 60);
     if (is_main_thread()) {
-      const FfMob *a = fm_mob(s, (u32)mob[0]), *b = fm_mob(s, (u32)mob[1]);
-      landed = a->state != FF_TOWN_MOB_ALIVE && b->state != FF_TOWN_MOB_ALIVE &&
-               fm_brain(s, (u32)mob[0])->died_tick == fm_brain(s, (u32)mob[1])->died_tick;
+      b32 missed = false;
+      for (u32 q = 0; q < 2; ++q) {
+        const FfMob *m = fm_mob(s, (u32)mob[q]);
+        test_check_true(m->strike_seq == strikes[q] + 1);
+        missed |= (m->strike_flags[(m->strike_seq + FF_MOB_STRIKES - 1) % FF_MOB_STRIKES] & FF_AF_MISS) != 0;
+      }
+      if (!missed) {
+        test_check_true(fm_mob(s, (u32)mob[0])->state != FF_TOWN_MOB_ALIVE &&
+                        fm_mob(s, (u32)mob[1])->state != FF_TOWN_MOB_ALIVE);
+        test_check_true(fm_brain(s, (u32)mob[0])->died_tick == fm_brain(s, (u32)mob[1])->died_tick);
+        settled = true;
+      }
     }
     lane_sync();
   }
   if (is_main_thread()) {
-    test_check_true(landed);
+    test_check_true(settled);
     test_check_true(FT_SERVER(s, 0, FfCharacter)->level == 4 && fp_xp(s, 0) == 0 && FT_CLIENT(s, 0, FfCharacter)->level == 4);
     u32 got = 0;
     for (u32 serial_at = before + 1; serial_at <= ecs_resource_get(s->sw, FfTownGround)->next_serial; ++serial_at) {
