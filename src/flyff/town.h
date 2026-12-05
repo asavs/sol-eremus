@@ -1083,7 +1083,8 @@ static void ff_town_ground_add(EcsWorld *w, FfTownGround *ground, u32 slot, FfGr
 
 // a CItem added to the world (ADDOBJ) for every viewer: Penya scattered up to a metre on x and z as DropItem places it
 // (xRandomF(2.0f) - 1.0f, Mover.cpp:7912-7914), a quest item at its holder's feet (:7505); gone after MIN(3)
-// (CItem::Process, Item.cpp:553). v15 keeps any number on the ground, and so does this: a free slot or a new one
+// (CItem::Process, Item.cpp:553). AddObj raises a dynamic object to GetLandHeight at its final X/Z, never lowers it
+// (World.cpp:418-421, 1028-1042). v15 keeps any number on the ground: a free slot or a new one
 static u32 ff_town_drop_at(FfTownCtx *x, FfGround g, b32 scatter, u32 *at) {
   u32 slot = x->ground->entity.len;
   for (u32 i = 0; i < x->ground->entity.len && slot == x->ground->entity.len; ++i) slot = x->ground->entity.items[i] ? slot : i;
@@ -1095,6 +1096,8 @@ static u32 ff_town_drop_at(FfTownCtx *x, FfGround g, b32 scatter, u32 *at) {
     g.pos.x += (f32)(h & 0xffffu) / 32768.0f - 1.0f;
     g.pos.z += (f32)(h >> 16) / 32768.0f - 1.0f;
   }
+  f32 land;
+  if (flyff_world_land_height(g.pos.x, g.pos.z, &land) && g.pos.y < land) g.pos.y = land;
   g.drop_tick = (u32)x->tick, g.expires = x->now + FF_TOWN_DROP_SECONDS;
   ff_town_ground_add(x->world, x->ground, slot, g);
   if (at) *at = slot;
