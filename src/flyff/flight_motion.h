@@ -11,7 +11,7 @@
 #define FF_FLIGHT_ACTIONS 4       // ProcessAction runs four times a Process, ProcessCollision once (Mover.cpp:3813-3870)
 #define FF_FLIGHT_CLOUD 1         // WTYPE_CLOUD (landscape.h:41)
 
-// FfStride.flight_look: OBJSTA_LOOKUP raises the nose, OBJSTA_LOOKDOWN lowers it (ActionMoverState2.cpp:514-521)
+// FfFlight.flight_look: OBJSTA_LOOKUP raises the nose, OBJSTA_LOOKDOWN lowers it (ActionMoverState2.cpp:514-521)
 enum { FF_FLIGHT_LOOK_NONE, FF_FLIGHT_LOOK_UP, FF_FLIGHT_LOOK_DOWN };
 
 // CWorld::GetFullHeight (WorldIntersect.cpp:12-59): the static object whose model box (IsTouchOBB_Line, native frame)
@@ -93,14 +93,14 @@ static f32 ff_flight_bound(f32 y, f32 height, b32 cloud) {
 // ProcessCollisionFly (ActionMoverCollision.cpp:21-125) over the four actions' delta: WORLDSERVER reflects a quarter of
 // it, stretched to at least 0.65, and keeps 0.7 of the reflection as the new velocity; then Y, X (NOMOVE takes it
 // back) and Z (NOMOVE takes Z back, NOFLY the whole step) inside the world clip. Returns Z's terrain attribute
-static u32 ff_flight_collide(FfBody *body, FfStride *s, u32 side) {
-  v3 delta = s->flight_accum, pos = body->pos, start = {pos.x, pos.y + 0.5f, pos.z};
+static u32 ff_flight_collide(FfBody *body, FfFlight *f, u32 side) {
+  v3 delta = f->flight_accum, pos = body->pos, start = {pos.x, pos.y + 0.5f, pos.z};
   v3 probe = v3_scale(delta, 0.25f);
   f32 length = v3_length(probe);
   if (length > 0.001f) {
     f32 stretch = length < 0.65f ? 0.65f / length : 1.0f;
     probe = v3_scale(probe, stretch);
-    if (ff_flight_reflect(start, &probe, side)) s->flight_delta = delta = v3_scale(probe, 0.7f / stretch);
+    if (ff_flight_reflect(start, &probe, side)) f->flight_delta = delta = v3_scale(probe, 0.7f / stretch);
   }
   pos.y += delta.y;
   pos.x = flyff_world_clip(0, pos.x + delta.x);
@@ -118,12 +118,12 @@ static u32 ff_flight_collide(FfBody *body, FfStride *s, u32 side) {
 // a ride put on or taken off (OBJMSG_MODE_FLY / OBJMSG_MODE_GROUND, ActionMoverMsg.cpp:1044-1102,
 // ActionMoverMsg2.cpp:271-302): ClearState stops the walk, turn, jump and destination, propulsion stops, the nose
 // levels (SetAngleX(0)) and a dismounted mover falls from where it was
-static void ff_flight_mount(FfBody *body, FfStride *s, u32 ride) {
+static void ff_flight_mount(FfBody *body, FfStride *s, FfFlight *f, u32 ride) {
   s->move = FF_MOVE_STAND, s->jump = FF_JUMP_NONE, s->turn = 0, s->ground = 0, s->vy = 0;
   s->flags &= ~(FF_STRIDE_DEST | FF_STRIDE_DEST_X | FF_STRIDE_DEST_Z | FF_STRIDE_LATCH);
-  s->flight_item = ride;
-  s->flight_on = s->flight_move = s->flight_look = s->flight_attr = s->flight_phase = 0;
-  s->flight_delta = s->flight_accum = (v3){0};
+  f->flight_item = ride;
+  f->flight_on = f->flight_move = f->flight_look = f->flight_attr = f->flight_phase = 0;
+  f->flight_delta = f->flight_accum = (v3){0};
   body->flight_pitch = 0;
 }
 
@@ -131,9 +131,9 @@ static void ff_flight_mount(FfBody *body, FfStride *s, u32 ride) {
 // the pass begins with FORWARD or STAND from the propulsion it holds, each Space press toggles ACC_START/ACC_STOP
 // (a start also sends FORWARD), a mouse move turns yaw by -dx/2 and pitch by dy/4 (held at 45 in its direction),
 // W looks down only above GetFullHeight (otherwise the look held continues), S looks up, A over D turns
-static void ff_flight_command(FfBody *body, FfStride *s, u32 keys, u32 presses, i32 dx, i32 dy, u32 side) {
-  s->flight_move = s->flight_on || presses;
-  s->flight_on ^= presses & 1u;
+static void ff_flight_command(FfBody *body, FfStride *s, FfFlight *f, u32 keys, u32 presses, i32 dx, i32 dy, u32 side) {
+  f->flight_move = f->flight_on || presses;
+  f->flight_on ^= presses & 1u;
   dx = MIN(MAX(dx, -360), 360), dy = MIN(MAX(dy, -360), 360);
   if (dx) s->angle = ff_motion_angle(s->angle - (f32)dx / 2.0f);
   f32 add = (f32)dy / 4.0f, pitch = body->flight_pitch + add;
@@ -141,29 +141,29 @@ static void ff_flight_command(FfBody *body, FfStride *s, u32 keys, u32 presses, 
   else if (add < 0 && pitch < -45.0f) pitch = -45.0f;
   body->flight_pitch = pitch;
   if (keys & FF_KEY_AHEAD) {
-    if (ff_flight_height(body->pos, side) < body->pos.y) s->flight_look = FF_FLIGHT_LOOK_DOWN;
-  } else s->flight_look = keys & FF_KEY_BACK ? FF_FLIGHT_LOOK_UP : FF_FLIGHT_LOOK_NONE;
+    if (ff_flight_height(body->pos, side) < body->pos.y) f->flight_look = FF_FLIGHT_LOOK_DOWN;
+  } else f->flight_look = keys & FF_KEY_BACK ? FF_FLIGHT_LOOK_UP : FF_FLIGHT_LOOK_NONE;
   s->turn = keys & FF_KEY_LEFT ? 1 : keys & FF_KEY_RIGHT ? -1 : 0;
 }
 
 // one ProcessAction in flight: ProcessState2's FMOVE/STAND power (fFlightSpeed * 0.75), turn (fFlightLRAngle sent as
 // a whole hundredth, 2.5 times without propulsion) and look (fFlightTBAngle inside +-45) before ProcessFlyMove
 // (ActionMoverState2.cpp:464-521; ActionMoverMsg2.cpp:85-103; WndWorldControlPlayer.cpp:826-835, 862-878)
-static void ff_flight_step(FfBody *body, FfStride *s, const FfItemProp *ride, u32 side) {
+static void ff_flight_step(FfBody *body, FfStride *s, FfFlight *f, const FfItemProp *ride, u32 side) {
   if (s->turn) {
-    f32 turn = (f32)(i32)(ride->flight_lr_angle * 100.0f) / 100.0f * (s->flight_on ? 1.0f : 2.5f);
+    f32 turn = (f32)(i32)(ride->flight_lr_angle * 100.0f) / 100.0f * (f->flight_on ? 1.0f : 2.5f);
     s->angle = ff_motion_angle(s->angle + turn * (f32)s->turn);
   }
-  if (s->flight_look == FF_FLIGHT_LOOK_UP && body->flight_pitch > -45.0f) body->flight_pitch -= ride->flight_tb_angle;
-  else if (s->flight_look == FF_FLIGHT_LOOK_DOWN && body->flight_pitch < 45.0f) body->flight_pitch += ride->flight_tb_angle;
+  if (f->flight_look == FF_FLIGHT_LOOK_UP && body->flight_pitch > -45.0f) body->flight_pitch -= ride->flight_tb_angle;
+  else if (f->flight_look == FF_FLIGHT_LOOK_DOWN && body->flight_pitch < 45.0f) body->flight_pitch += ride->flight_tb_angle;
   body->yaw = s->angle * (M_PI / 180.0f);
-  s->flight_delta = ff_flight_velocity(s->flight_delta, body->yaw, body->flight_pitch,
-                                       s->flight_move ? ride->flight_speed * 0.75f : 0.0f);
-  s->flight_accum = v3_add(s->flight_accum, s->flight_delta);
-  if (++s->flight_phase < FF_FLIGHT_ACTIONS) return;
-  s->flight_phase = 0;
-  if (s->flight_move || v3_dot(s->flight_accum, s->flight_accum) != 0) s->flight_attr = ff_flight_collide(body, s, side);
-  s->flight_accum = (v3){0};
+  f->flight_delta = ff_flight_velocity(f->flight_delta, body->yaw, body->flight_pitch,
+                                       f->flight_move ? ride->flight_speed * 0.75f : 0.0f);
+  f->flight_accum = v3_add(f->flight_accum, f->flight_delta);
+  if (++f->flight_phase < FF_FLIGHT_ACTIONS) return;
+  f->flight_phase = 0;
+  if (f->flight_move || v3_dot(f->flight_accum, f->flight_accum) != 0) f->flight_attr = ff_flight_collide(body, f, side);
+  f->flight_accum = (v3){0};
 }
 
 #endif

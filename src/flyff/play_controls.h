@@ -255,9 +255,9 @@ static void ff_town_client(FlyffRuntime *s) {
     // a returning character stands where it left, facing the way it faced, the camera behind it
     s->seen.joined = true;
     s->seen.walk_count = s->seen.said.stride.walk_count;
-    s->seen.flight_count = s->seen.said.stride.flight_count;
-    s->seen.flight_mouse_x = s->seen.said.stride.flight_mouse_x;
-    s->seen.flight_mouse_y = s->seen.said.stride.flight_mouse_y;
+    s->seen.flight_count = s->seen.said.flight.flight_count;
+    s->seen.flight_mouse_x = s->seen.said.flight.flight_mouse_x;
+    s->seen.flight_mouse_y = s->seen.said.flight.flight_mouse_y;
     s->seen.walk_key = s->seen.walk_poll = false;
     s->focus = s->play.position = body->pos;
     s->seen.feed_seq = feed->seq;
@@ -759,9 +759,9 @@ static void ff_play_present(FlyffRuntime *s) {
     b32 mounted = ride && p->hp > 0;
     if (ride) {
       const FfBody *body = s->seen.own ? ecs_component_get(s->ecs,s->seen.own,FfBody) : NULL;
-      const FfStride *stride = s->seen.own ? ecs_component_get(s->ecs,s->seen.own,FfStride) : NULL;
+      const FfFlight *flight = s->seen.own ? ecs_component_get(s->ecs,s->seen.own,FfFlight) : NULL;
       tr.rotation = ff_ride_rotation(s->heading, body ? body->flight_pitch : 0);
-      if (mounted) token = ff_ride_pose(ride, stride && stride->flight_on, s->motion.turn), loop = true, seek = -1;
+      if (mounted) token = ff_ride_pose(ride, flight && flight->flight_on, s->motion.turn), loop = true, seek = -1;
     }
     ff_model_set_transform(s->ecs,&s->player,tr);
     i32 playing = ff_model_play(s->ecs,s->assets,&s->player,token,loop,!mounted && s->player_seq != p->motion_seq);

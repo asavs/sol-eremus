@@ -120,6 +120,8 @@ void test_ff_flight_actions(void) {
     test_check_true(FT_SERVER(s, 0, FfProgress)->fp == 38 && FT_SERVER(s, 0, FfProgress)->mp == mp);
     // bread has no ready time, so it is eaten aloft (DoUseItemFood); the oracle's Bread 5 -> 4 at takeoff height
     FfCharacter *c = ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfCharacter);
+    // the fixture's level set the stats, so the maximum the food caps at is recomputed first
+    ff_town_max_hp(c, FT_SERVER(s, 0, FfProgress), FT_SERVER(s, 0, FfGear), FT_SERVER(s, 0, FfBuffs));
     c->hp = 1;
     // standing recovery held off, attack mode's clock included, so only the bread moves HP
     FfAvatar *a = ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfAvatar);
@@ -151,15 +153,15 @@ void test_ff_flight_actions(void) {
     }
     lane_sync();
   }
-  // a ground mob raging at the avatar that rides breaks off and goes home at its next process (AIMonster.cpp:
-  // 1619-1629), and one idle never scans a rider (AIInterface.cpp:233-243)
+  // a ground mob raging at the avatar that rides breaks off and goes home at its next process, here already at its anchor
+  // (AIMonster.cpp:1619-1629), and one idle never scans a rider (AIInterface.cpp:233-243)
   local_shared i32 rider_hp;
   if (is_main_thread()) ft_flight_rage(s, mob), rider_hp = FT_SERVER(s, 0, FfCharacter)->hp;
   lane_sync();
   ft_run(s, 8);
   if (is_main_thread()) {
     const FfMob *m = ft_mob_get(s->sw, mob);
-    test_check_true(m->act == FF_TOWN_ACT_RETURN && !m->target && FT_SERVER(s, 0, FfCharacter)->hp == rider_hp);
+    test_check_true(m->act != FF_TOWN_ACT_RAGE && !m->target && FT_SERVER(s, 0, FfCharacter)->hp == rider_hp);
     ft_flight_lurk(s, mob);
   }
   lane_sync();

@@ -75,6 +75,7 @@ static b32 ff_town_read_avatar(NetcodeClient *cl, u32 id, FfTownSeen *view) {
          netcode_client_snapshot_component(cl, id, &FfQuestLog_net_desc, &view->said.quests, &at) &&
          netcode_client_snapshot_component(cl, id, &FfFeed_net_desc, &view->said.feed, &at) &&
          netcode_client_snapshot_component(cl, id, &FfStride_net_desc, &view->said.stride, &at) &&
+         netcode_client_snapshot_component(cl, id, &FfFlight_net_desc, &view->said.flight, &at) &&
          netcode_client_snapshot_component(cl, id, &FfBuffs_net_desc, &view->said.buffs, &at) &&
          netcode_client_snapshot_component(cl, id, &FfSkillBar_net_desc, &view->said.skill_bar, &at) &&
          netcode_client_snapshot_component(cl, id, &FfParty_net_desc, &view->said.party, &at);

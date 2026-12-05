@@ -81,12 +81,13 @@ def prepare_rides(pack, selection):
     keys, clips, defs = set(), list(selection["motions"]), []
     for symbol, kind in (("II_RID_RID_STI_MAGIC", "IK3_STICK"), ("II_RID_RID_BOR_HOVER", "IK3_BOARD")):
         key, idx, (server, refs, _), (client, _, _), _ = _item_mesh(pack, models, typ, symbol)
-        base = server["dwUseMotion"]
+        use = _one((k for k in server if k.startswith("dwUseMotion")), "ride use motion")
+        base = server[use]
         _need(client["dwParts"] == server["dwParts"] == "PARTS_RIDE"
               and client["dwItemKind3"] == server["dwItemKind3"] == kind
-              and client["dwUseMotion"] == base and isinstance(base, str) and base.startswith("MTI_FSTAND1_"),
+              and client.get(use) == base and isinstance(base, str) and base.startswith("MTI_FSTAND1_"),
               f"{symbol}: inconsistent ride type or base motion")
-        first = _ref(server, refs, "dwUseMotion", "motionSlot")
+        first = _ref(server, refs, use, "motionSlot")
         keys.add(key)
         poses = []
         for action in ("FSTAND1", "FRUNNING1", "FLTURN1", "FRTURN1"):

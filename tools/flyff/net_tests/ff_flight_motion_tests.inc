@@ -18,17 +18,29 @@ hz_internal const FfItemProp *fl_ride(const char *symbol) {
 hz_internal f32 fl_set_angle(f32 degrees) { return (f32)((360.0 / 65536) * ((i32)(degrees * (65536 / 360.0)) & 65535)); }
 
 // a mover in flight at a point, its ride just mounted
-hz_internal void fl_mount(FfBody *b, FfStride *s, v3 at, const FfItemProp *ride) {
+hz_internal void fl_mount(FfBody *b, FfStride *s, FfFlight *f, v3 at, const FfItemProp *ride) {
   *b = (FfBody){.pos = at};
   *s = (FfStride){0};
-  ff_flight_mount(b, s, ride->id);
+  *f = (FfFlight){0};
+  ff_flight_mount(b, s, f, ride->id);
+}
+
+// every lane: the network run on, witnessed after each step, until the server has simulated tick t
+hz_internal void fl_witness_to(FtSim *s, u32 t, FtWitness *w) {
+  local_shared b32 more;
+  for (;;) {
+    if (is_main_thread()) more = ft_tick(s) < t;
+    lane_sync();
+    if (!more) break;
+    ft_run_witnessed(s, 1, w);
+  }
 }
 
 // whole server ticks of flight steps (ff_town_steps), counting the actions
-hz_internal u32 fl_fly(FfBody *b, FfStride *s, const FfItemProp *ride, u32 *tick, u32 ticks) {
+hz_internal u32 fl_fly(FfBody *b, FfStride *s, FfFlight *f, const FfItemProp *ride, u32 *tick, u32 ticks) {
   u32 actions = 0;
   for (u32 n = 0; n < ticks; ++n)
-    for (u32 k = ff_town_steps((*tick)++); k; --k, ++actions) ff_flight_step(b, s, ride, FF_COLL_SERVER);
+    for (u32 k = ff_town_steps((*tick)++); k; --k, ++actions) ff_flight_step(b, s, f, ride, FF_COLL_SERVER);
   return actions;
 }
 
@@ -42,15 +54,16 @@ void test_ff_flight_motion(void) {
                   broom->flight_tb_angle == FL_BROOM_TB);
   FfBody b;
   FfStride s;
+  FfFlight f;
 
   // propulsion: ProcessFlyMove's recurrence written out for a level heading, 0.75 * fFlightSpeed added under 0.3 a step
   // and FRIC_AIR 0.011 each step, the position moving every fourth action (ActionMoverState2.cpp:17, 405-427;
   // ActionMoverState2.cpp:483; ActionMoverCollision.cpp:21-125). Per 60-tick second against §26's hover windows
   // (2.355, 6.010, 7.893, 8.788, 9.255, 9.284, 9.603, 9.455 world units/s)
   v3 start = {6915.0f, 150.0f, -2791.0f};
-  fl_mount(&b, &s, start, hover);
-  ff_flight_command(&b, &s, 0, 1, 0, 0, FF_COLL_SERVER);
-  test_check_true(s.flight_on == 1 && s.flight_move == 1 && b.flight_pitch == 0 && s.angle == 0);
+  fl_mount(&b, &s, &f, start, hover);
+  ff_flight_command(&b, &s, &f, 0, 1, 0, 0, FF_COLL_SERVER);
+  test_check_true(f.flight_on == 1 && f.flight_move == 1 && b.flight_pitch == 0 && s.angle == 0);
   f32 v = 0, accum = 0, z = start.z, windows[8];
   u32 tick = 1, phase = 0;
   for (u32 second = 0; second < 8; ++second) {
@@ -62,7 +75,7 @@ void test_ff_flight_motion(void) {
         accum += v;
         if (++phase == 4) z += accum, accum = 0, phase = 0;
       }
-      fl_fly(&b, &s, hover, &tick, 1);
+      fl_fly(&b, &s, &f, hover, &tick, 1);
       test_check_true(m_absf(b.pos.z - z) < 1e-3f && b.pos.x == start.x && b.pos.y == start.y);
     }
     windows[second] = b.pos.z - from;
@@ -75,43 +88,43 @@ void test_ff_flight_motion(void) {
   test_check_true(steady > 9.3f && steady < 9.8f);
   for (u32 i = 4; i < 8; ++i) test_check_true(windows[i] > 8.9f && windows[i] < 10.3f);
   // the terminal speed 0.989 * a / 0.011 a step stays under the 0.3 cap
-  test_check_true(m_absf(v3_length(s.flight_delta) - 0.989f * FL_SPEED * 0.75f / 0.011f) < 0.002f);
+  test_check_true(m_absf(v3_length(f.flight_delta) - 0.989f * FL_SPEED * 0.75f / 0.011f) < 0.002f);
 
   // decay: ACC_STOP leaves FMOVE's thrust for the pass, STAND then takes it, and FRIC_AIR alone brings the ride to
   // rest under 0.0002 (ActionMoverState2.cpp:427-436; WndWorldControlPlayer.cpp:672-704)
-  ff_flight_command(&b, &s, 0, 1, 0, 0, FF_COLL_SERVER);
-  test_check_true(s.flight_on == 0 && s.flight_move == 1);
-  ff_flight_command(&b, &s, 0, 0, 0, 0, FF_COLL_SERVER);
-  test_check_true(s.flight_move == 0);
-  f32 decayed = v3_length(s.flight_delta);
+  ff_flight_command(&b, &s, &f, 0, 1, 0, 0, FF_COLL_SERVER);
+  test_check_true(f.flight_on == 0 && f.flight_move == 1);
+  ff_flight_command(&b, &s, &f, 0, 0, 0, 0, FF_COLL_SERVER);
+  test_check_true(f.flight_move == 0);
+  f32 decayed = v3_length(f.flight_delta);
   for (u32 k = ff_town_steps(tick); k; --k) decayed *= 1.0f - 0.011f;
-  fl_fly(&b, &s, hover, &tick, 1);
-  test_check_true(m_absf(v3_length(s.flight_delta) - decayed) < 1e-4f);
-  fl_fly(&b, &s, hover, &tick, 900);
-  test_check_true(v3_dot(s.flight_delta, s.flight_delta) == 0 && v3_dot(s.flight_accum, s.flight_accum) == 0);
+  fl_fly(&b, &s, &f, hover, &tick, 1);
+  test_check_true(m_absf(v3_length(f.flight_delta) - decayed) < 1e-4f);
+  fl_fly(&b, &s, &f, hover, &tick, 900);
+  test_check_true(v3_dot(f.flight_delta, f.flight_delta) == 0 && v3_dot(f.flight_accum, f.flight_accum) == 0);
   v3 rest = b.pos;
-  fl_fly(&b, &s, hover, &tick, 30);
+  fl_fly(&b, &s, &f, hover, &tick, 30);
   test_check_true(v3_length(v3_sub(b.pos, rest)) == 0);
   // two presses lost together toggle nothing; three toggle once
-  ff_flight_command(&b, &s, 0, 2, 0, 0, FF_COLL_SERVER);
-  test_check_true(s.flight_on == 0 && s.flight_move == 1);
-  ff_flight_command(&b, &s, 0, 3, 0, 0, FF_COLL_SERVER);
-  test_check_true(s.flight_on == 1);
+  ff_flight_command(&b, &s, &f, 0, 2, 0, 0, FF_COLL_SERVER);
+  test_check_true(f.flight_on == 0 && f.flight_move == 1);
+  ff_flight_command(&b, &s, &f, 0, 3, 0, 0, FF_COLL_SERVER);
+  test_check_true(f.flight_on == 1);
 
   // turn: the hundredths OBJMSG_LTURN carries, 2.5 times without propulsion, each action (ActionMoverMsg2.cpp:85-103;
   // ActionMoverState2.cpp:493-512)
   const FfItemProp *rides[2] = {hover, broom};
   for (u32 r = 0; r < 2; ++r) {
     for (u32 on = 0; on < 2; ++on) {
-      fl_mount(&b, &s, start, rides[r]);
-      s.flight_on = on;
-      ff_flight_command(&b, &s, FF_KEY_LEFT | FF_KEY_RIGHT, 0, 0, 0, FF_COLL_SERVER);
-      s.flight_on = on;
-      ff_flight_step(&b, &s, rides[r], FF_COLL_SERVER);
+      fl_mount(&b, &s, &f, start, rides[r]);
+      f.flight_on = on;
+      ff_flight_command(&b, &s, &f, FF_KEY_LEFT | FF_KEY_RIGHT, 0, 0, 0, FF_COLL_SERVER);
+      f.flight_on = on;
+      ff_flight_step(&b, &s, &f, rides[r], FF_COLL_SERVER);
       f32 turn = (f32)(i32)(rides[r]->flight_lr_angle * 100.0f) / 100.0f * (on ? 1.0f : 2.5f);
-      test_check_true(s.angle == fl_set_angle(turn) && b.yaw == s.angle * (M_PI / 180.0f));
-      ff_flight_command(&b, &s, FF_KEY_RIGHT, 0, 0, 0, FF_COLL_SERVER);
-      ff_flight_step(&b, &s, rides[r], FF_COLL_SERVER);
+      test_check_true(s.angle == fl_set_angle(turn) && b.yaw == (f32)(s.angle * (M_PI / 180.0f)));
+      ff_flight_command(&b, &s, &f, FF_KEY_RIGHT, 0, 0, 0, FF_COLL_SERVER);
+      ff_flight_step(&b, &s, &f, rides[r], FF_COLL_SERVER);
       test_check_true(s.angle == fl_set_angle(fl_set_angle(turn) - turn));
     }
   }
@@ -119,48 +132,50 @@ void test_ff_flight_motion(void) {
   // pitch: S raises the nose by fFlightTBAngle while above -45, W lowers it while under 45 but only commands it above
   // GetFullHeight, else the look it held continues (ActionMoverState2.cpp:514-521; WndWorldControlPlayer.cpp:838-852)
   for (u32 r = 0; r < 2; ++r) {
-    fl_mount(&b, &s, start, rides[r]);
+    fl_mount(&b, &s, &f, start, rides[r]);
     f32 expect = 0;
-    ff_flight_command(&b, &s, FF_KEY_BACK, 0, 0, 0, FF_COLL_SERVER);
+    ff_flight_command(&b, &s, &f, FF_KEY_BACK, 0, 0, 0, FF_COLL_SERVER);
     for (u32 n = 0; n < 60; ++n) {
       if (expect > -45.0f) expect -= rides[r]->flight_tb_angle;
-      ff_flight_step(&b, &s, rides[r], FF_COLL_SERVER);
+      ff_flight_step(&b, &s, &f, rides[r], FF_COLL_SERVER);
     }
-    test_check_true(s.flight_look == FF_FLIGHT_LOOK_UP && b.flight_pitch == expect && expect <= -45.0f &&
+    test_check_true(f.flight_look == FF_FLIGHT_LOOK_UP && b.flight_pitch == expect && expect <= -45.0f &&
                     expect > -45.0f - rides[r]->flight_tb_angle);
-    ff_flight_command(&b, &s, FF_KEY_AHEAD | FF_KEY_BACK, 0, 0, 0, FF_COLL_SERVER);
+    ff_flight_command(&b, &s, &f, FF_KEY_AHEAD | FF_KEY_BACK, 0, 0, 0, FF_COLL_SERVER);
     for (u32 n = 0; n < 120; ++n) {
       if (expect < 45.0f) expect += rides[r]->flight_tb_angle;
-      ff_flight_step(&b, &s, rides[r], FF_COLL_SERVER);
+      ff_flight_step(&b, &s, &f, rides[r], FF_COLL_SERVER);
     }
-    test_check_true(s.flight_look == FF_FLIGHT_LOOK_DOWN && m_absf(b.flight_pitch - expect) < 1e-4f && expect >= 45.0f);
-    ff_flight_command(&b, &s, 0, 0, 0, 0, FF_COLL_SERVER);
-    test_check_true(s.flight_look == FF_FLIGHT_LOOK_NONE);
+    test_check_true(f.flight_look == FF_FLIGHT_LOOK_DOWN && m_absf(b.flight_pitch - expect) < 1e-4f && expect >= 45.0f);
+    ff_flight_command(&b, &s, &f, 0, 0, 0, 0, FF_COLL_SERVER);
+    test_check_true(f.flight_look == FF_FLIGHT_LOOK_NONE);
   }
-  v3 land = {6915.0f, 0, -2965.0f}; // §26 legal landing, terrain cell 97.59
-  test_check_true(flyff_world_land_height(land.x, land.z, &land.y) && m_absf(land.y - 97.5907f) < 0.5f);
+  // §26 legal landing; its "terrain cell 97.59" is the height vertex at the cell's corner (6912, -2964)
+  v3 land = {6915.0f, 0, -2965.0f}, corner = {6912.0f, 0, -2964.0f};
+  test_check_true(flyff_world_land_height(corner.x, corner.z, &corner.y) && m_absf(corner.y - 97.5907f) < 1e-3f);
+  test_check_true(flyff_world_land_height(land.x, land.z, &land.y));
   test_check_true(m_absf(ff_flight_height((v3){land.x, land.y + 20, land.z}, FF_COLL_SERVER) - land.y) < 1e-3f);
-  fl_mount(&b, &s, land, hover);
-  ff_flight_command(&b, &s, FF_KEY_AHEAD, 0, 0, 0, FF_COLL_SERVER);
-  test_check_true(s.flight_look == FF_FLIGHT_LOOK_NONE);
-  s.flight_look = FF_FLIGHT_LOOK_DOWN;
-  ff_flight_command(&b, &s, FF_KEY_AHEAD, 0, 0, 0, FF_COLL_SERVER);
-  test_check_true(s.flight_look == FF_FLIGHT_LOOK_DOWN);
+  fl_mount(&b, &s, &f, land, hover);
+  ff_flight_command(&b, &s, &f, FF_KEY_AHEAD, 0, 0, 0, FF_COLL_SERVER);
+  test_check_true(f.flight_look == FF_FLIGHT_LOOK_NONE);
+  f.flight_look = FF_FLIGHT_LOOK_DOWN;
+  ff_flight_command(&b, &s, &f, FF_KEY_AHEAD, 0, 0, 0, FF_COLL_SERVER);
+  test_check_true(f.flight_look == FF_FLIGHT_LOOK_DOWN);
   b.pos.y += 1;
-  s.flight_look = FF_FLIGHT_LOOK_NONE;
-  ff_flight_command(&b, &s, FF_KEY_AHEAD, 0, 0, 0, FF_COLL_SERVER);
-  test_check_true(s.flight_look == FF_FLIGHT_LOOK_DOWN);
+  f.flight_look = FF_FLIGHT_LOOK_NONE;
+  ff_flight_command(&b, &s, &f, FF_KEY_AHEAD, 0, 0, 0, FF_COLL_SERVER);
+  test_check_true(f.flight_look == FF_FLIGHT_LOOK_DOWN);
 
   // mouse: yaw -= dx / 2, pitch += dy / 4 held at 45 in the direction it moves (WndWorldControlPlayer.cpp:899-916)
-  fl_mount(&b, &s, start, hover);
-  ff_flight_command(&b, &s, 0, 0, 40, -40, FF_COLL_SERVER);
+  fl_mount(&b, &s, &f, start, hover);
+  ff_flight_command(&b, &s, &f, 0, 0, 40, -40, FF_COLL_SERVER);
   test_check_true(s.angle == fl_set_angle(-20.0f) && b.flight_pitch == -10.0f);
-  ff_flight_command(&b, &s, 0, 0, 0, 400, FF_COLL_SERVER);
+  ff_flight_command(&b, &s, &f, 0, 0, 0, 400, FF_COLL_SERVER);
   test_check_true(b.flight_pitch == 45.0f);
   b.flight_pitch = 50.0f;
-  ff_flight_command(&b, &s, 0, 0, 0, -4, FF_COLL_SERVER);
+  ff_flight_command(&b, &s, &f, 0, 0, 0, -4, FF_COLL_SERVER);
   test_check_true(b.flight_pitch == 49.0f);
-  ff_flight_command(&b, &s, 0, 0, (i32)0x7fffffff, 0, FF_COLL_SERVER);
+  ff_flight_command(&b, &s, &f, 0, 0, (i32)0x7fffffff, 0, FF_COLL_SERVER);
   test_check_true(s.angle == fl_set_angle(fl_set_angle(-20.0f) - 180.0f));
 
   // bounds: Madrigal's ceiling 200, the cloud floor 85 where no solid height lies under it, else GetFullHeight
@@ -177,25 +192,28 @@ void test_ff_flight_motion(void) {
   }
   test_check_true(!flyff_world_cloud(-100.0f, 100.0f));
   // climbing hard into the ceiling stops there
-  fl_mount(&b, &s, (v3){start.x, 196.0f, start.z}, hover);
+  fl_mount(&b, &s, &f, (v3){start.x, 196.0f, start.z}, hover);
   b.flight_pitch = -45.0f;
-  ff_flight_command(&b, &s, 0, 1, 0, 0, FF_COLL_SERVER);
+  ff_flight_command(&b, &s, &f, 0, 1, 0, 0, FF_COLL_SERVER);
   f32 top = 0;
   for (u32 n = 0; n < 600; ++n) {
-    fl_fly(&b, &s, hover, &tick, 1);
+    fl_fly(&b, &s, &f, hover, &tick, 1);
     top = m_maxf(top, b.pos.y);
   }
   test_check_true(top == FF_FLIGHT_MAX_Y && b.pos.y == FF_FLIGHT_MAX_Y && b.pos.z > start.z + 30);
   // diving into open land stops at GetFullHeight, sampled one metre up
-  fl_mount(&b, &s, (v3){land.x, land.y + 8, land.z}, hover);
+  fl_mount(&b, &s, &f, (v3){land.x, land.y + 8, land.z}, hover);
   b.flight_pitch = 45.0f;
-  ff_flight_command(&b, &s, 0, 1, 0, 0, FF_COLL_SERVER);
-  for (u32 n = 0; n < 120; ++n) {
-    fl_fly(&b, &s, hover, &tick, 1);
+  ff_flight_command(&b, &s, &f, 0, 1, 0, 0, FF_COLL_SERVER);
+  for (u32 n = 0; n < 360; ++n) {
+    fl_fly(&b, &s, &f, hover, &tick, 1);
     test_check_true(b.pos.y >= ff_flight_height((v3){b.pos.x, b.pos.y + 1, b.pos.z}, FF_COLL_SERVER) - 1e-4f);
   }
   f32 floor = 0;
-  test_check_true(flyff_world_land_height(b.pos.x, b.pos.z, &floor) && m_absf(b.pos.y - floor) < 0.05f);
+  test_check_true(flyff_world_land_height(b.pos.x, b.pos.z, &floor));
+  f32 full = ff_flight_height((v3){b.pos.x, b.pos.y + 1, b.pos.z}, FF_COLL_SERVER);
+  log_info("Flaris flight: dive rests at % over full height % and land %", fmt_f32(b.pos.y), fmt_f32(full), fmt_f32(floor));
+  test_check_true(m_absf(b.pos.y - full) < 0.05f && full >= floor - 1e-3f);
   // the river bridge: GetFullHeight takes the deck's face over the 95 m bed (spec 03's deck, ff_stride_tests.inc)
   f32 bed = 0;
   test_check_true(flyff_world_land_height(7066.0f, -3243.77f, &bed));
@@ -205,12 +223,12 @@ void test_ff_flight_motion(void) {
   v3 edge = {7630.0f, 0, -2562.0f};
   test_check_true(flyff_world_land_height(edge.x, edge.z, &edge.y));
   edge.y += 10;
-  fl_mount(&b, &s, edge, hover);
-  ff_flight_command(&b, &s, 0, 1, 0, 0, FF_COLL_SERVER);
+  fl_mount(&b, &s, &f, edge, hover);
+  ff_flight_command(&b, &s, &f, 0, 1, 0, 0, FF_COLL_SERVER);
   b32 held = false;
   for (u32 n = 0; n < 600; ++n) {
-    fl_fly(&b, &s, hover, &tick, 1);
-    held = held || s.flight_attr == FF_ATTR_NOMOVE;
+    fl_fly(&b, &s, &f, hover, &tick, 1);
+    held = held || f.flight_attr == FF_ATTR_NOMOVE;
     test_check_true(flyff_world_attribute(b.pos.x, b.pos.z) != FF_ATTR_NOMOVE && b.pos.x == edge.x);
   }
   test_check_true(held && b.pos.z > edge.z && flyff_world_attribute(b.pos.x, b.pos.z + 1.0f) == FF_ATTR_NOMOVE);
@@ -253,7 +271,7 @@ void test_ff_flight_prediction(void) {
     ft_client_open(s, 0, 9640u, 9640u);
     w = ALLOC(&s->a, FtWitness);
     mem_zero(w, sizeof *w);
-    at = (v3){6915.0f, 0, -2791.0f}; // §26 hover takeoff
+    at = (v3){6915.0f, 0, -2965.0f}; // §26 hover takeoff from legal land
     test_check_true(flyff_world_land_height(at.x, at.z, &at.y));
   }
   lane_sync();
@@ -273,30 +291,32 @@ void test_ff_flight_prediction(void) {
   lane_sync();
   ft_run(s, 60);
   if (is_main_thread()) {
-    test_check_true(FT_SERVER(s, 0, FfStride)->flight_item == hover->id && FT_CLIENT(s, 0, FfStride)->flight_item == hover->id);
-    test_check_true(FT_CLIENT(s, 0, FfGear)->item[FF_PARTS_RIDE] == hover->id && FT_SERVER(s, 0, FfStride)->flight_on == 0);
+    test_check_true(FT_SERVER(s, 0, FfFlight)->flight_item == hover->id && FT_CLIENT(s, 0, FfFlight)->flight_item == hover->id);
+    test_check_true(FT_CLIENT(s, 0, FfGear)->item[FF_PARTS_RIDE] == hover->id && FT_SERVER(s, 0, FfFlight)->flight_on == 0);
     base = FT_SERVER(s, 0, FfBody)->pos;
-    FfInput *in = ecs_component_get_mut(s->c[0].w, ft_own(s, 0), FfInput);
-    in->flight_count = FT_CLIENT(s, 0, FfStride)->flight_count + 1;
-    in->flight_mouse_x = FT_CLIENT(s, 0, FfStride)->flight_mouse_x + 40;
-    in->flight_mouse_y = FT_CLIENT(s, 0, FfStride)->flight_mouse_y;
+    // the client's counts ride every input from its view (ff_town_client_input)
+    FfTownSeen *view = &s->c[0].view;
+    view->flight_count = FT_CLIENT(s, 0, FfFlight)->flight_count + 1;
+    view->flight_mouse_x = FT_CLIENT(s, 0, FfFlight)->flight_mouse_x + 40;
+    view->flight_mouse_y = FT_CLIENT(s, 0, FfFlight)->flight_mouse_y;
     s->c[0].keys = FF_KEY_BACK;
     from = ft_tick(s);
   }
   lane_sync();
-  ft_run_witnessed(s, 30, w);
+  fl_witness_to(s, from + 30, w);
   if (is_main_thread()) s->c[0].keys = 0;
   lane_sync();
-  ft_run_witnessed(s, 330, w);
+  fl_witness_to(s, from + 360, w);
   if (is_main_thread()) at = FT_SERVER(s, 0, FfBody)->pos;
   lane_sync();
-  ft_run_witnessed(s, 240, w);
+  fl_witness_to(s, from + 600, w);
   if (is_main_thread()) {
     const FfStride *t = FT_SERVER(s, 0, FfStride);
+    const FfFlight *fl = FT_SERVER(s, 0, FfFlight);
     const FfBody *b = FT_SERVER(s, 0, FfBody);
     f32 speed = v3_length(v3_sub(b->pos, at)) / 4.0f;
     log_info("Flaris flight: owner climbs at % world units/s, pitch %", fmt_f32(speed), fmt_f32(b->flight_pitch));
-    test_check_true(t->flight_on == 1 && t->move == FF_MOVE_STAND && t->angle == fl_set_angle(-20.0f));
+    test_check_true(fl->flight_on == 1 && t->move == FF_MOVE_STAND && t->angle == fl_set_angle(-20.0f));
     test_check_true(b->flight_pitch < -20.0f && b->flight_pitch >= -45.6f - 1e-4f && fm_whole(b->flight_pitch / FL_HOVER_TB));
     test_check_true(speed > 9.3f && speed < 9.8f && b->pos.y > base.y + 20 && b->pos.y < FF_FLIGHT_MAX_Y);
     test_check_true(FT_CLIENT(s, 0, FfBody)->flight_pitch == b->flight_pitch);
@@ -306,20 +326,20 @@ void test_ff_flight_prediction(void) {
     test_check_true(held >= 400 && agree == held);
     // the stop press is lost with every input for a while, then lands once
     s->drop_inputs = true;
-    ecs_component_get_mut(s->c[0].w, ft_own(s, 0), FfInput)->flight_count += 1;
+    s->c[0].view.flight_count += 1;
   }
   lane_sync();
   ft_run(s, 10);
   if (is_main_thread()) {
-    test_check_true(FT_SERVER(s, 0, FfStride)->flight_on == 1);
+    test_check_true(FT_SERVER(s, 0, FfFlight)->flight_on == 1);
     s->drop_inputs = false;
   }
   lane_sync();
   ft_run(s, 30);
   if (is_main_thread()) {
-    const FfStride *t = FT_SERVER(s, 0, FfStride);
-    test_check_true(t->flight_on == 0 && t->flight_move == 0 &&
-                    t->flight_count == ecs_component_get(s->c[0].w, ft_own(s, 0), FfInput)->flight_count);
+    const FfFlight *fl = FT_SERVER(s, 0, FfFlight);
+    test_check_true(fl->flight_on == 0 && fl->flight_move == 0 &&
+                    fl->flight_count == ecs_component_get(s->c[0].w, ft_own(s, 0), FfInput)->flight_count);
     pitch = FT_SERVER(s, 0, FfBody)->flight_pitch;
     // the ground mover's forward, jump and destination do nothing in the air; W above the land looks down
     s->c[0].keys = FF_KEY_AHEAD | FF_KEY_JUMP;
@@ -328,8 +348,9 @@ void test_ff_flight_prediction(void) {
   ft_run(s, 20);
   if (is_main_thread()) {
     const FfStride *t = FT_SERVER(s, 0, FfStride);
+    const FfFlight *fl = FT_SERVER(s, 0, FfFlight);
     test_check_true(t->move == FF_MOVE_STAND && t->jump == FF_JUMP_NONE && !(t->flags & FF_STRIDE_DEST));
-    test_check_true(t->flight_look == FF_FLIGHT_LOOK_DOWN && FT_SERVER(s, 0, FfBody)->flight_pitch > pitch);
+    test_check_true(fl->flight_look == FF_FLIGHT_LOOK_DOWN && FT_SERVER(s, 0, FfBody)->flight_pitch > pitch);
     s->c[0].keys = 0;
     ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfCharacter)->hp = 0;
   }
@@ -345,9 +366,9 @@ void test_ff_flight_prediction(void) {
   lane_sync();
   ft_run(s, 30);
   if (is_main_thread()) {
-    const FfStride *t = FT_SERVER(s, 0, FfStride);
-    test_check_true(t->flight_item == 0 && t->flight_on == 0 && FT_SERVER(s, 0, FfBody)->flight_pitch == 0);
-    test_check_true(FT_SERVER(s, 0, FfBody)->pos.y < at.y - 1 && FT_CLIENT(s, 0, FfStride)->flight_item == 0);
+    const FfFlight *fl = FT_SERVER(s, 0, FfFlight);
+    test_check_true(fl->flight_item == 0 && fl->flight_on == 0 && FT_SERVER(s, 0, FfBody)->flight_pitch == 0);
+    test_check_true(FT_SERVER(s, 0, FfBody)->pos.y < at.y - 1 && FT_CLIENT(s, 0, FfFlight)->flight_item == 0);
     ft_destroy(s);
   }
   lane_sync();

@@ -344,15 +344,6 @@ typedef struct FfStride {
   NET_F(.smooth = NET_SMOOTH_NONE) f32 vy;
   i32 move, jump, turn, ground;
   u32 flags, click, walk_count;
-  u32 flight_count, flight_mouse_x, flight_mouse_y; // the input counts taken (FfInput)
-  u32 flight_item;  // the ride the flight state belongs to; another one resets it (ff_flight_mount)
-  u32 flight_on;    // OBJSTAF_ACC: propulsion toggled on
-  u32 flight_move;  // OBJSTA_FMOVE this pass: m_fAccPower is the ride's thrust
-  u32 flight_look;  // FF_FLIGHT_LOOK_*
-  u32 flight_attr;  // the terrain attribute this tick's flight collision met (FF_ATTR_*)
-  u32 flight_phase; // actions since the last ProcessCollision
-  NET_F(.smooth = NET_SMOOTH_NONE) v3 flight_delta; // m_vDelta per action
-  NET_F(.smooth = NET_SMOOTH_NONE) v3 flight_accum; // m_vDeltaAccu
   u32 clip;
   NET_F(.smooth = NET_SMOOTH_NONE) f32 old;
   NET_F(.smooth = NET_SMOOTH_NONE) f32 frame;
@@ -366,6 +357,23 @@ typedef struct FfStride {
   u32 started_clip[FF_TOWN_SWINGS];
   f32 started_speed[FF_TOWN_SWINGS];
 } FfStride;
+
+// the owner's flight mover beside FfStride while a ride is worn: the input counts taken, OBJSTAF_ACC and the
+// action state, m_vDelta and its four-action sum. Only its owner gets it, predicted as the stride is
+ECS_COMPONENT_TYPEDEF(FfFlight);
+HZ_REFLECT()
+NET_COMPONENT(.send = NET_SEND_PREDICTED, .owner = NET_OWNER_ONLY)
+typedef struct FfFlight {
+  u32 flight_count, flight_mouse_x, flight_mouse_y; // the input counts taken (FfInput)
+  u32 flight_item;  // the ride the flight state belongs to; another one resets it (ff_flight_mount)
+  u32 flight_on;    // OBJSTAF_ACC: propulsion toggled on
+  u32 flight_move;  // OBJSTA_FMOVE this pass: m_fAccPower is the ride's thrust
+  u32 flight_look;  // FF_FLIGHT_LOOK_*
+  u32 flight_attr;  // the terrain attribute this tick's flight collision met (FF_ATTR_*)
+  u32 flight_phase; // actions since the last ProcessCollision
+  NET_F(.smooth = NET_SMOOTH_NONE) v3 flight_delta; // m_vDelta per action
+  NET_F(.smooth = NET_SMOOTH_NONE) v3 flight_accum; // m_vDeltaAccu
+} FfFlight;
 
 // CMover::m_buffs' skill buffs: each one's skill, level and clock in sim ticks (IBuff m_tmInst, m_tmTotal). What they add
 // is their SetBuffSkill row's, so only these travel: its owner shows them and predicts its run speed from them
@@ -476,6 +484,7 @@ NET_GHOST(.mode = NET_GHOST_OWNER_PREDICTED, .input = FfInput, .position = body.
 typedef struct FfAvatarGhost {
   FfBody body;
   FfStride stride;
+  FfFlight flight;
   FfGear gear;
   FfCharacter character;
   FfProgress progress;
