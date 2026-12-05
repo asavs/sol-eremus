@@ -147,6 +147,7 @@ enum {
   FF_TID_SKILLLEVEL2,       // DoUseSkill's AddText("SkillLevel2 "): the second prerequisite skill's rank is short
   FF_TID_NOTELEWEAPON,      // TID_SKILL_NOTELEWEAPON: no weapon in hand carries an element
   FF_TID_DONOTUSEBUFF,      // TID_GAME_DONOTUSEBUFF: the target holds this buff at a higher level
+  FF_TID_FLIGHT_NOUSE,      // TID_PK_FLIGHT_NOUSE: an item with a ready time, used while riding
   FF_TID_USINGNOTLEVEL,     // TID_GAME_USINGNOTLEVEL: a Blinkwing's dwLimitLevel1 is above the level
 };
 
@@ -282,6 +283,7 @@ NET_COMPONENT()
 typedef struct FfBody {
   v3 pos;
   f32 yaw;
+  f32 flight_pitch; // CObj::m_fAngX in degrees while flying, positive nose down; 0 on the ground
 } FfBody;
 
 // FfInput.keys: the levels ControlGround reads each pass (WndWorldControlPlayer.cpp:383-553), the pass's ClearDest,
@@ -312,6 +314,9 @@ typedef struct FfInput {
   NET_F(.max = 32768) v3 dest; // bounds the whole Madrigal play space (FF_TOWN_SPACE)
   u32 click;
   u32 walk_count;
+  // in flight W looks down, S up, A and D turn; these count, never reset: Space presses and the mouse's signed pixel
+  // moves (modular sums). The server takes each new count once, so a lost or repeated input loses or repeats nothing
+  u32 flight_count, flight_mouse_x, flight_mouse_y;
   NET_F(.max = 1) NetInputEvent action;
   u32 seq; // the request's sequence number; the server takes each one once
   NET_F(.max = 33) u32 op; // overflow clamps to FF_REQ_COUNT, never a valid operation
@@ -357,6 +362,22 @@ typedef struct FfStride {
   u32 started_clip[FF_TOWN_SWINGS];
   f32 started_speed[FF_TOWN_SWINGS];
 } FfStride;
+
+// the owner's flight mover beside FfStride while a ride is worn: the input counts taken, OBJSTAF_ACC and the
+// move state and thrust, and m_vDelta. Only its owner gets it, predicted as the stride is
+ECS_COMPONENT_TYPEDEF(FfFlight);
+HZ_REFLECT()
+NET_COMPONENT(.send = NET_SEND_PREDICTED, .owner = NET_OWNER_ONLY)
+typedef struct FfFlight {
+  u32 flight_count, flight_mouse_x, flight_mouse_y; // the input counts taken (FfInput)
+  u32 flight_item;  // the ride the flight state belongs to; another one resets it (ff_flight_mount)
+  u32 flight_on;    // OBJSTAF_ACC: propulsion toggled on
+  u32 flight_move;  // FF_FLIGHT_MOVE_*: the move state ControlFlying's FORWARD/STAND left
+  u32 flight_thrust; // m_fAccPower is the ride's thrust (set by FMOVE, cleared by STAND)
+  u32 flight_look;  // FF_FLIGHT_LOOK_*
+  u32 flight_attr;  // the terrain attribute this tick's flight collision met (FF_ATTR_*)
+  NET_F(.smooth = NET_SMOOTH_NONE) v3 flight_delta; // m_vDelta per action
+} FfFlight;
 
 // CMover::m_buffs' skill buffs: each one's skill, level and clock in sim ticks (IBuff m_tmInst, m_tmTotal). What they add
 // is their SetBuffSkill row's, so only these travel: its owner shows them and predicts its run speed from them
@@ -467,6 +488,7 @@ NET_GHOST(.mode = NET_GHOST_OWNER_PREDICTED, .input = FfInput, .position = body.
 typedef struct FfAvatarGhost {
   FfBody body;
   FfStride stride;
+  FfFlight flight;
   FfGear gear;
   FfCharacter character;
   FfProgress progress;

@@ -119,6 +119,7 @@ static CString ff_town_tid_text(u32 tid) {
                  : tid == FF_TID_LIMITMP       ? (CString)ff_limit_mp_text
                  : tid == FF_TID_LIMITFP       ? (CString)ff_limit_fp_text
                  : tid == FF_TID_WRONGITEM     ? (CString)ff_skill_wrongitem_text
+                 : tid == FF_TID_FLIGHT_NOUSE  ? (CString)ff_flight_nouse_text
                  : tid == FF_TID_USINGNOTLEVEL ? (CString)ff_using_not_level_text
                                                : ff_party_refused_text(tid);
 }
@@ -258,6 +259,9 @@ static void ff_town_client(FlyffRuntime *s) {
     // a returning character stands where it left, facing the way it faced, the camera behind it
     s->seen.joined = true;
     s->seen.walk_count = s->seen.said.stride.walk_count;
+    s->seen.flight_count = s->seen.said.flight.flight_count;
+    s->seen.flight_mouse_x = s->seen.said.flight.flight_mouse_x;
+    s->seen.flight_mouse_y = s->seen.said.flight.flight_mouse_y;
     s->seen.walk_key = s->seen.walk_poll = false;
     s->focus = s->play.position = body->pos;
     s->seen.feed_seq = feed->seq;
@@ -440,6 +444,10 @@ static i32 ff_play_pick_mob(FlyffRuntime *s, v3 origin, v3 dir, f32 limit) {
   return target;
 }
 
+static b32 ff_world_riding(const FlyffRuntime *s) {
+  return s->seen.joined && s->seen.said.gear.item[FF_PARTS_RIDE] != 0;
+}
+
 static i32 ff_play_next_target(FlyffRuntime *s) {
   FfPlay *p = &s->play;
   i32 first = -1, next = -1, previous = p->target;
@@ -448,6 +456,7 @@ static i32 ff_play_next_target(FlyffRuntime *s) {
       ? v3_distancesq(s->focus,p->mobs[previous].pos) : -1;
   for (u32 i = 0; i < p->count; i++) {
     if (!ff_play_targetable(p->mobs+i)) continue;
+    if (ff_world_riding(s) && !ff_combat_air_target(true, p->mobs[i].spec)) continue;
     f32 d = v3_distancesq(s->focus,p->mobs[i].pos);
     if (d < nearest) { nearest = d; first = (i32)i; }
     if ((d > start || (d == start && (i32)i > previous)) && d < after) { after = d; next = (i32)i; }
@@ -479,6 +488,11 @@ static void ff_world_press(void *ctx, u32 key) {
   FfPlay *p = &s->play;
   InputSystem *in = &s->input;
   AppMemory *memory = f->memory;
+  b32 riding = ff_world_riding(s);
+  if (riding && key == KEY_SPACE && p->hp > 0) {
+    ++s->seen.flight_count;
+    return;
+  }
   // the training class switch is local play only: the server owns a network character's job
   if (key == KEY_F10 && !s->client) s->hud.confirm_reset = !s->hud.confirm_reset;
   if (key == KEY_ESCAPE) {
@@ -514,6 +528,12 @@ static void ff_world_press(void *ctx, u32 key) {
                            (f32)memory->canvas_height, in->mouse_pos.x, in->mouse_pos.y);
   // the retail far plane, not the render camera's longer draw distance (World3D.cpp:106)
   FfPickScene scene = {s->ecs,s->assets,s->renderer,&s->camera};
+  if (riding) {
+    FfPick pick = ff_interact_pick(p,s->ecs,s->renderer,origin,dir,FF_CAMERA_FAR);
+    if (!s->keys.down[MOUSE_RIGHT] && (u32)pick.mob < p->count && ff_combat_air_target(true,p->mobs[pick.mob].spec))
+      p->target = pick.mob;
+    return;
+  }
   FfClickResult click = ff_dispatch_click(p,&s->interact,&s->motion,keys,&s->field,&scene,origin,dir,FF_CAMERA_FAR);
   if (click.kind == FF_CLICK_NPC) {
     i32 npc = click.npc;
@@ -574,7 +594,14 @@ void ff_world_frame_inputs(FlyffRuntime *s, AppMemory *memory, b32 over_ui) {
   ff_keys_capture(&s->keys,ff_ui_key_owner(s));
   ff_taskbar_poll(&s->items,&s->hud,&s->play,s->keys.down);
   ff_keys_project(&s->keys,&s->input);
-  ff_camera_messages(&s->cam,&s->input,&memory->input_events,&s->keys);
+  if (ff_world_riding(s)) {
+    if (ff_camera_dragged(&s->input,&s->keys)) {
+      s->seen.flight_mouse_x += (u32)(i32)s->input.mouse_delta.x;
+      s->seen.flight_mouse_y += (u32)(i32)s->input.mouse_delta.y;
+    }
+    if (s->keys.mmb_held_during) ff_camera_drag(&s->cam,s->input.mouse_delta.x,s->input.mouse_delta.y);
+    ff_camera_wheel_messages(&s->cam,&memory->input_events);
+  } else ff_camera_messages(&s->cam,&s->input,&memory->input_events,&s->keys);
 }
 
 static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_over) {
@@ -584,6 +611,7 @@ static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_ov
   // the input
   FfMotion predicted;
   b32 net_motion = s->client && s->seen.joined && ff_town_predicted(s, &predicted);
+  b32 riding = ff_world_riding(s);
   if (net_motion) {
     s->motion = predicted;
     u32 pending = s->seen.walk_count - predicted.walk_count;
@@ -613,11 +641,11 @@ static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_ov
   // X is read as a level by ControlGround itself, so a tap between two passes is never seen
   FfMotionInput input = ff_world_motion_keys(&s->keys,s->hud.confirm_reset);
   if (net_motion) {
-    s->seen.jump = s->seen.jump || in->buttons[KEY_SPACE].pressed_this_frame;
+    s->seen.jump = !riding && (s->seen.jump || in->buttons[KEY_SPACE].pressed_this_frame);
     s->seen.clear = s->seen.clear || s->queued.clear;
   }
   b32 was_walk = s->motion.walk;
-  if (in->buttons[KEY_SPACE].pressed_this_frame) s->motion.jump_latch = true;
+  if (!riding && in->buttons[KEY_SPACE].pressed_this_frame) s->motion.jump_latch = true;
   s->motion.pos = s->focus;
   FfCameraKeys cam_keys = {s->keys.down[KEY_LEFT], s->keys.down[KEY_RIGHT],
                            s->keys.down[KEY_UP], s->keys.down[KEY_DOWN],
@@ -646,7 +674,7 @@ static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_ov
       if (s->client && p->hp <= 0) ff_town_ask(&s->asks, FF_REQ_REVIVE, 0, 0, 0, 0);
     }
   }
-  b32 wasd = w || back || left || right, dragging = s->keys.down[MOUSE_RIGHT];
+  b32 wasd = w || back || left || right, dragging = s->keys.down[riding ? MOUSE_MIDDLE : MOUSE_RIGHT];
   u32 walks_before_poll = s->motion.walk_count;
   for (u32 ticks = ff_motion_ticks(&s->motion_clock, memory->dt); ticks; --ticks) {
     ff_camera_recentre(&s->cam, s->motion.angle, dragging, wasd);
@@ -656,7 +684,20 @@ static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_ov
     // when the server starts its swing (ff_town_client)
     if (!s->client) ff_interact_accept(&s->interact, p);
     ff_play_hud_step(&s->hud, p);
-    if (ff_play_step(p, &s->interact, &s->motion, input, s->keys.down[MOUSE_LEFT], ff_player_spec.speed,
+    if (riding) {
+      ff_interact_cancel(&s->interact);
+      p->chain = false;
+      p->cmd = p->cmd_target = p->next_action = -1;
+      if (p->request_slot < 0 && p->hp > 0 && (s->keys.down[MOUSE_LEFT] || s->keys.down[KEY_INSERT]) &&
+          (u32)p->target < p->count && ff_play_targetable(p->mobs+p->target) &&
+          ff_combat_air_target(true,p->mobs[p->target].spec) && !ff_play_movement_locked(p) &&
+          ff_play_reaches(p,0,p->target,s->motion.pos)) {
+        p->request_slot = 0;
+        p->request_target = p->target;
+        p->request_serial = p->mobs[p->target].serial;
+      }
+      ff_play_tick(p,s->ecs,s->assets,s->motion.pos,FF_STEP_SECONDS);
+    } else if (ff_play_step(p, &s->interact, &s->motion, input, s->keys.down[MOUSE_LEFT], ff_player_spec.speed,
                      &ff_motion_world, s->ecs, s->assets))
       log_info("Flaris: entered a HATTR_DIE cell");
     s->eye = ff_camera_update(&s->cam, s->motion.angle, s->motion.pos, cam_keys, &ff_motion_world);
@@ -681,7 +722,7 @@ static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_ov
       s->seen.walk_count = s->motion.walk_count;
     }
     s->seen.keys = (w ? FF_KEY_AHEAD : 0) | (back ? FF_KEY_BACK : 0) | (left ? FF_KEY_LEFT : 0) |
-                   (right ? FF_KEY_RIGHT : 0) | (input.jump ? FF_KEY_JUMP : 0) |
+                   (right ? FF_KEY_RIGHT : 0) | (!riding && input.jump ? FF_KEY_JUMP : 0) |
                    (s->hud.confirm_reset ? FF_KEY_LOCKED : 0) | (p->chain && p->next_action < 0 ? FF_KEY_CHAIN : 0) |
                    (s->motion.has_dest ? FF_KEY_DEST : 0);
     s->motion = predicted;
@@ -715,17 +756,28 @@ static void ff_play_present(FlyffRuntime *s) {
     b32 loop;
     f32 seek;
     CString token = ff_play_pose(p, &s->motion, s->landing > 0, &loop, &seek);
-    ff_model_set_transform(s->ecs,&s->player,actor_transform(s));
-    i32 playing = ff_model_play(s->ecs,s->assets,&s->player,token,loop,s->player_seq != p->motion_seq);
+    Transform tr = actor_transform(s);
+    // the server's PARTS_RIDE seats the rider; the predicted avatar carries its pitch, propulsion and turn
+    const FfRideDef *ride = ff_ride_def(s->client ? s->seen.said.gear.item[FF_PARTS_RIDE] : 0);
+    b32 mounted = ride && p->hp > 0;
+    if (ride) {
+      const FfBody *body = s->seen.own ? ecs_component_get(s->ecs,s->seen.own,FfBody) : NULL;
+      const FfFlight *flight = s->seen.own ? ecs_component_get(s->ecs,s->seen.own,FfFlight) : NULL;
+      tr.rotation = ff_ride_rotation(s->heading, body ? body->flight_pitch : 0);
+      if (mounted) token = ff_ride_pose(ride, flight && flight->flight_on, s->motion.turn), loop = true, seek = -1;
+    }
+    ff_model_set_transform(s->ecs,&s->player,tr);
+    i32 playing = ff_model_play(s->ecs,s->assets,&s->player,token,loop,!mounted && s->player_seq != p->motion_seq);
     s->player_seq = p->motion_seq;
     if (playing == 1 && seek >= 0) {
       ff_model_speed(s->ecs,&s->player,0);
       ff_model_seek(s->ecs,&s->player,seek);
     } else if (playing == 1) {
-      ff_model_speed(s->ecs,&s->player,p->player_motion ? p->motion_speed : 1);
+      ff_model_speed(s->ecs,&s->player,p->player_motion && !mounted ? p->motion_speed : 1);
     }
     ff_model_report_pose(s->ecs,s->assets,&s->player);
     ff_equipment_update(s->ecs,s->assets,&s->equipped,&s->player,p->weapon_id);
+    ff_ride_update(s->ecs,s->assets,&s->ride,&s->player,ride ? ride->item : 0);
   }
   ff_media_location(&s->media,s->focus);
 }

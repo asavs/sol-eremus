@@ -20,6 +20,7 @@
 #include "collision.h"
 #include "player_motion.h"
 #include "motion_world.h"
+#include "flight_motion.h"
 #include "lib/hztext.h"
 #include "generated/flyff/town_roster.gen.h"
 
@@ -682,6 +683,7 @@ typedef struct FfTownSeen {
   b32 session_shown; // why the server refused the session is on the HUD
   EcsEntity own;     // the avatar this client predicts, 0 before it plays
   u32 keys, click;   // the movement FfInput carries: FF_KEY_* levels and the destinations set so far
+  u32 flight_count, flight_mouse_x, flight_mouse_y;
   u32 walk_count;
   b32 walk_key, walk_poll;
   v3 dest;
@@ -700,6 +702,7 @@ typedef struct FfTownSeen {
     FfQuestLog quests;
     FfFeed feed;
     FfStride stride;
+    FfFlight flight;
     FfBuffs buffs;
     FfSkillBar skill_bar;
     FfParty party;
@@ -794,6 +797,9 @@ static b32 ff_town_hand_id(u32 item) {
 }
 
 static b32 ff_town_gear_hand(const FfGear *gear) { return ff_town_hand_id(gear->item[FF_PARTS_RWEAPON]); }
+
+// IsFly: RedoEquip holds OBJSTAF_FLY to a ride in PARTS_RIDE (MoverEquip.cpp:1984-1990, 2028-2034)
+static b32 ff_town_flying(const FfGear *gear) { return gear->item[FF_PARTS_RIDE] != 0; }
 
 // GetActiveHandItemProp on the server (Mover.cpp:2949-2953): the right hand's row, II_WEA_HAN_HAND's when it is empty
 static const FfItemProp *ff_town_hold(const FfGear *gear) {
@@ -1432,11 +1438,11 @@ static void ff_town_swing_begin(FfStride *t, v3 at, v3 to, const FfMotionDef *cl
   t->hits = 0;
 }
 
-// a REPLACE: standing still on the ground at the new place, nothing swung or followed
+// a REPLACE: standing still on the ground at the new place, nothing swung or followed. FfFlight keeps the ride it held,
+// so one taken off afterwards still lands the mover (ff_flight_mount)
 static void ff_town_stand(FfStride *t) {
   FfStride stand = {.angle = t->angle, .ground = 1, .flags = t->flags & FF_STRIDE_WALK, .click = t->click,
-                    .walk_count = t->walk_count,
-                    .swings = t->swings, .contacts = t->contacts, .releases = t->releases};
+                    .walk_count = t->walk_count, .swings = t->swings, .contacts = t->contacts, .releases = t->releases};
   mem_cpy(stand.started_clip, t->started_clip, sizeof stand.started_clip);
   mem_cpy(stand.started_speed, t->started_speed, sizeof stand.started_speed);
   *t = stand;
@@ -1450,6 +1456,8 @@ static b32 ff_town_chain(EcsWorld *world, FfStride *t, FfMotion *m, FfSwing *w, 
   const FfTownMobs *ms = ecs_resource_get(world, FfTownMobs);
   const FfMob *mob = ms ? ecs_component_get(world, ms->entity[t->target], FfMob) : NULL;
   if (!mob || mob->state != FF_TOWN_MOB_ALIVE || mob->serial != t->serial) return false;
+  // a rider's ATK1 ends with ResetState and chains nothing (_ProcessStateAttack2, ActionMoverState2.cpp:557-566)
+  if (ff_town_flying(gear)) return false;
   const FfJobSpec *j = &ff_job_specs[0];
   CString token = (CString)(t->combo == 0 ? j->attack2_motion : t->combo == 1 ? j->attack3_motion : j->attack4_motion);
   const FfMotionDef *clip = ff_model_motion_def(ff_player_type, ff_player_spec.id, token);
@@ -1464,12 +1472,38 @@ static b32 ff_town_chain(EcsWorld *world, FfStride *t, FfMotion *m, FfSwing *w, 
   return true;
 }
 
+// a flying avatar's tick: ControlFlying's commands, then each 16 ms step one ProcessAction in flight (ff_flight_step);
+// a swing under way keeps its clock as on the ground. The ground mover's walk toggle and destination click are taken
+// without effect, so a landing finds none pending
+static void ff_town_fly(FfBody *b, FfStride *t, FfFlight *f, FfSwing *w, const FfInput *in, u32 held, u32 presses, i32 mouse_x,
+                        i32 mouse_y, const FfItemProp *ride, u32 steps, u32 side) {
+  u32 walks = in->walk_count - t->walk_count;
+  if (walks && walks < 0x80000000u) t->walk_count = in->walk_count;
+  if (held & FF_KEY_DEST) t->click = in->click;
+  f->flight_attr = FF_ATTR_NONE;
+  ff_flight_command(b, t, f, held, presses, mouse_x, mouse_y, side);
+  for (u32 s = 0; s < steps; ++s) {
+    ff_flight_step(b, t, f, ride, side);
+    if (s == 0 && ff_swing_step(w, ff_town_contact, t) == FF_SWING_RELEASED) {
+      ++t->releases;
+      if (!w->skill) ff_swing_hit(w, ff_town_contact, t);
+    }
+  }
+  ff_town_swing_keep(t, w);
+}
+
+// the ride the server has on the avatar's PARTS_RIDE, never a client's claim: IsFly holds while one is worn
+// (OBJMSG_MODE_FLY on equip, MoverEquip.cpp:2574-2582)
+static const FfItemProp *ff_town_ride(const FfGear *g) {
+  return g->item[FF_PARTS_RIDE] ? ff_item_prop(g->item[FF_PARTS_RIDE]) : NULL;
+}
+
 // both sides, each tick: the avatar's mover in ff_play_step's order. The input's new destination is set (SetDestPos)
 // and a destination it dropped stops the mover (ProcessMoveArrival, MoverMove.cpp:250-254); then each 16 ms step runs
 // CMover::Process, the swing, and ControlPlayer's messages from the keys (WndWorld.cpp:8500-8557). A basic swing let go
 // still reads the marker its last advance crossed (ActionMoverState.cpp:953-954, 1080-1088). The server runs it for
 // every avatar, a client for the one it predicts
-ecs_system(ff_town_stride, EcsIn(FfInput), EcsInOut(FfBody), EcsInOut(FfStride), EcsOptional(NetPredicted),
+ecs_system(ff_town_stride, EcsIn(FfInput), EcsInOut(FfBody), EcsInOut(FfStride), EcsInOut(FfFlight), EcsOptional(NetPredicted),
            EcsIn(FfCharacter), EcsIn(FfProgress), EcsIn(FfGear), EcsIn(FfBuffs), EcsResIn(NetSimTime),
            ecs_deps(EcsExternIn(FfMob), EcsExternIn(FfTownMobs))) {
   NetTick tick = net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step);
@@ -1482,11 +1516,35 @@ ecs_system(ff_town_stride, EcsIn(FfInput), EcsInOut(FfBody), EcsInOut(FfStride),
     const FfInput *in = ecs_sys_get_component(FfInput, i);
     FfBody *b = ecs_sys_get_component_mut(FfBody, i);
     FfStride *t = ecs_sys_get_component_mut(FfStride, i);
+    FfFlight *f = ecs_sys_get_component_mut(FfFlight, i);
+    const FfGear *gear = ecs_sys_get_component(FfGear, i);
+    const FfItemProp *ride = ff_town_ride(gear);
+    u32 ride_id = ride ? gear->item[FF_PARTS_RIDE] : 0;
+    if (ride_id != f->flight_item) ff_flight_mount(b, t, f, ride_id);
     FfMotion m = ff_town_motion(b, t);
     FfSwing w = ff_town_swing_of(t);
     // a dead mover's action state refuses every move message (OBJSTA_DEAD, ActionMoverMsg.cpp ~963)
     b32 alive = ecs_sys_get_component(FfCharacter, i)->hp > 0;
     u32 held = alive ? in->keys : 0;
+    const FfBuffs *buffs = ecs_sys_get_component(FfBuffs, i);
+    // ProcessAniSpeed: a running ATKn advances at this tick's GetAttackSpeed, cursor, pause and markers kept
+    // (Mover.cpp:3084-3097, 3862)
+    if (w.active && !w.skill && t->clip) {
+      FfFighter f = ff_town_gear_fighter(ecs_sys_get_component(FfCharacter, i), ecs_sys_get_component(FfProgress, i),
+                                         ecs_sys_get_component(FfGear, i), buffs);
+      w.step = ff_swing_rate(ff_motion_defs[t->clip - 1].rate, ff_combat_attack_speed(&f));
+    }
+    // each flight count is taken once, on the ground too, so a press there toggles nothing later
+    u32 presses = in->flight_count - f->flight_count;
+    if (presses >= 0x80000000u) presses = 0;
+    else f->flight_count = in->flight_count;
+    i32 mouse_x = (i32)(in->flight_mouse_x - f->flight_mouse_x), mouse_y = (i32)(in->flight_mouse_y - f->flight_mouse_y);
+    f->flight_mouse_x = in->flight_mouse_x, f->flight_mouse_y = in->flight_mouse_y;
+    if (ride) {
+      ff_town_fly(b, t, f, &w, in, held, alive ? presses : 0, alive ? mouse_x : 0, alive ? mouse_y : 0, ride,
+                  steps, predicted ? FF_COLL_PREDICT : FF_COLL_SERVER);
+      continue;
+    }
     u32 walks = in->walk_count - m.walk_count;
     b32 walk_poll = false;
     if (walks && walks < 0x80000000u) {
@@ -1504,15 +1562,7 @@ ecs_system(ff_town_stride, EcsIn(FfInput), EcsInOut(FfBody), EcsInOut(FfStride),
     FfMotionInput keys = ff_motion_keys(held & FF_KEY_AHEAD, held & FF_KEY_BACK, held & FF_KEY_LEFT,
                                         held & FF_KEY_RIGHT, false, held & FF_KEY_JUMP);
     keys.clear = (held & FF_KEY_CLEAR) != 0;
-    const FfBuffs *buffs = ecs_sys_get_component(FfBuffs, i);
     f32 speed = ff_town_run_speed(buffs);
-    // ProcessAniSpeed: a running ATKn advances at this tick's GetAttackSpeed, cursor, pause and markers kept
-    // (Mover.cpp:3084-3097, 3862)
-    if (w.active && !w.skill && t->clip) {
-      FfFighter f = ff_town_gear_fighter(ecs_sys_get_component(FfCharacter, i), ecs_sys_get_component(FfProgress, i),
-                                         ecs_sys_get_component(FfGear, i), buffs);
-      w.step = ff_swing_rate(ff_motion_defs[t->clip - 1].rate, ff_combat_attack_speed(&f));
-    }
     for (u32 s = 0; s < steps; ++s) {
       ff_motion_process(&m, speed, movement);
       m.died = m.blocked = false;
@@ -1533,6 +1583,21 @@ ecs_system(ff_town_stride, EcsIn(FfInput), EcsInOut(FfBody), EcsInOut(FfStride),
   }
 }
 
+// server: the ride comes off where the source takes it off by itself, CMover::UnequipRide into the bag when it has room
+// (MoverEquip.cpp:2574-2582): a NOFLY cell this tick's flight met (ActionMoverCollision.cpp:99-104) and a death in
+// flight (DoDie, Mover.cpp:5201-5202). The next mover tick lands the avatar (ff_flight_mount)
+ecs_system(ff_town_flight_land, EcsInOut(FfGear), EcsInOut(FfPurse), EcsInOut(FfCharacter), EcsInOut(FfAvatar),
+           EcsIn(FfFlight), EcsIn(FfProgress), EcsIn(FfBuffs)) {
+  for (i32 i = 0; i < it->count; ++i) {
+    FfGear *gear = ecs_sys_get_component_mut(FfGear, i);
+    FfCharacter *c = ecs_sys_get_component_mut(FfCharacter, i);
+    if (!ff_town_flying(gear) || (ecs_sys_get_component(FfFlight, i)->flight_attr != FF_ATTR_NOFLY && c->hp > 0)) continue;
+    if (!ff_slots_unequip(ff_town_bag(ecs_sys_get_component_mut(FfPurse, i)), ff_town_worn(gear), FF_PARTS_RIDE)) continue;
+    ff_town_max_hp(c, ecs_sys_get_component(FfProgress, i), gear, ecs_sys_get_component(FfBuffs, i));
+    ecs_sys_get_component_mut(FfAvatar, i)->save_dirty = true;
+  }
+}
+
 // a job skill's melee row in the play tables, NULL for one the port has none for
 static const FfSkillSpec *ff_town_skill_spec(u32 id) {
   for (i32 i = 0; i < FF_SKILL_SPEC_COUNT; ++i)
@@ -1549,6 +1614,31 @@ static void ff_town_cast_cancel(FfCast *c) { *c = (FfCast){0}; }
 static b32 ff_town_wing(const FfItemProp *p) {
   return p && p->parts < 0 && p->kind2 == FF_IK2_BLINKWING && p->ready_ms &&
          (p->kind3 == FF_IK3_TOWNBLINKWING || (p->kind3 == FF_IK3_BLINKWING && p->weapon_type == FF_WI_WORLD_MADRIGAL));
+}
+
+// IsUseItemReadyTime and IsEquipAble both check the ride (Mover.cpp:2772-2819; MoverEquip.cpp:1490-1543); Neuz asks
+// for none off the ground (WndManager.cpp:2739-2742).
+static b32 ff_town_can_mount(const FfBody *body, const FfStride *stride, const FfCharacter *character, const FfGear *gear,
+                             const FfItemProp *p) {
+  return FF_WORLD_FLY && !gear->item[FF_PARTS_RIDE] && character->hp > 0 &&
+         stride->ground && stride->move == FF_MOVE_STAND && stride->jump == FF_JUMP_NONE &&
+         !(stride->flags & (FF_STRIDE_DEST | FF_STRIDE_SWING)) &&
+         flyff_world_attribute(body->pos.x, body->pos.z) != FF_ATTR_NOFLY &&
+         ff_item_fits(gear->item[FF_PARTS_RWEAPON], p, (FfItemsWearer){.level = character->level, .job = character->job, .sex = character->sex});
+}
+
+// UnequipRide calls EquipItem, including the attack/death and current-cell gates (MoverEquip.cpp:1707-1720, 1736, 2555-2581).
+static b32 ff_town_can_dismount(const FfBody *body, const FfStride *stride, const FfCharacter *character) {
+  u32 attr = flyff_world_attribute(body->pos.x, body->pos.z);
+  return character->hp > 0 && !(stride->flags & FF_STRIDE_SWING) && attr != FF_ATTR_NOFLY && attr != FF_ATTR_NOWALK && attr != FF_ATTR_NOMOVE;
+}
+
+// UnequipRide's EquipItem(FALSE): the gates above, then the ride to the bag, a Vagrant ride removed
+// (MoverEquip.cpp:2555-2581); also the forced dismount ActionMoverCollision.cpp:94 calls at the reverted position
+static b32 ff_town_dismount(const FfBody *body, const FfStride *stride, const FfCharacter *character, FfPurse *purse,
+                            FfGear *gear) {
+  return ff_town_flying(gear) && ff_town_can_dismount(body, stride, character) &&
+         ff_slots_unequip(ff_town_bag(purse), ff_town_worn(gear), FF_PARTS_RIDE);
 }
 
 enum { FF_SKILL_USE_NORMAL, FF_SKILL_USE_QUEUESTART, FF_SKILL_USE_QUEUEING }; // SUT_* (Mover.h:133-136)
@@ -1581,9 +1671,15 @@ static u32 ff_town_attack(FfTownCtx *x, u32 slot, u32 serial, u32 skill, u32 use
   i32 learned = job ? g->skill[skill - 1] : 0;
   // a skill at level 0 or past its ExpertMax is dropped before anything answers (DPSrvrLux.cpp:74-75)
   if (job && (!k || learned < 1 || learned > job->expert_max)) return FF_TOWN_IGNORED;
+  b32 flying = ff_town_flying(x->p.gear);
+  // DoUseSkill refuses before testing the hand, reach, FP or MP (MoverSkill.cpp:288-296).
+  if (job && flying) return FF_TOWN_IGNORED;
   const FfMob *m = ecs_component_get(x->world, x->mobs->entity[slot], FfMob);
   // DoUseSkill returns FALSE without a word for a dead caster or a target that is gone (MoverSkill.cpp:293-296, 337)
   if (!m || m->state != FF_TOWN_MOB_ALIVE || m->serial != serial) return job ? FF_TOWN_IGNORED : FF_TID_TARGET;
+  // IsAttackAble keeps the client from sending at a mob of the other mode, and GetHitType fails its hit
+  // (WndWorldControlPlayer.cpp:796; Mover.cpp:6612-6615; MoverAttack.cpp:1906-1907)
+  if (!ff_combat_air_target(flying, &ff_mob_specs[m->spec])) return FF_TOWN_IGNORED;
   // a dead mover is in an action state, which refuses OBJMSG_ATKn (ActionMoverMsg.cpp:600-601); reach is the full 3D
   // distance (Obj.cpp:794-815)
   if (c->hp <= 0) return job ? FF_TOWN_IGNORED : FF_TID_INVALID;
@@ -1670,7 +1766,8 @@ static void ff_town_next_skill(FfTownCtx *x) {
       return;
     }
     bar->action_point = left;
-    if (x->p.character->hp <= 0 || !ff_town_live(x, bar->target, bar->serial)) continue;
+    // CMD_SetUseSkill answers a rider 0, as it does a dead caster (MoverMsg.cpp:176)
+    if (ff_town_flying(x->p.gear) || x->p.character->hp <= 0 || !ff_town_live(x, bar->target, bar->serial)) continue;
     bar->approach = true;
     return;
   }
@@ -1691,7 +1788,7 @@ static void ff_town_arrive(FfTownCtx *x) {
   }
   const FfMob *m = ff_town_live(x, bar->target, bar->serial);
   const FfSkillSpec *k = ff_town_skill_spec(ff_job_skills[bar->slot[bar->queue] - 1].id);
-  if (!m || !k || x->p.character->hp <= 0) {
+  if (!m || !k || ff_town_flying(x->p.gear) || x->p.character->hp <= 0) {
     ff_town_end_queue(bar);
     return;
   }
@@ -1724,8 +1821,10 @@ static u32 ff_town_skill_bar(FfTownCtx *x, u32 packed) {
 static void ff_town_contacts(FfTownCtx *x) {
   FfStride *t = x->stride;
   for (FfAvatar *a = x->p.avatar; a->contacts != t->contacts; ++a->contacts) {
+    // GetHitType fails a hit across the flight line (MoverAttack.cpp:1906-1907; Mover.cpp:6612-6615)
     const FfMob *target = ff_town_live(x, t->target, t->serial);
-    if (!target || x->fight->count == FF_TOWN_FIGHT) continue;
+    if (!target || !ff_combat_air_target(ff_town_flying(x->p.gear), &ff_mob_specs[target->spec]) ||
+        x->fight->count == FF_TOWN_FIGHT) continue;
     // the damage message names the caster as attacker, which cancels its cast as it would the victim's
     // (DPClient.cpp:1811-1818)
     ff_town_cast_cancel(x->p.cast);
@@ -2544,8 +2643,11 @@ static u32 ff_town_request(FfTownCtx *x, const FfInput *in) {
     const FfItemProp *p = ff_item_prop(item);
     // DoUseItem returns for a dead mover before anything else, and says nothing (MoverSkill.cpp:1275-1279)
     if (x->p.character->hp <= 0) return FF_TOWN_IGNORED;
-    // a board's, another world's wing's or a firework's own cast is not ported: refused, nothing taken or worn
+    // timed uses (a ride, a wing this server completes) are cast in ff_town_cast_requests; another world's wing's or a
+    // firework's own cast is not ported: refused, nothing taken or worn
     if (!p || p->ready_ms) return FF_TID_CANNOT_EQUIP;
+    if (p->parts == FF_PARTS_RIDE && !ff_town_can_mount(x->p.body, x->stride, x->p.character, x->p.gear, p))
+      return FF_TID_CANNOT_EQUIP;
     u32 limited = 0;
     FfItemsWearer w = ff_town_wearer(x);
     w.limited = &limited;
@@ -2561,6 +2663,12 @@ static u32 ff_town_request(FfTownCtx *x, const FfInput *in) {
     return 0;
   }
   case FF_REQ_TAKE_OFF:
+    if (in->a == FF_PARTS_RIDE && ff_town_flying(x->p.gear)) {
+      if (!ff_town_can_dismount(x->p.body, x->stride, x->p.character)) return FF_TID_CANNOT_EQUIP;
+      if (!ff_town_dismount(x->p.body, x->stride, x->p.character, x->p.purse, x->p.gear)) return FF_TID_LACKSPACE;
+      ff_town_max_hp(x->p.character, x->p.progress, x->p.gear, x->p.buffs);
+      return 0;
+    }
     if (in->a < FF_TOWN_PARTS && (ff_town_locked_parts(x->stride) & (1u << in->a))) return FF_TID_CANNOT_EQUIP;
     if (in->a >= FF_TOWN_PARTS || !x->p.gear->item[in->a] ||
         !ff_slots_unequip(ff_town_bag(x->p.purse), ff_town_worn(x->p.gear), (i32)in->a)) return FF_TID_LACKSPACE;
@@ -2914,7 +3022,7 @@ ecs_system(ff_town_requests, EcsIn(FfInput), EcsInOut(FfAvatar), EcsInOut(FfBody
 // Blinkwing's USE starts the cast (IsItemRedyTime), and a cancel or an attack while one runs only cancels it, as the
 // client's command does (IsAttackAble, Mover.cpp:6480-6489; CMD_SetUseSkill, MoverMsg.cpp:182-208)
 ecs_system(ff_town_cast_requests, EcsIn(FfInput), EcsInOut(FfAvatar), EcsInOut(FfFeed), EcsInOut(FfCast), EcsIn(FfPurse),
-           EcsIn(FfCharacter), EcsIn(FfBody), EcsResIn(NetSimTime)) {
+           EcsIn(FfCharacter), EcsIn(FfBody), EcsIn(FfStride), EcsIn(FfGear), EcsResIn(NetSimTime)) {
   NetTick tick = net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step);
   for (i32 i = 0; i < it->count; ++i) {
     const FfInput *in = ecs_sys_get_component(FfInput, i);
@@ -2922,11 +3030,21 @@ ecs_system(ff_town_cast_requests, EcsIn(FfInput), EcsInOut(FfAvatar), EcsInOut(F
     if (!ff_town_requested(in, a->applied) || !ff_town_valid_payload(in)) continue;
     FfCast *c = ecs_sys_get_component_mut(FfCast, i);
     const FfItemProp *p = in->op == FF_REQ_USE ? ff_item_prop(ecs_sys_get_component(FfPurse, i)->item[in->a]) : NULL;
+    // IsUseItemReadyTime refuses a rider every item with a ready time, after a running cast's TID_PK_BLINK_LIMIT
+    // (Mover.cpp:2800-2823; SendDoUseItem, DPClient.cpp:10257). Only the client asks it, so the server holds it here
+    b32 aloft = p && p->ready_ms && ff_town_flying(ecs_sys_get_component(FfGear, i));
     u32 answer = FF_TOWN_IGNORED;
+    b32 ride = p && p->parts == FF_PARTS_RIDE && p->ready_ms;
     v3 to;
-    if (ff_town_wing_to(p, ecs_sys_get_component(FfBody, i)->pos, &to)) {
+    if (aloft || ride || ff_town_wing_to(p, ecs_sys_get_component(FfBody, i)->pos, &to)) {
       // DoUseItem returns for a dead mover before anything else, and says nothing (MoverSkill.cpp:1275-1279)
-      if (ecs_sys_get_component(FfCharacter, i)->hp > 0) answer = ff_town_cast_begin(c, in->a, p, tick);
+      const FfCharacter *ch = ecs_sys_get_component(FfCharacter, i);
+      if (ch->hp > 0) {
+        if (aloft && !c->slot) answer = FF_TID_FLIGHT_NOUSE;
+        else if (ride && !c->slot && !ff_town_can_mount(ecs_sys_get_component(FfBody, i), ecs_sys_get_component(FfStride, i), ch, ecs_sys_get_component(FfGear, i), p))
+          answer = FF_TID_CANNOT_EQUIP;
+        else answer = ff_town_cast_begin(c, in->a, p, tick);
+      }
     } else if (in->op == FF_REQ_CAST_CANCEL || (in->op == FF_REQ_ATTACK && c->slot)) ff_town_cast_cancel(c);
     else continue;
     FfFeed *feed = ecs_sys_get_component_mut(FfFeed, i);
@@ -2936,7 +3054,7 @@ ecs_system(ff_town_cast_requests, EcsIn(FfInput), EcsInOut(FfAvatar), EcsInOut(F
   }
 }
 
-ecs_system(ff_town_pickups, EcsIn(FfInput), EcsInOut(FfAvatar), EcsInOut(FfFeed), EcsInOut(FfBody), EcsInOut(FfPurse),
+ecs_system(ff_town_pickups, EcsIn(FfInput), EcsInOut(FfAvatar), EcsInOut(FfFeed), EcsInOut(FfBody), EcsInOut(FfPurse), EcsIn(FfGear),
            EcsResIn(NetSimTime), EcsResInOut(FfTownGround), EcsResInOut(FfParties),
            ecs_deps(EcsExternInOut(FfGround), EcsExternInOut(FfPartyRow))) {
   NetTick tick = net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step);
@@ -2948,7 +3066,9 @@ ecs_system(ff_town_pickups, EcsIn(FfInput), EcsInOut(FfAvatar), EcsInOut(FfFeed)
                    .parties = ecs_sys_get_resource_mut(FfParties),
                    .p = {.avatar = ecs_sys_get_component_mut(FfAvatar, i), .body = ecs_sys_get_component_mut(FfBody, i),
                          .purse = ecs_sys_get_component_mut(FfPurse, i), .feed = ecs_sys_get_component_mut(FfFeed, i)}};
-    ff_town_ack(x.p.avatar, x.p.feed, in, ff_town_valid_payload(in) ? ff_town_pickup(&x, in->a) : FF_TID_INVALID);
+    // CUser::OnMsgArrival returns for a flying user before IsLoot and DoLoot, telling nothing (User.cpp:7044-7047)
+    if (ff_town_flying(ecs_sys_get_component(FfGear, i))) ff_town_ack(x.p.avatar, x.p.feed, in, FF_TOWN_IGNORED);
+    else ff_town_ack(x.p.avatar, x.p.feed, in, ff_town_valid_payload(in) ? ff_town_pickup(&x, in->a) : FF_TID_INVALID);
   }
 }
 
@@ -3372,6 +3492,13 @@ static const FfBody *ff_mob_quarry(const FfMobCtx *x, EcsEntity e) {
   return c && b && c->hp > 0 ? b : NULL;
 }
 
+// a mob and an avatar fight only in the same mode: the bFlying row against IsFly (AIMonster.cpp:1619-1629;
+// MoverAttack.cpp:1909-1922 without __JHMA_VER_8_6, VersionCommon.h)
+static b32 ff_mob_can_hit(const FfMobCtx *x, const FfMobSpec *spec, EcsEntity avatar) {
+  const FfGear *gear = ecs_component_get(x->world, avatar, FfGear);
+  return gear && ff_combat_air_target(ff_town_flying(gear), spec);
+}
+
 // DoReturnToBegin: the target let go, homeward at 2.66 and immune until within 7 m of the anchor (AIMonster.cpp:286-299)
 static void ff_mob_go_home(const FfMobCtx *x, FfMob *m, FfMobBrain *b) {
   b->returning = b->has_dest = true, b->arrived = false;
@@ -3438,7 +3565,7 @@ static void ff_mob_strike(const FfMobCtx *x, FfMob *m, FfMobBrain *b, const FfMo
   b->striking = false;
   EcsEntity e = b->strike_target;
   const FfBody *q = ff_mob_quarry(x, e);
-  if (!q) return;
+  if (!q || !ff_mob_can_hit(x, spec, e)) return;
   if (b->strike_method != 3 && !ff_combat_reach(q->pos, m->pos, 10.0f, ff_player_spec.radius, spec->radius)) return;
   b->landed_tick = x->tick, b->landed_on = e, b->landed_damage = 0, b->landed_flags = FF_AF_MISS;
   if (!b->strike_hit) return;
@@ -3484,6 +3611,8 @@ static void ff_mob_think(const FfMobCtx *x, FfMob *m, FfMobBrain *b, FfMobEnemie
       for (u32 k = 0; k < x->avatars->count; ++k) {
         const FfBody *q = ff_mob_quarry(x, x->avatars->entity[k]);
         if (!q || v3_distancesq(q->pos, m->pos) >= (f32)(spec->scan * spec->scan)) continue;
+        // ScanTarget passes over a rider for a ground mob (AIInterface.cpp:233-243)
+        if (!ff_mob_can_hit(x, spec, x->avatars->entity[k])) continue;
         ff_mob_rage(x, m, b, x->avatars->entity[k]);
         return;
       }
@@ -3516,7 +3645,8 @@ static void ff_mob_think(const FfMobCtx *x, FfMob *m, FfMobBrain *b, FfMobEnemie
     ff_mob_idle(x, m, b);
     return;
   }
-  if (ff_town_safe(quarry->pos)) {
+  // A target taking off breaks a ground mob's chase, even at the same height (AIMonster.cpp:1609-1629).
+  if (ff_town_safe(quarry->pos) || !ff_mob_can_hit(x, spec, b->target)) {
     ff_mob_go_home(x, m, b);
     return;
   }
@@ -3646,7 +3776,7 @@ ecs_system(ff_town_struck, EcsInOut(FfCharacter), EcsInOut(FfFeed), EcsInOut(FfA
 // past m_nReadyTime and DoUseItem runs again on the same item: a wing is spent and REPLACEs the user to the world's
 // revival place or the named wing's own (User.cpp:382-411; DoUseItemBlinkWing, MoverSkill.cpp:1732-1875)
 ecs_system(ff_town_casts, EcsInOut(FfCast), EcsInOut(FfPurse), EcsInOut(FfBody), EcsInOut(FfStride), EcsInOut(FfFeed),
-           EcsInOut(FfAvatar), EcsIn(FfCharacter), EcsResIn(NetSimTime)) {
+           EcsInOut(FfAvatar), EcsInOut(FfCharacter), EcsInOut(FfGear), EcsIn(FfProgress), EcsIn(FfBuffs), EcsResIn(NetSimTime)) {
   NetTick tick = net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step);
   for (i32 i = 0; i < it->count; ++i) {
     FfCast *c = ecs_sys_get_component_mut(FfCast, i);
@@ -3668,18 +3798,34 @@ ecs_system(ff_town_casts, EcsInOut(FfCast), EcsInOut(FfPurse), EcsInOut(FfBody),
     ff_town_cast_cancel(c);
     const FfItemProp *p = ff_item_prop(item);
     v3 to;
-    if (slot >= FF_TOWN_BAG || u->item[slot] != item || u->count[slot] < 1 || !ff_town_wing_to(p, b->pos, &to)) {
+    if (slot >= FF_TOWN_BAG || u->item[slot] != item || u->count[slot] < 1 || !p) {
       ff_town_feed(feed, FF_FEED_REFUSED, FF_TID_BLINK_LIMIT, FF_REQ_USE);
       continue;
     }
-    // dwLimitLevel1 above the level: TID_GAME_USINGNOTLEVEL and nothing spent (MoverSkill.cpp:1783-1788)
-    if (p->limit_level >= 0 && ecs_sys_get_component(FfCharacter, i)->level < p->limit_level) {
-      ff_town_feed(feed, FF_FEED_REFUSED, FF_TID_USINGNOTLEVEL, FF_REQ_USE);
-      continue;
+    if (p->parts == FF_PARTS_RIDE) {
+      FfGear *gear = ecs_sys_get_component_mut(FfGear, i);
+      FfCharacter *ch = ecs_sys_get_component_mut(FfCharacter, i);
+      if (!ff_town_can_mount(b, t, ch, gear, p) || !ff_slots_equip(ff_town_bag(u), ff_town_worn(gear), slot,
+          (FfItemsWearer){.level = ch->level, .job = ch->job, .sex = ch->sex})) {
+        ff_town_feed(feed, FF_FEED_REFUSED, FF_TID_CANNOT_EQUIP, FF_REQ_USE);
+        continue;
+      }
+      ff_town_max_hp(ch, ecs_sys_get_component(FfProgress, i), gear, ecs_sys_get_component(FfBuffs, i));
+      ff_town_feed(feed, FF_FEED_EQUIP, item, FF_PARTS_RIDE);
+    } else {
+      if (!ff_town_wing_to(p, b->pos, &to)) {
+        ff_town_feed(feed, FF_FEED_REFUSED, FF_TID_BLINK_LIMIT, FF_REQ_USE);
+        continue;
+      }
+      // dwLimitLevel1 above the level: TID_GAME_USINGNOTLEVEL and nothing spent (MoverSkill.cpp:1783-1788)
+      if (p->limit_level >= 0 && ecs_sys_get_component(FfCharacter, i)->level < p->limit_level) {
+        ff_town_feed(feed, FF_FEED_REFUSED, FF_TID_USINGNOTLEVEL, FF_REQ_USE);
+        continue;
+      }
+      ff_slots_take(ff_town_bag(u), slot, 1);
+      ff_town_wing_land(p, to, b, t);
+      ff_town_feed(feed, FF_FEED_USED, item, -1);
     }
-    ff_slots_take(ff_town_bag(u), slot, 1);
-    ff_town_wing_land(p, to, b, t);
-    ff_town_feed(feed, FF_FEED_USED, item, -1);
     ecs_sys_get_component_mut(FfAvatar, i)->save_dirty = true;
   }
 }
@@ -3833,6 +3979,7 @@ static EcsEntity ff_town_spawn(EcsWorld *w, NetcodeServer *srv, const FfRoster *
   FfMotion m = ff_motion_start(body.pos, body.yaw);
   ff_town_motion_keep(&body, &stride, &m);
   ecs_component_set(w, e, FfStride, stride);
+  ecs_component_set(w, e, FfFlight, {0});
   ecs_component_set(w, e, FfInput, {.seq = applied});
   // a new mover's m_dwTickRecoveryStand is one interval out (Mover.cpp:421)
   ecs_component_set(w, e, FfAvatar, {.connection = s->connection, .slot = slot, .applied = applied, .rng = s->rng,
@@ -3966,6 +4113,7 @@ static void ff_town_schedule(EcsWorld *w, b32 server) {
   ecs_schedule_single(w, ff_town_census);  // the avatar list every mob reads
   ecs_schedule(w, ff_town_mob_ai);
   ecs_schedule(w, ff_town_struck);
+  ecs_schedule(w, ff_town_flight_land); // after this tick's flight collision and deaths
   ecs_schedule(w, ff_town_casts);
   ecs_schedule(w, ff_town_forget);
   ecs_schedule_single(w, ff_town_party_clock); // after every change this tick, the members' views

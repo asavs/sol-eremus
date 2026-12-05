@@ -105,6 +105,7 @@ class BuildPack:
                                                                           "TID_GAME_WRONGITEM": 245,
                                                                           "TID_SKILL_NOTELEWEAPON": 1830,
                                                                           "TID_GAME_DONOTUSEBUFF": 1831,
+                                                                          "TID_PK_FLIGHT_NOUSE": 2498,
                                                                           "TID_GAME_USINGNOTLEVEL": 1151}}),
             ("client", "textClient.inc"): table("resourceDeclarations", {"tokens": [
                 "TID_GAME_NPCBUFF_FAILED", "0xffffffff", "{", "IDS_TEXTCLIENT_INC_003500", "}",
@@ -119,6 +120,7 @@ class BuildPack:
                 "TID_GAME_WRONGITEM", "0xffff0000", "{", "IDS_TEXTCLIENT_INC_000245", "}",
                 "TID_SKILL_NOTELEWEAPON", "0xffff0000", "{", "IDS_TEXTCLIENT_INC_001830", "}",
                 "TID_GAME_DONOTUSEBUFF", "0xffff0000", "{", "IDS_TEXTCLIENT_INC_001831", "}",
+                "TID_PK_FLIGHT_NOUSE", "0xffffffff", "{", "IDS_TEXTCLIENT_INC_001113", "}",
                 "TID_GAME_USINGNOTLEVEL", "0xffff0000", "{", "IDS_TEXTCLIENT_INC_001151", "}"]}),
             ("client", "textClient.txt.txt"): table("locale", {"strings": {
                 "IDS_TEXTCLIENT_INC_003500": "You cannot use %s right now.",
@@ -133,6 +135,7 @@ class BuildPack:
                 "IDS_TEXTCLIENT_INC_000245": "Wrong item.",
                 "IDS_TEXTCLIENT_INC_001830": "No element weapon.",
                 "IDS_TEXTCLIENT_INC_001831": "A stronger buff holds.",
+                "IDS_TEXTCLIENT_INC_001113": "Unable to use while flying.",
                 "IDS_TEXTCLIENT_INC_001151": "Your level is too low."}}),
         }
 
@@ -176,6 +179,7 @@ class BuildDataTests(unittest.TestCase):
         self.assertIn('ff_skill_wrongitem_text = "Wrong item.";', inc)
         self.assertIn('ff_skill_noteleweapon_text = "No element weapon.";', inc)
         self.assertIn('ff_skill_donotusebuff_text = "A stronger buff holds.";', inc)
+        self.assertIn('ff_flight_nouse_text = "Unable to use while flying.";', inc)
         self.assertIn('ff_using_not_level_text = "Your level is too low.";', inc)
         self.assertNotIn('"SI_GEN_EVE_HASTE",0', inc)
 

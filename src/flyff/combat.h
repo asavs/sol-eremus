@@ -82,6 +82,12 @@ static i32 ff_fighter_weapon_atk(const FfFighter *s) {
   }
 }
 
+// IsAttackAbleNPC / GetHitType: ordinary monsters fight in their own movement mode (Mover.cpp:6612-6615;
+// MoverAttack.cpp:1903-1922). The prepared population excludes guards, whose hits are exempt.
+static b32 ff_combat_air_target(b32 flying, const FfMobSpec *target) {
+  return flying == (target->flying != 0);
+}
+
 static b32 ff_combat_reach(v3 a, v3 b, f32 range, f32 ra, f32 rb) {
   f32 limit = rb * .8f;
   limit += ra * .8f + (range == 0 ? 1 : range);

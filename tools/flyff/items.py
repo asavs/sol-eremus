@@ -54,6 +54,9 @@ def prepare_items(pack):
         ready = 0 if ready in (-1, 0xFFFFFFFF) else ready
         speed = f.get("dwAttackSpeed")
         speed = float(speed) if isinstance(speed, (int, float)) else 0.0
+        # ProjectCmn.cpp:447-450 reads three independent floats before the flight limit.
+        flight = [float(f[k]) if f.get(k) not in (None, "=", "") else 0.0
+                  for k in ("fFlightSpeed", "fFlightLRAngle", "fFlightTBAngle")]
         # a named Blinkwing's destination: x, y, z and angle (DoUseItemBlinkWing, MoverSkill.cpp:1836-1845)
         order = [s(v(f, f"dwItemAtkOrder{i}")) for i in (1, 2, 3, 4)]
         lines.append(
@@ -64,6 +67,7 @@ def prepare_items(pack):
             f"{s(v(f, 'dwAbilityMin'))},{s(v(f, 'dwAbilityMax'))},{s(v(f, 'dwExclusive', -1))},"
             f"{s(v(f, 'dwCircleTime', -1))},{1 if v(f, 'bPermanence') == 1 else 0},{ready}u,"
             f"{s(v(f, 'dwWeaponType'))},{s(v(f, 'dwAddSkillMin'))},{s(v(f, 'dwAddSkillMax'))},{speed!r}f,"
+            f"{','.join(f'{n!r}f' for n in flight)},{s(v(f, 'dwFlightLimit', -1))},"
             f"{{{','.join(map(str, order))}}}}},")
     lines.append("};")
     # GetActiveHandItemProp's empty hand (Mover.cpp:2930-2954)

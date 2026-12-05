@@ -68,11 +68,12 @@ static u32 ff_coll_outcode(v3 lo, v3 hi, v3 v) {
 
 // IsTouchAABB_Line (xUtil3D.cpp:127-202) as written: an endpoint inside, else the first endpoint's clipped faces each
 // tested for the crossing inside the other two axes. A box reversed on an axis holds no point on it
-static b32 ff_coll_aabb_line(v3 lo, v3 hi, v3 a, v3 b) {
+static b32 ff_coll_aabb_line(v3 lo, v3 hi, v3 a, v3 b, f32 *fraction) {
   u32 c1 = ff_coll_outcode(lo, hi, a);
-  if (!c1) return true;
+  if (!c1) { if (fraction) *fraction = 0; return true; }
   u32 c2 = ff_coll_outcode(lo, hi, b);
-  if (!c2 || (c1 & c2)) return !c2;
+  if (!c2) { if (fraction) *fraction = 1; return true; }
+  if (c1 & c2) return false;
   for (u32 axis = 0; axis < 3; ++axis) {
     u32 bits = c1 >> (2 * axis) & 3u;
     if (!bits) continue;
@@ -84,7 +85,7 @@ static b32 ff_coll_aabb_line(v3 lo, v3 hi, v3 a, v3 b) {
       f32 c = V3_IDX(a, o) + run * (V3_IDX(b, o) - V3_IDX(a, o)) / span;
       inside = inside && c <= V3_IDX(hi, o) && c >= V3_IDX(lo, o);
     }
-    if (inside) return true;
+    if (inside) { if (fraction) *fraction = run / span; return true; }
   }
   return false;
 }
@@ -106,7 +107,7 @@ static b32 ff_coll_box_meets(u32 i, v3 from, v3 to, u32 side) {
     v3 lo = {m->bound_lo.x, m->bound_lo.y, -m->bound_hi.z}, hi = {m->bound_hi.x, m->bound_hi.y, -m->bound_lo.z};
     v3 a = {lp.x / tr->scale.x, lp.y / tr->scale.y, -lp.z / tr->scale.z};
     v3 d = {ld.x / tr->scale.x, ld.y / tr->scale.y, -ld.z / tr->scale.z};
-    return ff_coll_aabb_line(lo, hi, a, v3_add(a, d));
+    return ff_coll_aabb_line(lo, hi, a, v3_add(a, d), NULL);
   }
   f32 enter = 0, leave = 1;
   for (u32 axis = 0; axis < 3; ++axis) {

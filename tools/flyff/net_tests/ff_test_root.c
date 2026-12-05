@@ -155,6 +155,13 @@ void test_app_register(void) {
   REGISTER_TEST_MULTICORE(test_ff_stride_nomove_correction);
   REGISTER_TEST_MULTICORE(test_ff_stride_deck_correction);
   REGISTER_TEST_MULTICORE(test_ff_stride_lip_correction);
+  REGISTER_TEST_MULTICORE(test_ff_flight_equip);
+  REGISTER_TEST(test_ff_flight_motion);
+  REGISTER_TEST_MULTICORE(test_ff_flight_prediction);
+  REGISTER_TEST_MULTICORE(test_ff_flight_actions);
+  REGISTER_TEST_MULTICORE(test_ff_flight_input);
+  REGISTER_TEST(test_ff_ride_rows);
+  REGISTER_TEST_MULTICORE(test_ff_ride_observed);
   REGISTER_TEST_MULTICORE(test_ff_town_mercenary_job);
   REGISTER_TEST_MULTICORE(test_ff_town_babari_berserk);
   REGISTER_TEST_MULTICORE(test_ff_town_assist_job);

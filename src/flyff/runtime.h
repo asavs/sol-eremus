@@ -29,6 +29,7 @@
 #include "motion_world.h"
 #include "effects.h"
 #include "play_equipment.h"
+#include "play_ride.h"
 #include "play_sim.h"
 #include "play_interact.h"
 #include "surface_pick.h"
@@ -80,6 +81,7 @@ typedef struct {
   i64 quest_exp;
   FfPlayHud hud;
   FfEquipment equipped;
+  FfRide ride;
   FfItemUi items;
   FfPartyUi party;
   // a click or ClearDest waiting for the next step's ControlGround

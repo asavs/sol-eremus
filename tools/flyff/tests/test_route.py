@@ -26,7 +26,7 @@ def _world(height, nowalk=(), tiles=((1, 1),)):
         "static const f32 ff_ground_0[129 * 129] = {" + ",".join([f"{height}f"] * (129 * 129)) + "};",
         "static const u8 ff_flags_0[129 * 129] = {" + ",".join(map(str, flags)) + "};",
         "static const FlyffTile ff_world_tiles[] = {" +
-        ", ".join(f'{{{x}, {z}, "fixture", ff_ground_0, NULL, 0, ff_flags_0}}' for x, z in tiles) + "};",
+        ", ".join(f'{{{x}, {z}, "fixture", ff_ground_0, NULL, 0, ff_flags_0, NULL}}' for x, z in tiles) + "};",
     ])
 
 
@@ -274,7 +274,7 @@ class RouteTests(unittest.TestCase):
             "static const v3 ff_world_start = {0, 0, 0};",
             "static const f32 ff_world_extent[2] = {65536.0f, 65536.0f};",
             "static const f32 ff_ground_0[129 * 129] = {" + ",".join(f"{h}f" for h in heights) + "};",
-            'static const FlyffTile ff_world_tiles[] = {{0, 0, "fixture", ff_ground_0, NULL, 0, NULL}};',
+            'static const FlyffTile ff_world_tiles[] = {{0, 0, "fixture", ff_ground_0, NULL, 0, NULL, NULL}};',
         ])
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

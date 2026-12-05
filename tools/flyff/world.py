@@ -82,10 +82,11 @@ class Tile:
     heights: tuple
     placements: list = field(default_factory=list)
     flags: bytes | None = None
+    water_texture: bytes | None = None
 
 
-def _flags(path):
-    """Decode a tile's 129x129 8-bit grayscale attribute PNG: 1 NOWALK, 2 NOFLY, 3 NOMOVE, 4 DIE."""
+def _gray(path, side):
+    """Decode the converter's grayscale attribute and water patch maps."""
     data = path.read_bytes()
     if data[:8] != b"\x89PNG\r\n\x1a\n":
         raise ValueError(f"attribute layer {path.name} is not a PNG")
@@ -100,15 +101,16 @@ def _flags(path):
             idat.append(body)
         elif kind == b"IEND":
             break
-    if header != (129, 129, 8, 0, 0, 0, 0):
-        raise ValueError(f"attribute layer {path.name} must be a 129x129 8-bit grayscale PNG")
+    if header != (side, side, 8, 0, 0, 0, 0):
+        raise ValueError(f"attribute layer {path.name} must be a {side}x{side} 8-bit grayscale PNG")
     raw = zlib.decompress(b"".join(idat))
-    if len(raw) != 129 * 130:
+    if len(raw) != side * (side + 1):
         raise ValueError(f"attribute layer {path.name} has a truncated image")
-    out, prev = bytearray(), bytearray(129)
-    for y in range(129):
-        kind, line = raw[y * 130], bytearray(raw[y * 130 + 1:(y + 1) * 130])
-        for x in range(129):
+    out, prev = bytearray(), bytearray(side)
+    for y in range(side):
+        start = y * (side + 1)
+        kind, line = raw[start], bytearray(raw[start + 1:start + 1 + side])
+        for x in range(side):
             a, b, c = line[x - 1] if x else 0, prev[x], prev[x - 1] if x else 0
             if kind == 1:
                 line[x] = (line[x] + a) & 255
@@ -124,6 +126,11 @@ def _flags(path):
                 raise ValueError(f"attribute layer {path.name} uses an unknown PNG filter")
         out += line
         prev = line
+    return bytes(out)
+
+
+def _flags(path):
+    out = _gray(path, 129)
     if max(out) > 4:
         raise ValueError(f"attribute layer {path.name} holds a value above HATTR_DIE")
     return bytes(out)
@@ -135,6 +142,7 @@ class World:
     tiles: dict
     focus: tuple
     size: tuple
+    fly: bool = True
 
 
 def compile_world(pack, selection):
@@ -177,6 +185,8 @@ def compile_world(pack, selection):
         tile = Tile(coord, item["asset"], pack.key(item["asset"]), heights)
         if meta.get("flags"):
             tile.flags = _flags(pack.path(meta["flags"]))
+        if meta.get("waterTexture"):
+            tile.water_texture = _gray(pack.path(meta["waterTexture"]), 16)
         tile.placements.extend(_placement(row) for row in pack.json(meta["objects"]))
         tiles[coord] = tile
     if center not in tiles:
@@ -200,7 +210,11 @@ def compile_world(pack, selection):
             owner = (math.floor(p.position[0]/span), math.floor(-p.position[2]/span))
             if owner in tiles:
                 tiles[owner].placements.append(p)
-    return World(mpu, tiles, focus, (width, depth))
+    # CWorld defaults to flyable; an explicit WLD "fly" overrides it (World.cpp:92, WorldFile.cpp:89-92).
+    fly = desc.get("directives", {}).get("fly", ["1"])
+    if fly not in (["0"], ["1"]):
+        raise ValueError("invalid world fly directive")
+    return World(mpu, tiles, focus, (width, depth), fly == ["1"])
 
 
 def running_language(pack):
@@ -382,6 +396,7 @@ def prepare_world(pack, selection, *, model_registry=None):
         raise ValueError("playable ship-relative ground picking is not supported")
     picks, boxes = _top_picks(pack, world, obj_type, "gameplay" in selection, model_registry)
     lines = [f"#define FF_OT_MOVER {mover}u",
+             f"enum {{ FF_WORLD_FLY = {int(world.fly)} }};",
              f"static const i32 ff_world_mpu = {world.mpu};",
              f"static const v3 ff_world_start = {{{focus}}};",
              # WORLD_WIDTH and WORLD_HEIGHT times MPU: the native extent ClipX and ClipZ keep 10 m inside
@@ -409,6 +424,10 @@ def prepare_world(pack, selection, *, model_registry=None):
                 lines.append(",".join(map(str, tile.flags[j:j+129])) + ",")
             lines.append("};")
         placements = "NULL"
+        water = "NULL"
+        if tile.water_texture and 1 in tile.water_texture:
+            water = f"ff_water_{i}"
+            lines.append(f"static const u8 {water}[256] = {{" + ",".join(map(str, tile.water_texture)) + "};")
         if tile.placements:
             placements = f"ff_places_{i}"
             lines.append(f"static const FlyffPlacement {placements}[] = {{")
@@ -427,6 +446,6 @@ def prepare_world(pack, selection, *, model_registry=None):
                              f"{box_names.get(p.model_key, 'NULL')}}},")
             lines.append("};")
         table.append(f"  {{{x}, {z}, {_cstring(tile.key)}, ff_ground_{i}, "
-                     f"{placements}, {len(tile.placements)}u, {flags}}},")
+                     f"{placements}, {len(tile.placements)}u, {flags}, {water}}},")
     lines.extend(["static const FlyffTile ff_world_tiles[] = {", *table, "};"])
     return "\n".join(lines) + "\n", refs, bindings

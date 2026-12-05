@@ -223,10 +223,12 @@ def prepare_build(pack):
     # DoUseSkill's FP refusal (MoverSkill.cpp:730-735), the arrival's blocked line (MoverMove.cpp:296-300) and
     # OnDoUseSkillPoint's refusal (DPSrvr.cpp:3282-3296), a second cast while one runs (Mover.cpp:8596-8598) and
     # DoUseItemFood's reduced heal (MoverSkill.cpp:3096-3108), DoUseSkill's wrong hold, missing element and higher
-    # buff (MoverSkill.cpp:470-596), and a Blinkwing under its level (MoverSkill.cpp:1783-1788)
+    # buff (MoverSkill.cpp:470-596), a timed item used in flight (Mover.cpp:2817-2822) and a Blinkwing under its level
+    # (MoverSkill.cpp:1783-1788)
     tids = ("TID_GAME_NPCBUFF_LEVELLIMIT", "TID_GAME_NPCBUFF_FAILED", "TID_GAME_REQFP", "TID_GAME_BLOCKTARGETING",
             "TID_RESKILLPOINT_ERROR", "TID_PK_BLINK_LIMIT", "TID_GAME_LIMITHP", "TID_GAME_LIMITMP", "TID_GAME_LIMITFP",
-            "TID_GAME_WRONGITEM", "TID_SKILL_NOTELEWEAPON", "TID_GAME_DONOTUSEBUFF", "TID_GAME_USINGNOTLEVEL")
+            "TID_GAME_WRONGITEM", "TID_SKILL_NOTELEWEAPON", "TID_GAME_DONOTUSEBUFF", "TID_PK_FLIGHT_NOUSE",
+            "TID_GAME_USINGNOTLEVEL")
     said = _text_client(pack, {k: text_ids[k] for k in tids})
     texts = [said.get(text_ids[k]) for k in tids]
     _need(all(texts) and texts[0].count("%s") == 2 and texts[1].count("%s") == 1 and "%%" not in "".join(texts),
@@ -252,7 +254,8 @@ def prepare_build(pack):
         "static const char *const ff_skill_wrongitem_text = " + _cstring(texts[9]) + ";",
         "static const char *const ff_skill_noteleweapon_text = " + _cstring(texts[10]) + ";",
         "static const char *const ff_skill_donotusebuff_text = " + _cstring(texts[11]) + ";",
-        "static const char *const ff_using_not_level_text = " + _cstring(texts[12]) + ";",
+        "static const char *const ff_flight_nouse_text = " + _cstring(texts[12]) + ";",
+        "static const char *const ff_using_not_level_text = " + _cstring(texts[13]) + ";",
         "#endif",
     ]
     return "\n".join(lines) + "\n"
