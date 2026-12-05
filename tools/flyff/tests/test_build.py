@@ -102,7 +102,9 @@ class BuildPack:
                                                                           "TID_GAME_LIMITHP": 1601,
                                                                           "TID_GAME_LIMITMP": 1602,
                                                                           "TID_GAME_LIMITFP": 1603,
-                                                                          "TID_GAME_WRONGITEM": 245}}),
+                                                                          "TID_GAME_WRONGITEM": 245,
+                                                                          "TID_SKILL_NOTELEWEAPON": 1830,
+                                                                          "TID_GAME_DONOTUSEBUFF": 1831}}),
             ("client", "textClient.inc"): table("resourceDeclarations", {"tokens": [
                 "TID_GAME_NPCBUFF_FAILED", "0xffffffff", "{", "IDS_TEXTCLIENT_INC_003500", "}",
                 "TID_GAME_NPCBUFF_LEVELLIMIT", "0xffffffff", "{", "IDS_TEXTCLIENT_INC_003573", "}",
@@ -113,7 +115,9 @@ class BuildPack:
                 "TID_GAME_LIMITHP", "0xffff0000", "{", "IDS_TEXTCLIENT_INC_001601", "}",
                 "TID_GAME_LIMITMP", "0xffff0000", "{", "IDS_TEXTCLIENT_INC_001602", "}",
                 "TID_GAME_LIMITFP", "0xffff0000", "{", "IDS_TEXTCLIENT_INC_001603", "}",
-                "TID_GAME_WRONGITEM", "0xffff0000", "{", "IDS_TEXTCLIENT_INC_000245", "}"]}),
+                "TID_GAME_WRONGITEM", "0xffff0000", "{", "IDS_TEXTCLIENT_INC_000245", "}",
+                "TID_SKILL_NOTELEWEAPON", "0xffff0000", "{", "IDS_TEXTCLIENT_INC_001830", "}",
+                "TID_GAME_DONOTUSEBUFF", "0xffff0000", "{", "IDS_TEXTCLIENT_INC_001831", "}"]}),
             ("client", "textClient.txt.txt"): table("locale", {"strings": {
                 "IDS_TEXTCLIENT_INC_003500": "You cannot use %s right now.",
                 "IDS_TEXTCLIENT_INC_003573": "Only level %s~%s character can get buffs.",
@@ -124,7 +128,9 @@ class BuildPack:
                 "IDS_TEXTCLIENT_INC_001601": "HP is near its limit.",
                 "IDS_TEXTCLIENT_INC_001602": "MP is near its limit.",
                 "IDS_TEXTCLIENT_INC_001603": "FP is near its limit.",
-                "IDS_TEXTCLIENT_INC_000245": "Wrong item."}}),
+                "IDS_TEXTCLIENT_INC_000245": "Wrong item.",
+                "IDS_TEXTCLIENT_INC_001830": "No element weapon.",
+                "IDS_TEXTCLIENT_INC_001831": "A stronger buff holds."}}),
         }
 
 
@@ -165,6 +171,8 @@ class BuildDataTests(unittest.TestCase):
         self.assertIn("#define FF_MMI_NPC_BUFF 74u", inc)
         self.assertIn('ff_skill_reqfp_text = "Not enough FP.";', inc)
         self.assertIn('ff_skill_wrongitem_text = "Wrong item.";', inc)
+        self.assertIn('ff_skill_noteleweapon_text = "No element weapon.";', inc)
+        self.assertIn('ff_skill_donotusebuff_text = "A stronger buff holds.";', inc)
         self.assertNotIn('"SI_GEN_EVE_HASTE",0', inc)
 
     def test_missing_name_is_refused(self):

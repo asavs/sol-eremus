@@ -26,6 +26,11 @@ static b32 ff_play_learned(const FfPlay *p,i32 slot) { (void)p; return slot>0; }
 static i32 stops, room;
 // the request queue: room requests fit before it is full
 static b32 ask_stop(void *ctx) { (void)ctx; if (!room) return false; --room; ++stops; return true; }
+// the job skill tree's shape: ff_hud_job_shortcut's melee skill holds spec slot 1
+typedef struct { u32 id; const char *symbol; } FfJobSkill;
+static const FfJobSkill ff_job_skills[] = {{1u, "SI_VAG_ONE_CLEANHIT"}, {44u, "SI_ASS_HEAL_HEALING"}};
+static const struct { u32 id; } ff_skill_specs[] = {{1u}};
+enum { FF_JOB_SKILL_COUNT = 2, FF_SKILL_SPEC_COUNT = 1 };
 #undef log_info
 #define log_info(...) ((void)0)
 #include "play_hud.h"
@@ -87,9 +92,32 @@ static void revival(void) {
   assert(!ff_hud_revival_open(&p));
 }
 
+// a taskbar SHORTCUT_SKILL (UseSkillShortCut, WndManager.cpp:6808-6850): nothing while the Action Slot runs; a melee
+// skill runs as its spec slot's shortcut; a buff or heal in network play waits for the cast request, its job skill + 1
+static void job_shortcut(void) {
+  FfPlayMob mob={.hp=2,.model.count=1,.serial=52};
+  FfPlay p={.hp=1,.mobs=&mob,.count=1,.next_action=-1,.cmd=-1,.pending_slot=-1,.request_slot=-1,.remote=true};
+  FfPlayHud hud={0};
+  hud.running=true;
+  ff_hud_job_shortcut(&hud,&p,1);
+  ff_hud_job_shortcut(&hud,&p,2);
+  assert(!uses && !hud.cast_job);
+  hud.running=false, accepted=true;
+  ff_hud_job_shortcut(&hud,&p,1);
+  assert(uses==1 && last==1 && !hud.cast_job);
+  ff_hud_job_shortcut(&hud,&p,2);
+  assert(uses==1 && hud.cast_job==2);
+  ff_hud_job_shortcut(&hud,&p,3);
+  assert(hud.cast_job==2);
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && !strcmp(argv[1], "revival")) {
     revival();
+    return 0;
+  }
+  if (argc > 1 && !strcmp(argv[1], "job_shortcut")) {
+    job_shortcut();
     return 0;
   }
   FfPlayHud hud={0};

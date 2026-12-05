@@ -64,8 +64,10 @@ def _shortcut_icons(pack):
     icons = []
     for path, column, symbols in [
         ("propMotion.txt", "szIconName", ["MOT_BASE_AUTOATTACK"]),
+        # ff_skill_specs' rows in order, so a shortcut slot indexes its icon (call-path spec 09)
         ("propSkill.txt", "szIcon", ["SI_VAG_ONE_CLEANHIT", "SI_ASS_KNU_BURSTCRACK", "SI_VAG_ONE_BRANDISH",
-                                     "SI_VAG_ONE_OVERCUTTER"]),
+                                     "SI_VAG_ONE_OVERCUTTER", "SI_MER_ONE_SPLMASH", "SI_MER_ONE_KEENWHEEL",
+                                     "SI_MER_ONE_BLINDSIDE"]),
     ]:
         data = pack.tables[("client", path)]["data"]
         index = data["columns"].index(column)

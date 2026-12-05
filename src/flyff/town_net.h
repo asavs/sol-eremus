@@ -6,7 +6,7 @@
 #include "ecs/ecs.h"
 #include "netcode/netcode.h"
 
-#define FF_TOWN_PROTOCOL 0x4646545au
+#define FF_TOWN_PROTOCOL 0x4646545cu
 #define FF_TOWN_PORT 4470
 #define FF_TOWN_PLAYERS 16
 #define FF_TOWN_BAG 42      // FF_INVENTORY_MAX

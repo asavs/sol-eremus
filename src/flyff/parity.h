@@ -142,7 +142,9 @@ static void ff_parity_items(FlyffRuntime *s, StringBuilder *b, f32 cw, f32 ch) {
   for (i32 i = 0; i < 9; ++i) {
     sb_append_format(b, "%\"F%\":", fmt_cstr(i ? "," : ""), fmt_i32(i + 1));
     u32 item = s->hud.taskbar[s->hud.page][i];
-    if (item) sb_append_format(b, "\"item:%\"", fmt_cstr(ff_item_prop(item)->symbol));
+    if (item & FF_TASKBAR_SKILL)
+      sb_append_format(b, "\"skill:%\"", fmt_cstr(ff_job_skills[(item & ~FF_TASKBAR_SKILL) - 1].symbol));
+    else if (item) sb_append_format(b, "\"item:%\"", fmt_cstr(ff_item_prop(item)->symbol));
     else sb_append(b, "null");
   }
   sb_append(b, "}}");
@@ -394,7 +396,7 @@ static void ff_parity_report(FlyffRuntime *s, f32 cw, f32 ch) {
     }
     sb_append_char(&b, '}');
   }
-  ff_build_parity_controls(&b, &s->applets);
+  ff_build_parity_controls(&b, &s->applets, s->play.job);
   sb_append(&b, ",\"close\":{");
   first = true;
   for (i32 i = 0; i < FF_APPLET_WINDOW_COUNT; ++i) {

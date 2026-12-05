@@ -360,6 +360,8 @@ static b32 ff_town_restore_entry(FfTownSave *s, const FfRosterEntry *d) {
   p->xp = d->xp, p->stat_points = d->stat_points, p->skill_points = d->skill_points;
   p->str = d->str, p->sta = d->sta, p->dex = d->dex, p->intl = d->intl;
   for (u32 i = 0; i < ARRAY_SIZE(d->skill); ++i) {
+    // the file's level is read whole before it narrows to the component's byte
+    if (d->skill[i] < 0 || d->skill[i] > 255) return false;
     if (d->skill[i] && (i >= FF_JOB_SKILL_COUNT || ff_job_skills[i].job != FF_JOB_VAGRANT)) return false;
     p->skill[i] = d->skill[i];
   }
@@ -3001,7 +3003,9 @@ static const FfMotionDef *ff_town_player_clip(CString token) {
 // when the cast lands. A KT_MAGIC raises its arm on dwUseMotion, holds the next motion until m_nCastingTime has
 // passed, then lets go on the third, whose marker is OnMagicSkill; m_nCastingTime is the row's dwCastingTime in SEC1
 // counts, 15 a second on the world server, times four (MoverSkill.cpp:255-266; ActionMoverMsg.cpp:775-801;
-// ActionMoverState.cpp:686-713). A KT_SKILL plays dwUseMotion alone and lands on its marker (MoverSkill.cpp:769-828)
+// ActionMoverState.cpp:686-713). A count of 0 skips to the third motion (MoverSkill.cpp:830-831) and starts in
+// OBJSTA_ATK_MAGICSKILL (ActionMoverMsg.cpp:788-800). A KT_SKILL plays dwUseMotion alone and lands on its marker
+// (MoverSkill.cpp:769-828)
 static b32 ff_town_cast_ticks(const FfJobSkillCast *c, const FfJobSkillRank *r, const FfSkillCastSpec *m, u32 *ticks) {
   const FfMotionDef *raise = ff_town_player_clip((CString)m->motion), *fire = ff_town_player_clip((CString)m->fire);
   if (!raise || !fire || !fire->mark_count) return false;
@@ -3010,7 +3014,7 @@ static b32 ff_town_cast_ticks(const FfJobSkillCast *c, const FfJobSkillRank *r, 
     return true;
   }
   u32 casting = (u32)(i32)((r->casting_ms / 1000.0f) * 15) * 4;
-  *ticks = MAX(ff_town_clip_end_ticks(raise), casting) + ff_town_clip_hit_ticks(fire);
+  *ticks = (casting ? MAX(ff_town_clip_end_ticks(raise), casting) : 0) + ff_town_clip_hit_ticks(fire);
   return true;
 }
 

@@ -73,6 +73,9 @@ static u32 ff_town_ask(FfTownAsks *q,u32 op,u32 a,u32 b,u32 c,u32 d) { q->op=op,
 static b32 ff_town_asked(const FfTownAsks *q, u32 seq) { return seq > q->acked; }
 #define ff_hud_message(...) assert(0 && "shop drop must not use a HUD notice")
 #define ff_hud_skill_shortcut(...) assert(0 && "the bank's item shortcut must not execute a skill")
+#define FF_TASKBAR_SKILL 0x80000000u
+#define ff_hud_job_shortcut(...) assert(0 && "the bank's item shortcut must not cast a job skill")
+#define ff_hud_skill_label(i) STR_FROM_CSTR("skill")
 static const FfPlayHudRect ff_hud_slots[] = {{0}};
 static FfPlayHudRect ff_hud_box(FfPlayHudRect r,f32 x,f32 y,f32 w,f32 h) {
   return (FfPlayHudRect){r.x+x,r.y+y,w,h,r.anchor};
