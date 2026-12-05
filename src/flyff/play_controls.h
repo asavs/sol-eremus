@@ -276,7 +276,8 @@ static void ff_town_client(FlyffRuntime *s) {
   s->items.bank_closing = false;
   ff_town_client_input(&s->seen, &s->asks, in, netcode_client_input_tick(s->client));
   f32 fraction = 0;
-  s->play.server_time = (f32)netcode_client_server_tick(s->client, &fraction) / 60.0f;
+  s->play.server_tick = (u32)netcode_client_server_tick(s->client, &fraction);
+  s->play.server_time = (f32)s->play.server_tick / 60.0f;
   // the server's item cast as its gauge fills: the time since it began over dwSkillReadyType (MoverRender.cpp:1997-2003)
   const FfCast *cast = &s->seen.said.cast;
   const FfItemProp *casting = cast->slot ? ff_item_prop(cast->item) : NULL;
