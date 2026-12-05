@@ -45,12 +45,12 @@ static b32 ff_key_at(const FfKeys *k, const AppInputEvents *events, u32 key, u32
   return level;
 }
 
-// the world's share of the frame's messages: none while an editor holds the keyboard; when Enter opens the chat line
-// (enter_chat: nothing else takes it, ff_applets_input) the messages after that Enter are the line's
+// the world's share of the frame's messages: none while an editor holds the keyboard; when an Enter opens the chat
+// line (enter_chat, ff_applets_enter_chat) that Enter and the messages after it are the line's
 static u32 ff_keys_world_end(const AppInputEvents *events, b32 held, b32 enter_chat) {
   if (held) return 0;
   for (u32 i = 0; enter_chat && i < events->len; ++i)
-    if (events->events[i].type == INPUT_EVENT_KEYDOWN && events->events[i].key.type == KEY_ENTER) return i + 1;
+    if (events->events[i].type == INPUT_EVENT_KEYDOWN && events->events[i].key.type == KEY_ENTER) return i;
   return events->len;
 }
 

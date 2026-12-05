@@ -724,7 +724,8 @@ static void ff_item_ui_frame(FfItemUi *u, FfApplets *a, FfPlay *p, FfPlayHud *hu
   if (items) ff_item_ui_input(u, a, p, hud, in, w, h, dt, presses, !keys);
   keys = keys && !ff_item_ui_holds_keys(u, a);
   if (blocked || !guide_over) ff_applets_input(a, view, in, w, h, blocked, keys);
-  else if (keys && !ff_applet_chat_keys(a, in) && !ff_applet_keys(a, in) && in->buttons[KEY_ENTER].pressed_this_frame)
+  else if (keys && !ff_applet_chat_keys(a, in) && !ff_applet_keys(a, in) && in->buttons[KEY_ENTER].pressed_this_frame &&
+           ff_applets_enter_chat(a, in->mouse_pos.x, in->mouse_pos.y, true))
     ff_applets_chat_open(a);
 }
 

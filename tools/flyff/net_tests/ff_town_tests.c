@@ -23,8 +23,10 @@
 #include "flyff/media.h"
 #include "flyff/play_hud.h"
 #include "flyff/play_input.h"
-#include "flyff/play_keys.h"
 #include "flyff/town_hud.h"
+#include "flyff/guide_applets.h"
+#include "flyff/play_items.h"
+#include "flyff/play_keys.h"
 #endif
 
 // An authored render primitive in each drawn model, including its world transform and cull state.
@@ -5577,6 +5579,16 @@ void test_ff_town_skill_approach(void) {
   lane_sync();
 }
 
+// main thread: the mob of this serial as a client's world holds it
+hz_internal const FfMob *ft_mob_seen(EcsWorld *w, u32 serial) {
+  ecs_query_foreach(ecs_query(w, EcsIn(FfMob)), it) {
+    const FfMob *m = ecs_iter_get_component(&it, FfMob, 0);
+    for (i32 i = 0; i < it.count; i++)
+      if (m[i].serial == serial) return &m[i];
+  }
+  return NULL;
+}
+
 // main thread: GetMeleeSkillPower's damage band for a fighter's skill at a rank against a mob (MoverAttack.cpp:
 // 1459-1538): ff_combat_skill_range's ends, the event's +1, the mob's defense and the level delta
 hz_internal void ft_skill_band(const FfFighter *f, u32 skill, i32 rank, const FfMobSpec *m, i32 *lo, i32 *hi) {
@@ -5646,6 +5658,7 @@ void test_ff_town_skill_weapon_bonus(void) {
   };
   for (u32 n = 0; n < ARRAY_SIZE(want); ++n) {
     local_shared u32 said, client_swings;
+    local_shared i32 seen_hp;
     if (is_main_thread()) {
       ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfGear)->item[FF_PARTS_RWEAPON] =
           want[n].item == 1 ? wood : want[n].item == 2 ? staff : 0;
@@ -5653,7 +5666,11 @@ void test_ff_town_skill_weapon_bonus(void) {
     }
     lane_sync();
     ft_run(s, 2);
-    if (is_main_thread()) said = FT_SERVER(s, 0, FfFeed)->seq, client_swings = FT_CLIENT(s, 0, FfStride)->swings;
+    if (is_main_thread()) {
+      said = FT_SERVER(s, 0, FfFeed)->seq, client_swings = FT_CLIENT(s, 0, FfStride)->swings;
+      const FfMob *seen = ft_mob_seen(s->c[0].w, serial);
+      seen_hp = seen ? seen->hp : -1;
+    }
     lane_sync();
     ft_skill_run(s, &run, mob, FF_REQ_ATTACK, mob, serial, want[n].skill, 0, 1200, 0);
     if (is_main_thread()) {
@@ -5665,6 +5682,8 @@ void test_ff_town_skill_weapon_bonus(void) {
         test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_WRONGITEM && FT_SERVER(s, 0, FfFeed)->seq == said + 1);
         test_check_true(!run.starts && !run.strikes && FT_SERVER(s, 0, FfProgress)->fp == 38 && ft_mob_get(s->sw, mob)->hp == 1000);
         test_check_true(FT_CLIENT(s, 0, FfStride)->swings == client_swings && !(FT_CLIENT(s, 0, FfStride)->flags & FF_STRIDE_SWING));
+        const FfMob *seen = ft_mob_seen(s->c[0].w, serial);
+        test_check_true(FT_CLIENT(s, 0, FfProgress)->fp == 38 && seen && seen->hp == seen_hp);
       }
     }
     lane_sync();
@@ -5690,15 +5709,21 @@ typedef struct {
   InputSystem in;
   AppInputEvents ev;
   AppButton held[KEY_MAX];
-  b32 stop; // the world's m_SkillTimerStop
+  FfApplets a;
+  FfItemUi u;
+  FfTownAsks asks; // what the item windows ask the server
+  b32 stop;        // the world's m_SkillTimerStop
+  b32 chat;        // an Enter opened the chat line this frame
+  u32 moves;       // the move keys this frame's FfInput carries
+  b32 jump;        // the Space edge the world read
   f32 now;
 } FtKeys;
 
-// main thread: one frame of ordered key messages (a key, | FT_KEY_UP for its release) in scene_step's order: the
-// host's buttons, the key table, the keyboard's owner (ff_play_keys_own), the world's skill timer and move keys, the
-// HUD, then the buttons handed back to the windows; returns the move keys ControlGround reads
-hz_internal FfMotionInput ft_keys_frame(FtKeys *k, FfPlayHud *hud, FfPlay *p, const u32 *msg, u32 n, b32 typing,
-                                        b32 modal, vec2 mouse) {
+// main thread: one frame of ordered key messages (a key, | FT_KEY_UP for its release) with the cursor at mouse, in
+// scene_step's order: the host's buttons, the key table, which editor holds the keyboard (a message box, chat, an
+// amount or a PIN form, read from the windows' own state), its owner (ff_play_keys_own), the world's skill timer,
+// move keys and HUD, then the real item and applet dispatch (ff_item_ui_frame) and the chat line's Enter
+hz_internal void ft_keys_frame(FtKeys *k, FfPlayHud *hud, FfPlay *p, const u32 *msg, u32 n, vec2 mouse) {
   mem_set(&k->ev, 0, sizeof k->ev);
   for (u32 i = 0; i < n; ++i) {
     k->ev.events[i].type = (msg[i] & FT_KEY_UP) ? INPUT_EVENT_KEYUP : INPUT_EVENT_KEYDOWN;
@@ -5709,14 +5734,30 @@ hz_internal FfMotionInput ft_keys_frame(FtKeys *k, FfPlayHud *hud, FfPlay *p, co
   input_update(&k->in, &k->ev, k->now);
   k->in.mouse_pos = mouse;
   ff_keys_update(&k->table, &k->ev);
-  ff_play_keys_own(&k->world, &k->table, hud, &k->in, k->held, &k->ev, typing, !typing, modal);
+  b32 funds_box = ff_applet_find_open(&k->a, FF_APP_MESSAGEBOX, NULL) >= 0;
+  b32 item_keys = ff_item_ui_holds_keys(&k->u, &k->a);
+  b32 typing = funds_box || k->a.typing || item_keys;
+  k->chat = ff_play_keys_own(&k->world, &k->table, hud, &k->a, &k->in, k->held, &k->ev, typing, funds_box, false, funds_box);
   k->stop = ff_keys_skill_timer(&k->world, &k->ev, k->stop);
   const FfKeys *w = &k->world;
   FfMotionInput motion = ff_motion_keys(w->down[KEY_W], w->down[KEY_S], w->down[KEY_A], w->down[KEY_D], w->down[KEY_X],
                                         w->down[KEY_SPACE]);
+  k->moves = ff_play_keys_moves(w, motion);
+  k->jump = k->in.buttons[KEY_SPACE].pressed_this_frame;
   ff_play_hud_input(hud, p, &k->in, 1280, 720);
-  ff_hud_return_keys(hud, &k->in, k->held);
-  return motion;
+  ff_play_keys_world_done(hud, &k->in, k->held, k->chat);
+  ff_item_ui_frame(&k->u, &k->a, p, hud, NULL, &k->in, 1280, 720, 1.0f / 60.0f, ff_item_ui_presses(&k->ev), true,
+                   funds_box, false, item_keys);
+  ff_play_keys_windows_done(hud, &k->a, &k->in, k->held, k->chat);
+}
+
+// the centre of an open applet window
+hz_internal vec2 ft_applet_point(const FfApplets *a, i32 id) {
+  FfAppletRect r = {0};
+  ff_applet_find_open(a, id, &r);
+  vec2 at;
+  at.x = r.x + r.w / 2, at.y = r.y + r.h / 2;
+  return at;
 }
 
 // SetSkillQueue and the taskbar's drop refuse a skill not yet learned without a word (WndTaskBar.cpp:1806-1813,
@@ -5726,8 +5767,10 @@ hz_internal FfMotionInput ft_keys_frame(FtKeys *k, FfPlayHud *hud, FfPlay *p, co
 // naming a rank-0 Over Cutter whole. A drop past the bar's end and a double-click on a full bar open no draft. Keys
 // typed into chat, an amount or a PIN form reach neither the world's move keys and skill timer nor the shortcuts and
 // the Action Slot's C (ff_play_keys_own): a W held as chat opens stops, a W let go in chat is up when the world gets
-// the keyboard back, a C let go after that runs the bar (OnKeyUp, WndWorld.cpp:7712-7734), and the messages after an
-// Enter that opens chat are chat's
+// the keyboard back, a C let go after that runs the bar (OnKeyUp, WndWorld.cpp:7712-7734). One decision splits a
+// frame's messages at the Enter that opens chat, for the world and the item and applet windows alike: an F1 or I
+// after it uses no item and opens no window, while an Enter over the inventory opens no chat and the C let go after
+// it is the world's
 void test_ff_town_action_slot_learned(void) {
   local_shared FtSim *s;
   local_shared u32 mob, serial;
@@ -5813,44 +5856,91 @@ void test_ff_town_action_slot_learned(void) {
     ff_town_client_bar(&s->c[0].view, &s->c[0].asks, &hud, &p);
     test_check_true(!hud.drafting && hud.count == 2);
     local_shared FtKeys k;
+    ff_item_ui_start(&k.u, &k.asks);
+    ff_applets_start(&k.a);
+    u32 candy = ff_item_id("II_GEN_FOO_INS_LOLLIPOP");
+    test_check_true(candy != 0);
+    k.u.items.bag.slots[0] = (FfItemElem){.item = candy, .count = 1};
+    k.u.taskbar[0] = candy;
     vec2 away, shortcut = ft_hud_point(ff_hud_box(ff_hud_slots[0], 32.0f * (f32)ch, 0, 32, 32), 1280, 720);
     away.x = 640, away.y = 360;
-    const u32 w_down[] = {KEY_W}, typed[] = {KEY_W | FT_KEY_UP, KEY_C, KEY_F1 + (u32)ch, KEY_W}, w_up[] = {KEY_W | FT_KEY_UP};
-    const u32 c_up[] = {KEY_C | FT_KEY_UP}, c_down[] = {KEY_C}, enter_c[] = {KEY_ENTER, KEY_C | FT_KEY_UP, KEY_W};
-    const u32 click[] = {MOUSE_LEFT, KEY_W};
+    const u32 up = FT_KEY_UP, enter_tap = KEY_ENTER | FT_KEY_UP;
+    const u32 w_down[] = {KEY_W}, enter[] = {KEY_ENTER, enter_tap}, esc[] = {KEY_ESCAPE, KEY_ESCAPE | up};
+    const u32 f1[] = {KEY_F1, KEY_F1 | up}, inv[] = {KEY_I, KEY_I | up}, w_up[] = {KEY_W | up};
+    const u32 typed[] = {KEY_W | up, KEY_C, KEY_F1 + (u32)ch, KEY_F1 + (u32)ch | up, KEY_W};
+    const u32 c_up[] = {KEY_C | up}, c_down[] = {KEY_C}, enter_f1[] = {KEY_ENTER, enter_tap, KEY_F1, KEY_F1 | up};
+    const u32 enter_i[] = {KEY_ENTER, enter_tap, KEY_I, KEY_I | up}, enter_c[] = {KEY_ENTER, enter_tap, KEY_C | up};
+    const u32 enter_cw[] = {KEY_ENTER, enter_tap, KEY_C | up, KEY_W, KEY_SPACE}, click[] = {MOUSE_LEFT, KEY_W, KEY_SPACE};
+    const u32 let_go[] = {MOUSE_LEFT | up, KEY_W | up, KEY_SPACE | up}, walk_up[] = {KEY_W | up, KEY_SPACE | up};
     u32 notices = hud.notice_seq;
-    // the world's W walks and runs the skill timer
-    FfMotionInput m = ft_keys_frame(&k, &hud, &p, w_down, ARRAY_SIZE(w_down), false, false, away);
-    test_check_true(m.ahead == 1 && !k.stop);
-    // chat opens with W held: the world's W is up, nothing is let go in the world
-    m = ft_keys_frame(&k, &hud, &p, NULL, 0, true, false, away);
-    test_check_true(m.ahead == 0 && hud.keys_held && k.table.down[KEY_W] && !k.stop);
+    // the world's W walks and runs the skill timer; an Enter over the world opens the chat line
+    ft_keys_frame(&k, &hud, &p, w_down, ARRAY_SIZE(w_down), away);
+    test_check_true(k.moves == FF_KEY_AHEAD && !k.stop);
+    ft_keys_frame(&k, &hud, &p, enter, ARRAY_SIZE(enter), away);
+    test_check_true(k.chat && k.a.typing);
+    // chat holds the keyboard with W held: the world's W is up, nothing is let go in the world
+    ft_keys_frame(&k, &hud, &p, NULL, 0, away);
+    test_check_true(!k.moves && hud.keys_held && k.table.down[KEY_W] && !k.stop);
     // typed into chat: W let go and pressed again, C pressed, F2: no step, no timer stop, no shortcut, no word
-    m = ft_keys_frame(&k, &hud, &p, typed, ARRAY_SIZE(typed), true, false, away);
-    test_check_true(m.ahead == 0 && !k.stop && !hud.launch && !hud.intent && p.cmd == -1 && hud.notice_seq == notices);
-    test_check_true(k.in.buttons[KEY_C].pressed_this_frame && k.in.buttons[KEY_F1 + ch].pressed_this_frame);
-    // W let go in chat, then chat closes: the world's W is up, none stranded
-    m = ft_keys_frame(&k, &hud, &p, w_up, ARRAY_SIZE(w_up), true, false, away);
-    test_check_true(m.ahead == 0 && !k.stop);
-    m = ft_keys_frame(&k, &hud, &p, NULL, 0, false, false, away);
-    test_check_true(m.ahead == 0 && !hud.keys_held && !hud.launch && !k.stop);
+    ft_keys_frame(&k, &hud, &p, typed, ARRAY_SIZE(typed), away);
+    test_check_true(!k.moves && !k.stop && !hud.launch && !hud.intent && p.cmd == -1 && hud.notice_seq == notices);
+    // W let go in chat, Escape closes it: the world's W is up, none stranded
+    ft_keys_frame(&k, &hud, &p, w_up, ARRAY_SIZE(w_up), away);
+    ft_keys_frame(&k, &hud, &p, esc, ARRAY_SIZE(esc), away);
+    test_check_true(!k.a.typing && !k.moves && !k.stop);
+    ft_keys_frame(&k, &hud, &p, NULL, 0, away);
+    test_check_true(!k.moves && !hud.keys_held && !hud.launch && !k.stop);
     // the C pressed in chat let go in the world runs the bar and stops the timer
-    m = ft_keys_frame(&k, &hud, &p, c_up, ARRAY_SIZE(c_up), false, false, away);
+    ft_keys_frame(&k, &hud, &p, c_up, ARRAY_SIZE(c_up), away);
     test_check_true(hud.launch && hud.intent && k.stop);
     hud.launch = hud.intent = false;
-    // C down in the world, then one batch: Enter opens chat, C comes up and W goes down in it
-    m = ft_keys_frame(&k, &hud, &p, c_down, ARRAY_SIZE(c_down), false, false, away);
+    // F1 over the world uses the taskbar's item; after an Enter that opens chat it uses nothing
+    u32 asked = k.asks.count;
+    ft_keys_frame(&k, &hud, &p, f1, ARRAY_SIZE(f1), away);
+    test_check_true(k.asks.count == asked + 1 && k.asks.op[(k.asks.first + k.asks.count - 1) % 16] == FF_REQ_USE);
+    asked = k.asks.count;
+    ft_keys_frame(&k, &hud, &p, enter_f1, ARRAY_SIZE(enter_f1), away);
+    test_check_true(k.chat && k.a.typing && k.asks.count == asked);
+    ft_keys_frame(&k, &hud, &p, esc, ARRAY_SIZE(esc), away);
+    // I over the world opens the inventory; after an Enter that opens chat it opens nothing
+    ft_keys_frame(&k, &hud, &p, enter_i, ARRAY_SIZE(enter_i), away);
+    test_check_true(k.chat && k.a.typing && ff_applet_find_open(&k.a, FF_APP_INVENTORY, NULL) < 0);
+    ft_keys_frame(&k, &hud, &p, esc, ARRAY_SIZE(esc), away);
+    ft_keys_frame(&k, &hud, &p, inv, ARRAY_SIZE(inv), away);
+    test_check_true(!k.a.typing && ff_applet_find_open(&k.a, FF_APP_INVENTORY, NULL) >= 0);
+    // over the inventory an Enter opens no chat, so the C let go after it is the world's and runs the bar
+    vec2 bag = ft_applet_point(&k.a, FF_APP_INVENTORY);
+    ft_keys_frame(&k, &hud, &p, c_down, ARRAY_SIZE(c_down), bag);
     test_check_true(!k.stop && !hud.launch);
-    m = ft_keys_frame(&k, &hud, &p, enter_c, ARRAY_SIZE(enter_c), false, false, away);
-    test_check_true(m.ahead == 0 && !k.stop && !hud.launch && !hud.intent && k.table.down[KEY_W]);
-    test_check_true(k.in.buttons[KEY_ENTER].pressed_this_frame && k.in.buttons[KEY_C].released_this_frame);
-    // an amount (the mouse kept) and a PIN form (modal, the mouse held too): W stays the form's
-    m = ft_keys_frame(&k, &hud, &p, click, ARRAY_SIZE(click), true, false, shortcut);
-    test_check_true(m.ahead == 0 && !k.stop && hud.drag == ch + 1);
-    hud.drag = hud.down = 0;
-    m = ft_keys_frame(&k, &hud, &p, w_up, ARRAY_SIZE(w_up), true, true, shortcut);
-    m = ft_keys_frame(&k, &hud, &p, click, ARRAY_SIZE(click), true, true, shortcut);
-    test_check_true(m.ahead == 0 && !k.stop && !hud.drag && hud.notice_seq == notices);
+    ft_keys_frame(&k, &hud, &p, enter_c, ARRAY_SIZE(enter_c), bag);
+    test_check_true(!k.chat && !k.a.typing && hud.launch && hud.intent && k.stop);
+    hud.launch = hud.intent = false;
+    // over the world the same batch opens chat, and the C, W and Space after its Enter are chat's
+    ft_keys_frame(&k, &hud, &p, c_down, ARRAY_SIZE(c_down), away);
+    ft_keys_frame(&k, &hud, &p, enter_cw, ARRAY_SIZE(enter_cw), away);
+    test_check_true(k.chat && k.a.typing && !hud.launch && !hud.intent && !k.stop && !k.moves && !k.jump);
+    test_check_true(k.table.down[KEY_W] && k.in.buttons[KEY_C].released_this_frame);
+    // closed with W still held, the world walks again
+    ft_keys_frame(&k, &hud, &p, esc, ARRAY_SIZE(esc), away);
+    ft_keys_frame(&k, &hud, &p, NULL, 0, away);
+    test_check_true(!k.a.typing && (k.moves & FF_KEY_AHEAD) && (k.moves & FF_KEY_JUMP));
+    ft_keys_frame(&k, &hud, &p, walk_up, ARRAY_SIZE(walk_up), away);
+    // an amount and a PIN form hold the keys with the mouse kept; a message box holds the mouse too
+    for (u32 form = 0; form < 3; ++form) {
+      b32 stop = k.stop;
+      if (form == 0) k.u.typing = true;
+      if (form == 1) ff_applets_open(&k.a, FF_APP_CONFIRM_BANK);
+      if (form == 2) ff_applets_open(&k.a, FF_APP_MESSAGEBOX);
+      ft_keys_frame(&k, &hud, &p, click, ARRAY_SIZE(click), shortcut);
+      test_check_true(hud.keys_held && !k.moves && !k.jump && k.stop == stop && hud.drag == (form < 2 ? ch + 1 : 0));
+      hud.drag = hud.down = 0;
+      k.u.typing = false;
+      ff_applets_close(&k.a, FF_APP_CONFIRM_BANK);
+      ff_applets_close(&k.a, FF_APP_MESSAGEBOX);
+      ft_keys_frame(&k, &hud, &p, let_go, ARRAY_SIZE(let_go), away);
+      hud.drag = hud.down = 0;
+    }
+    test_check_true(hud.notice_seq == notices && !hud.launch);
     ft_destroy(s);
   }
   lane_sync();

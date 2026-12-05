@@ -139,9 +139,9 @@ static void ff_applet_notify(FfApplets *a, i32 id) {
   if (a->hud) { a->hud->applet_created = id; ++a->hud->applet_serial; }
 }
 
-void ff_applets_attach(FfApplets *a, FfPlayHud *hud) { a->hud = hud; }
+static void ff_applets_attach(FfApplets *a, FfPlayHud *hud) { a->hud = hud; }
 
-void ff_applets_start(FfApplets *a) {
+static void ff_applets_start(FfApplets *a) {
   FfPlayHud *hud = a->hud;
   *a = (FfApplets){.hud = hud, .focus = -1, .event = -1, .menu_hover = -1};
   for (i32 i = 0; i < FF_APPLET_WINDOW_COUNT; ++i)
@@ -166,7 +166,7 @@ static void ff_applets_place(FfApplets *a, f32 w, f32 h) {
   a->vp[0] = w, a->vp[1] = h, a->placed = true;
 }
 
-void ff_applets_line(FfApplets *a, const char *text, u32 color) {
+static void ff_applets_line(FfApplets *a, const char *text, u32 color) {
   if (!text || !*text) return;
   i32 slot;
   if (a->line_count < FF_APPLET_LINES) slot = (a->line_first + a->line_count++) % FF_APPLET_LINES;
@@ -175,7 +175,7 @@ void ff_applets_line(FfApplets *a, const char *text, u32 color) {
   a->lines[slot].color = color;
 }
 
-b32 ff_applets_open(FfApplets *a, i32 id) {
+static b32 ff_applets_open(FfApplets *a, i32 id) {
   i32 slot = ff_applet_slot(id);
   if (slot < 0) return false;
   a->focus = id;
@@ -186,7 +186,7 @@ b32 ff_applets_open(FfApplets *a, i32 id) {
   return true;
 }
 
-void ff_applets_close(FfApplets *a, i32 id) {
+static void ff_applets_close(FfApplets *a, i32 id) {
   i32 slot = ff_applet_slot(id);
   if (slot < 0 || !ff_applet_is_open(a, slot)) return;
   a->open &= ~(1u << slot);
@@ -200,7 +200,7 @@ void ff_applets_close(FfApplets *a, i32 id) {
   if (id == 1014) a->typing = false;
 }
 
-b32 ff_applets_toggle(FfApplets *a, i32 id) {
+static b32 ff_applets_toggle(FfApplets *a, i32 id) {
   i32 slot = ff_applet_slot(id);
   if (slot < 0) return false;
   if (!ff_applet_is_open(a, slot)) return ff_applets_open(a, id);
@@ -210,13 +210,13 @@ b32 ff_applets_toggle(FfApplets *a, i32 id) {
   return true;
 }
 
-i32 ff_applets_event(FfApplets *a) {
+static i32 ff_applets_event(FfApplets *a) {
   i32 id = a->event;
   a->event = -1;
   return id;
 }
 
-b32 ff_applets_over(const FfApplets *a, const InputSystem *in, f32 w, f32 h) {
+static b32 ff_applets_over(const FfApplets *a, const InputSystem *in, f32 w, f32 h) {
   (void)w;
   if (a->menu && ff_applet_inside(ff_applet_menu_box(h), in->mouse_pos.x, in->mouse_pos.y)) return true;
   return ff_applet_find_open(a, 228, NULL) >= 0 || ff_applet_top(a, in->mouse_pos.x, in->mouse_pos.y) >= 0;
@@ -294,8 +294,17 @@ static void ff_applets_chat_open(FfApplets *a) {
   a->history_at = a->history_count;
 }
 
+// an Enter opens the chat line unless the line is open, the Start menu is, or a window that takes keys is under the
+// cursor (the HUD-drawn Condition and Navigator take none); with the guide's window under it, it always does
+static b32 ff_applets_enter_chat(const FfApplets *a, f32 x, f32 y, b32 guide_over) {
+  if (a->typing) return false;
+  if (guide_over) return true;
+  i32 top = ff_applet_top(a, x, y);
+  return !a->menu && (top < 0 || ff_applet_windows[top].owned);
+}
+
 // keys false: another editor holds the keyboard this frame, so chat, hotkeys and Enter see nothing; the mouse still works
-b32 ff_applets_input(FfApplets *a, const FfAppletView *v, const InputSystem *in, f32 w, f32 h, b32 blocked, b32 keys) {
+static b32 ff_applets_input(FfApplets *a, const FfAppletView *v, const InputSystem *in, f32 w, f32 h, b32 blocked, b32 keys) {
   (void)v;
   ff_applets_place(a, w, h);
   a->mouse[0] = in->mouse_pos.x;
@@ -328,8 +337,7 @@ b32 ff_applets_input(FfApplets *a, const FfAppletView *v, const InputSystem *in,
   }
   if (keys && ff_applet_keys(a, in)) return true;
   i32 top = ff_applet_top(a, a->mouse[0], a->mouse[1]);
-  // the HUD-drawn Condition and Navigator take no keys, so Enter over them still opens the chat line
-  if (keys && in->buttons[KEY_ENTER].pressed_this_frame && (top < 0 || ff_applet_windows[top].owned)) {
+  if (keys && in->buttons[KEY_ENTER].pressed_this_frame && ff_applets_enter_chat(a, a->mouse[0], a->mouse[1], false)) {
     ff_applets_chat_open(a);
     return true;
   }
@@ -460,7 +468,7 @@ static void ff_applet_body(const FfApplets *a, const FfMedia *m, const FfAppletV
   (void)m;
 }
 
-void ff_applets_draw(FfApplets *a, const FfMedia *m, const FfAppletView *v, f32 w, f32 h) {
+static void ff_applets_draw(FfApplets *a, const FfMedia *m, const FfAppletView *v, f32 w, f32 h) {
   ff_applets_place(a, w, h);
   i16 z = (i16)FF_APPLET_Z;
   FfAppletRect map;

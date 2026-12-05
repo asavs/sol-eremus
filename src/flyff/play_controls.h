@@ -611,9 +611,7 @@ clicked:
       ++s->seen.click;
       s->seen.dest = s->motion.dest;
     }
-    s->seen.keys = (w ? FF_KEY_AHEAD : 0) | (back ? FF_KEY_BACK : 0) | (left ? FF_KEY_LEFT : 0) |
-                   (right ? FF_KEY_RIGHT : 0) | (input.walk ? FF_KEY_WALK : 0) | (input.jump ? FF_KEY_JUMP : 0) |
-                   (s->hud.confirm_reset ? FF_KEY_LOCKED : 0) | (p->chain && p->next_action < 0 ? FF_KEY_CHAIN : 0) |
+    s->seen.keys = ff_play_keys_moves(&s->keys, input) | (s->hud.confirm_reset ? FF_KEY_LOCKED : 0) | (p->chain && p->next_action < 0 ? FF_KEY_CHAIN : 0) |
                    (s->motion.has_dest ? FF_KEY_DEST : 0);
     s->motion = predicted;
   }
