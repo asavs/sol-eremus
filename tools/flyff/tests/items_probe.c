@@ -151,10 +151,37 @@ static void trade(void) {
   assert(ff_items_bank_penya(&s, 0, -1000) && s.penya == 142 && s.bank_penya[0] == 0);
 }
 
+// MoverEquip.cpp:1490-1513 (GetFlightLv, Mover.h:538; __NOLIMIT_RIDE_ITEM), 1743 and 2555-2568
+static void rides(void) {
+  FfItems s;
+  ff_items_init(&s);
+  FfItemsWearer l19 = {.level = 19, .job = FF_JOB_VAGRANT, .sex = FF_SEX_MALE}, l20 = l19, l1 = l19;
+  l20.level = 20, l1.level = 1;
+  u32 board = ff_item_id("II_RID_RID_BOR_HOVER"), temp = ff_item_id("II_RID_RID_BOR_EVEINSHOVER");
+  u32 magic = ff_item_id("II_RID_RID_STI_MAGIC01");
+  assert(ff_items_create(&s, board, 1) && ff_items_create(&s, temp, 1) && ff_items_create(&s, magic, 1));
+  assert(!ff_items_equip(&s, (u32)slot_of(&s, "II_RID_RID_BOR_HOVER"), l19) && !s.equip[FF_PARTS_RIDE].item);
+  assert(ff_items_count(&s.bag, board) == 1);
+  assert(ff_items_equip(&s, (u32)slot_of(&s, "II_RID_RID_STI_MAGIC01"), l1) && s.equip[FF_PARTS_RIDE].item == magic);
+  // a second ride is refused while one is worn; it neither swaps nor leaves the bag
+  assert(!ff_items_equip(&s, (u32)slot_of(&s, "II_RID_RID_BOR_HOVER"), l20) && s.equip[FF_PARTS_RIDE].item == magic);
+  assert(ff_items_unequip(&s, FF_PARTS_RIDE) && ff_items_count(&s.bag, magic) == 1);
+  assert(ff_items_equip(&s, (u32)slot_of(&s, "II_RID_RID_BOR_HOVER"), l20) && s.equip[FF_PARTS_RIDE].item == board);
+  assert(ff_items_unequip(&s, FF_PARTS_RIDE) && ff_items_count(&s.bag, board) == 1);
+  // the Vagrant ride: a full bag keeps it worn, a free slot takes it off and it is gone
+  assert(ff_items_equip(&s, (u32)slot_of(&s, "II_RID_RID_BOR_EVEINSHOVER"), l1) && s.equip[FF_PARTS_RIDE].item == temp);
+  u32 sword = ff_item_id("II_WEA_SWO_WOODEN");
+  while (ff_items_create(&s, sword, 1)) {}
+  assert(!ff_items_unequip(&s, FF_PARTS_RIDE) && s.equip[FF_PARTS_RIDE].item == temp);
+  s.bag.slots[ff_items_find(&s.bag, sword)] = (FfItemElem){0};
+  assert(ff_items_unequip(&s, FF_PARTS_RIDE) && !s.equip[FF_PARTS_RIDE].item && !ff_items_count(&s.bag, temp));
+}
+
 int main(void) {
   container();
   equipment();
   consumables();
   trade();
+  rides();
   return 0;
 }

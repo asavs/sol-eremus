@@ -123,6 +123,7 @@ class World:
     tiles: dict
     focus: tuple
     size: tuple
+    fly: bool = True
 
 
 def compile_world(pack, selection):
@@ -189,7 +190,11 @@ def compile_world(pack, selection):
             owner = (math.floor(p.position[0]/span), math.floor(-p.position[2]/span))
             if owner in tiles:
                 tiles[owner].placements.append(p)
-    return World(mpu, tiles, focus, (width, depth))
+    # CWorld defaults to flyable; an explicit WLD "fly" overrides it (World.cpp:92, WorldFile.cpp:89-92).
+    fly = desc.get("directives", {}).get("fly", ["1"])
+    if fly not in (["0"], ["1"]):
+        raise ValueError("invalid world fly directive")
+    return World(mpu, tiles, focus, (width, depth), fly == ["1"])
 
 
 def running_language(pack):
@@ -371,6 +376,7 @@ def prepare_world(pack, selection, *, model_registry=None):
         raise ValueError("playable ship-relative ground picking is not supported")
     picks, boxes = _top_picks(pack, world, obj_type, "gameplay" in selection, model_registry)
     lines = [f"#define FF_OT_MOVER {mover}u",
+             f"enum {{ FF_WORLD_FLY = {int(world.fly)} }};",
              f"static const i32 ff_world_mpu = {world.mpu};",
              f"static const v3 ff_world_start = {{{focus}}};",
              # WORLD_WIDTH and WORLD_HEIGHT times MPU: the native extent ClipX and ClipZ keep 10 m inside

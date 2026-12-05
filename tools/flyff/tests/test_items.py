@@ -34,17 +34,26 @@ ROWS = [
     (2900, "II_SYS_EVENT", 3, 0, 42, -1, -1, -1, 1, 10, 1, 0, -1, 0, 0, -1, -1, 0, 0, -1),
 ]
 
+# id, symbol, job, dwSkillReadyType, dwFlightLimit (propItem.txt:2545, 2850, 2573)
+RIDES = [(5101, "II_RID_RID_BOR_HOVER", -1, 2500, 1), (6315, "II_RID_RID_BOR_EVEINSHOVER", 0, 2500, 0),
+         (26514, "II_RID_RID_STI_MAGIC01", -1, 2500, -1)]
+
 SHOPS = [("MaFl_Losha", 0, 2804, 99), ("MaFl_Losha", 0, 2801, 99), ("MaFl_Luda", 0, 23, 1), ("MaFl_Luda", 1, 2001, 1)]
 
 
-def items_inc(rows=ROWS):
+def items_inc(rows=ROWS, rides=RIDES):
     lines = ["static const FfItemProp ff_item_props[] = {"]
+    out = []
     for (ident, symbol, k1, k2, k3, job, parts, sex, level, cost, pack, endurance, dst, adj, cool, handed,
          limit, amin, amax, excl, *timed) in rows:
         circle, permanent = timed or (-1, 0)
-        lines.append(f'  {{{ident}u,"{symbol}",{k1}u,{k2}u,{k3}u,{job},{parts},{sex},{level},{cost}u,{pack}u,'
-                     f"{endurance}u,{{{dst},-1,-1}},{{{adj},0,0}},{cool}u,{handed},{limit},{amin},{amax},{excl},"
-                     f"{circle},{permanent},0u,0,0,0,0.f}},")
+        out.append((ident, f'  {{{ident}u,"{symbol}",{k1}u,{k2}u,{k3}u,{job},{parts},{sex},{level},{cost}u,{pack}u,'
+                           f"{endurance}u,{{{dst},-1,-1}},{{{adj},0,0}},{cool}u,{handed},{limit},{amin},{amax},{excl},"
+                           f"{circle},{permanent},0u,0,0,0,0.f,0.f,0.f,0.f,-1}},"))
+    for ident, symbol, job, ready, flight in rides:
+        out.append((ident, f'  {{{ident}u,"{symbol}",0u,0u,0u,{job},13,-1,1,3000u,1u,0u,{{-1,-1,-1}},{{0,0,0}},0u,-1,-1,'
+                           f"0,0,-1,-1,0,{ready}u,0,0,0,0.f,0.0023f,0.7f,1.2f,{flight}}},"))
+    lines += [line for _ident, line in sorted(out)]
     lines.append("};")
     lines += [f"#define FF_{k} {v}" for k, v in DEFINES.items()]
     return "\n".join(lines) + "\n"

@@ -1486,10 +1486,35 @@ static const FfSkillSpec *ff_town_skill_spec(u32 id) {
 // STATE_BASEMOTION_MODE ends: no cast runs (SetStateNotMode, m_nReadyTime = 0, m_dwUseItemId = 0)
 static void ff_town_cast_cancel(FfCast *c) { *c = (FfCast){0}; }
 
-// the one cast this server completes: a Town Blinkwing's (DoUseItemBlinkWing, MoverSkill.cpp:1511-1512, 1790-1837);
-// a board or a named wing keeps the earlier refusal until its own effect is ported
+// DoUseItemBlinkWing (MoverSkill.cpp:1511-1512, 1790-1837).
 static b32 ff_town_town_wing(const FfItemProp *p) {
   return p && p->parts < 0 && p->kind2 == FF_IK2_BLINKWING && p->kind3 == FF_IK3_TOWNBLINKWING && p->ready_ms;
+}
+
+// IsUseItemReadyTime and IsEquipAble both check the ride (Mover.cpp:2772-2819; MoverEquip.cpp:1490-1543).
+static b32 ff_town_can_mount(const FfBody *body, const FfStride *stride, const FfCharacter *character, const FfGear *gear,
+                             const FfItemProp *p) {
+  return FF_WORLD_FLY && !gear->item[FF_PARTS_RIDE] && character->hp > 0 &&
+         stride->move == FF_MOVE_STAND && stride->jump == FF_JUMP_NONE && !(stride->flags & (FF_STRIDE_DEST | FF_STRIDE_SWING)) &&
+         flyff_world_attribute(body->pos.x, body->pos.z) != FF_ATTR_NOFLY &&
+         ff_item_fits(gear->item[FF_PARTS_RWEAPON], p, (FfItemsWearer){.level = character->level, .job = character->job, .sex = character->sex});
+}
+
+// UnequipRide calls EquipItem, including the attack/death and current-cell gates (MoverEquip.cpp:1707-1720, 1736, 2555-2581).
+static b32 ff_town_can_dismount(const FfBody *body, const FfStride *stride, const FfCharacter *character) {
+  u32 attr = flyff_world_attribute(body->pos.x, body->pos.z);
+  return character->hp > 0 && !(stride->flags & FF_STRIDE_SWING) && attr != FF_ATTR_NOFLY && attr != FF_ATTR_NOWALK && attr != FF_ATTR_NOMOVE;
+}
+
+// RedoEquip: a worn PARTS_RIDE item is flight mode, none is ground mode (MoverEquip.cpp:1984-2038)
+static b32 ff_town_flying(const FfGear *g) { return g->item[FF_PARTS_RIDE] != 0; }
+
+// UnequipRide's EquipItem(FALSE): the gates above, then the ride to the bag, a Vagrant ride removed
+// (MoverEquip.cpp:2555-2581); also the forced dismount ActionMoverCollision.cpp:94 calls at the reverted position
+static b32 ff_town_dismount(const FfBody *body, const FfStride *stride, const FfCharacter *character, FfPurse *purse,
+                            FfGear *gear) {
+  return ff_town_flying(gear) && ff_town_can_dismount(body, stride, character) &&
+         ff_slots_unequip(ff_town_bag(purse), ff_town_worn(gear), FF_PARTS_RIDE);
 }
 
 enum { FF_SKILL_USE_NORMAL, FF_SKILL_USE_QUEUESTART, FF_SKILL_USE_QUEUEING }; // SUT_* (Mover.h:133-136)
@@ -2435,8 +2460,10 @@ static u32 ff_town_request(FfTownCtx *x, const FfInput *in) {
     const FfItemProp *p = ff_item_prop(item);
     // DoUseItem returns for a dead mover before anything else, and says nothing (MoverSkill.cpp:1275-1279)
     if (x->p.character->hp <= 0) return FF_TOWN_IGNORED;
-    // a board's, a named wing's or a firework's own cast is not ported: refused, nothing taken or worn
+    // Supported timed uses are handled by ff_town_cast_requests, not immediate use.
     if (!p || p->ready_ms) return FF_TID_CANNOT_EQUIP;
+    if (p->parts == FF_PARTS_RIDE && !ff_town_can_mount(x->p.body, x->stride, x->p.character, x->p.gear, p))
+      return FF_TID_CANNOT_EQUIP;
     u32 limited = 0;
     FfItemsWearer w = ff_town_wearer(x);
     w.limited = &limited;
@@ -2452,6 +2479,12 @@ static u32 ff_town_request(FfTownCtx *x, const FfInput *in) {
     return 0;
   }
   case FF_REQ_TAKE_OFF:
+    if (in->a == FF_PARTS_RIDE && ff_town_flying(x->p.gear)) {
+      if (!ff_town_can_dismount(x->p.body, x->stride, x->p.character)) return FF_TID_CANNOT_EQUIP;
+      if (!ff_town_dismount(x->p.body, x->stride, x->p.character, x->p.purse, x->p.gear)) return FF_TID_LACKSPACE;
+      ff_town_max_hp(x->p.character, x->p.progress, x->p.gear, x->p.buffs);
+      return 0;
+    }
     if (in->a < FF_TOWN_PARTS && (ff_town_locked_parts(x->stride) & (1u << in->a))) return FF_TID_CANNOT_EQUIP;
     if (in->a >= FF_TOWN_PARTS || !x->p.gear->item[in->a] ||
         !ff_slots_unequip(ff_town_bag(x->p.purse), ff_town_worn(x->p.gear), (i32)in->a)) return FF_TID_LACKSPACE;
@@ -2792,7 +2825,7 @@ ecs_system(ff_town_requests, EcsIn(FfInput), EcsInOut(FfAvatar), EcsInOut(FfBody
 // Blinkwing's USE starts the cast (IsItemRedyTime), and a cancel or an attack while one runs only cancels it, as the
 // client's command does (IsAttackAble, Mover.cpp:6480-6489; CMD_SetUseSkill, MoverMsg.cpp:182-208)
 ecs_system(ff_town_cast_requests, EcsIn(FfInput), EcsInOut(FfAvatar), EcsInOut(FfFeed), EcsInOut(FfCast), EcsIn(FfPurse),
-           EcsIn(FfCharacter), EcsResIn(NetSimTime)) {
+           EcsIn(FfCharacter), EcsIn(FfBody), EcsIn(FfStride), EcsIn(FfGear), EcsResIn(NetSimTime)) {
   NetTick tick = net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step);
   for (i32 i = 0; i < it->count; ++i) {
     const FfInput *in = ecs_sys_get_component(FfInput, i);
@@ -2801,9 +2834,15 @@ ecs_system(ff_town_cast_requests, EcsIn(FfInput), EcsInOut(FfAvatar), EcsInOut(F
     FfCast *c = ecs_sys_get_component_mut(FfCast, i);
     const FfItemProp *p = in->op == FF_REQ_USE ? ff_item_prop(ecs_sys_get_component(FfPurse, i)->item[in->a]) : NULL;
     u32 answer = FF_TOWN_IGNORED;
-    if (ff_town_town_wing(p)) {
+    b32 ride = p && p->parts == FF_PARTS_RIDE && p->ready_ms;
+    if (ff_town_town_wing(p) || ride) {
       // DoUseItem returns for a dead mover before anything else, and says nothing (MoverSkill.cpp:1275-1279)
-      if (ecs_sys_get_component(FfCharacter, i)->hp > 0) answer = ff_town_cast_begin(c, in->a, p, tick);
+      const FfCharacter *ch = ecs_sys_get_component(FfCharacter, i);
+      if (ch->hp > 0) {
+        if (ride && !ff_town_can_mount(ecs_sys_get_component(FfBody, i), ecs_sys_get_component(FfStride, i), ch, ecs_sys_get_component(FfGear, i), p))
+          answer = FF_TID_CANNOT_EQUIP;
+        else answer = ff_town_cast_begin(c, in->a, p, tick);
+      }
     } else if (in->op == FF_REQ_CAST_CANCEL || (in->op == FF_REQ_ATTACK && c->slot)) ff_town_cast_cancel(c);
     else continue;
     FfFeed *feed = ecs_sys_get_component_mut(FfFeed, i);
@@ -3307,7 +3346,7 @@ ecs_system(ff_town_struck, EcsInOut(FfCharacter), EcsInOut(FfFeed), EcsInOut(FfA
 // past m_nReadyTime and DoUseItem runs again on the same item: a Town Blinkwing is spent and REPLACEs the user to the
 // world's revival place (User.cpp:382-411; DoUseItemBlinkWing, MoverSkill.cpp:1732-1830)
 ecs_system(ff_town_casts, EcsInOut(FfCast), EcsInOut(FfPurse), EcsInOut(FfBody), EcsInOut(FfStride), EcsInOut(FfFeed),
-           EcsInOut(FfAvatar), EcsIn(FfCharacter), EcsResIn(NetSimTime)) {
+           EcsInOut(FfAvatar), EcsInOut(FfCharacter), EcsInOut(FfGear), EcsIn(FfProgress), EcsIn(FfBuffs), EcsResIn(NetSimTime)) {
   NetTick tick = net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step);
   for (i32 i = 0; i < it->count; ++i) {
     FfCast *c = ecs_sys_get_component_mut(FfCast, i);
@@ -3327,14 +3366,27 @@ ecs_system(ff_town_casts, EcsInOut(FfCast), EcsInOut(FfPurse), EcsInOut(FfBody),
     FfFeed *feed = ecs_sys_get_component_mut(FfFeed, i);
     u32 slot = c->slot - 1, item = c->item;
     ff_town_cast_cancel(c);
-    if (slot >= FF_TOWN_BAG || u->item[slot] != item || u->count[slot] < 1 || !ff_town_town_wing(ff_item_prop(item))) {
+    const FfItemProp *p = ff_item_prop(item);
+    if (slot >= FF_TOWN_BAG || u->item[slot] != item || u->count[slot] < 1 || !p) {
       ff_town_feed(feed, FF_FEED_REFUSED, FF_TID_BLINK_LIMIT, FF_REQ_USE);
       continue;
     }
-    ff_slots_take(ff_town_bag(u), slot, 1);
-    b->pos = ff_town_revival_at(b->pos);
-    ff_town_stand(t);
-    ff_town_feed(feed, FF_FEED_USED, item, -1);
+    if (p->parts == FF_PARTS_RIDE) {
+      FfGear *gear = ecs_sys_get_component_mut(FfGear, i);
+      FfCharacter *ch = ecs_sys_get_component_mut(FfCharacter, i);
+      if (!ff_town_can_mount(b, t, ch, gear, p) || !ff_slots_equip(ff_town_bag(u), ff_town_worn(gear), slot,
+          (FfItemsWearer){.level = ch->level, .job = ch->job, .sex = ch->sex})) {
+        ff_town_feed(feed, FF_FEED_REFUSED, FF_TID_CANNOT_EQUIP, FF_REQ_USE);
+        continue;
+      }
+      ff_town_max_hp(ch, ecs_sys_get_component(FfProgress, i), gear, ecs_sys_get_component(FfBuffs, i));
+      ff_town_feed(feed, FF_FEED_EQUIP, item, FF_PARTS_RIDE);
+    } else if (ff_town_town_wing(p)) {
+      ff_slots_take(ff_town_bag(u), slot, 1);
+      b->pos = ff_town_revival_at(b->pos);
+      ff_town_stand(t);
+      ff_town_feed(feed, FF_FEED_USED, item, -1);
+    } else continue;
     ecs_sys_get_component_mut(FfAvatar, i)->save_dirty = true;
   }
 }
