@@ -20,6 +20,7 @@
 #include "collision.h"
 #include "player_motion.h"
 #include "motion_world.h"
+#include "flight_motion.h"
 #include "lib/hztext.h"
 #include "generated/flyff/town_roster.gen.h"
 
@@ -1375,10 +1376,12 @@ static void ff_town_swing_begin(FfStride *t, v3 at, v3 to, const FfMotionDef *cl
   t->hits = 0;
 }
 
-// a REPLACE: standing still on the ground at the new place, nothing swung or followed
+// a REPLACE: standing still on the ground at the new place, nothing swung or followed. The ride it held stays named, so
+// one taken off afterwards still lands the mover (ff_flight_mount)
 static void ff_town_stand(FfStride *t) {
   FfStride stand = {.angle = t->angle, .ground = 1, .flags = t->flags & FF_STRIDE_WALK, .click = t->click,
-                    .walk_count = t->walk_count,
+                    .walk_count = t->walk_count, .flight_count = t->flight_count,
+                    .flight_mouse_x = t->flight_mouse_x, .flight_mouse_y = t->flight_mouse_y, .flight_item = t->flight_item,
                     .swings = t->swings, .contacts = t->contacts, .releases = t->releases};
   mem_cpy(stand.started_clip, t->started_clip, sizeof stand.started_clip);
   mem_cpy(stand.started_speed, t->started_speed, sizeof stand.started_speed);
@@ -1407,6 +1410,34 @@ static b32 ff_town_chain(EcsWorld *world, FfStride *t, FfMotion *m, FfSwing *w, 
   return true;
 }
 
+// a flying avatar's tick: ControlFlying's commands, then each 16 ms step one ProcessAction in flight (ff_flight_step);
+// a swing under way keeps its clock as on the ground. The ground mover's walk toggle and destination click are taken
+// without effect, so a landing finds none pending
+static void ff_town_fly(FfBody *b, FfStride *t, FfSwing *w, const FfInput *in, u32 held, u32 presses, i32 mouse_x,
+                        i32 mouse_y, const FfItemProp *ride, u32 steps, u32 side) {
+  u32 walks = in->walk_count - t->walk_count;
+  if (walks && walks < 0x80000000u) t->walk_count = in->walk_count;
+  if (held & FF_KEY_DEST) t->click = in->click;
+  t->flight_attr = FF_ATTR_NONE;
+  ff_flight_command(b, t, held, presses, mouse_x, mouse_y, side);
+  for (u32 s = 0; s < steps; ++s) {
+    ff_flight_step(b, t, ride, side);
+    if (s == 0 && ff_swing_step(w, ff_town_contact, t) == FF_SWING_RELEASED) {
+      ++t->releases;
+      if (!w->skill) ff_swing_hit(w, ff_town_contact, t);
+    }
+  }
+  ff_town_swing_keep(t, w);
+}
+
+// the ride the server has on the avatar's PARTS_RIDE, never a client's claim: IsFly holds while one is worn
+// (OBJMSG_MODE_FLY on equip, MoverEquip.cpp:2574-2582)
+static const FfItemProp *ff_town_ride(const FfGear *g) {
+  return g->item[FF_PARTS_RIDE] ? ff_item_prop(g->item[FF_PARTS_RIDE]) : NULL;
+}
+
+static b32 ff_town_flying(const FfGear *g) { return ff_town_ride(g) != NULL; }
+
 // both sides, each tick: the avatar's mover in ff_play_step's order. The input's new destination is set (SetDestPos)
 // and a destination it dropped stops the mover (ProcessMoveArrival, MoverMove.cpp:250-254); then each 16 ms step runs
 // CMover::Process, the swing, and ControlPlayer's messages from the keys (WndWorld.cpp:8500-8557). A basic swing let go
@@ -1425,11 +1456,34 @@ ecs_system(ff_town_stride, EcsIn(FfInput), EcsInOut(FfBody), EcsInOut(FfStride),
     const FfInput *in = ecs_sys_get_component(FfInput, i);
     FfBody *b = ecs_sys_get_component_mut(FfBody, i);
     FfStride *t = ecs_sys_get_component_mut(FfStride, i);
+    const FfGear *gear = ecs_sys_get_component(FfGear, i);
+    const FfItemProp *ride = ff_town_ride(gear);
+    u32 ride_id = ride ? gear->item[FF_PARTS_RIDE] : 0;
+    if (ride_id != t->flight_item) ff_flight_mount(b, t, ride_id);
     FfMotion m = ff_town_motion(b, t);
     FfSwing w = ff_town_swing_of(t);
     // a dead mover's action state refuses every move message (OBJSTA_DEAD, ActionMoverMsg.cpp ~963)
     b32 alive = ecs_sys_get_component(FfCharacter, i)->hp > 0;
     u32 held = alive ? in->keys : 0;
+    const FfBuffs *buffs = ecs_sys_get_component(FfBuffs, i);
+    // ProcessAniSpeed: a running ATKn advances at this tick's GetAttackSpeed, cursor, pause and markers kept
+    // (Mover.cpp:3084-3097, 3862)
+    if (w.active && !w.skill && t->clip) {
+      FfFighter f = ff_town_gear_fighter(ecs_sys_get_component(FfCharacter, i), ecs_sys_get_component(FfProgress, i),
+                                         ecs_sys_get_component(FfGear, i), buffs);
+      w.step = ff_swing_rate(ff_motion_defs[t->clip - 1].rate, ff_combat_attack_speed(&f));
+    }
+    // each flight count is taken once, on the ground too, so a press there toggles nothing later
+    u32 presses = in->flight_count - t->flight_count;
+    if (presses >= 0x80000000u) presses = 0;
+    else t->flight_count = in->flight_count;
+    i32 mouse_x = (i32)(in->flight_mouse_x - t->flight_mouse_x), mouse_y = (i32)(in->flight_mouse_y - t->flight_mouse_y);
+    t->flight_mouse_x = in->flight_mouse_x, t->flight_mouse_y = in->flight_mouse_y;
+    if (ride) {
+      ff_town_fly(b, t, &w, in, held, alive ? presses : 0, alive ? mouse_x : 0, alive ? mouse_y : 0, ride,
+                  steps, predicted ? FF_COLL_PREDICT : FF_COLL_SERVER);
+      continue;
+    }
     u32 walks = in->walk_count - m.walk_count;
     b32 walk_poll = false;
     if (walks && walks < 0x80000000u) {
@@ -1447,15 +1501,7 @@ ecs_system(ff_town_stride, EcsIn(FfInput), EcsInOut(FfBody), EcsInOut(FfStride),
     FfMotionInput keys = ff_motion_keys(held & FF_KEY_AHEAD, held & FF_KEY_BACK, held & FF_KEY_LEFT,
                                         held & FF_KEY_RIGHT, false, held & FF_KEY_JUMP);
     keys.clear = (held & FF_KEY_CLEAR) != 0;
-    const FfBuffs *buffs = ecs_sys_get_component(FfBuffs, i);
     f32 speed = ff_town_run_speed(buffs);
-    // ProcessAniSpeed: a running ATKn advances at this tick's GetAttackSpeed, cursor, pause and markers kept
-    // (Mover.cpp:3084-3097, 3862)
-    if (w.active && !w.skill && t->clip) {
-      FfFighter f = ff_town_gear_fighter(ecs_sys_get_component(FfCharacter, i), ecs_sys_get_component(FfProgress, i),
-                                         ecs_sys_get_component(FfGear, i), buffs);
-      w.step = ff_swing_rate(ff_motion_defs[t->clip - 1].rate, ff_combat_attack_speed(&f));
-    }
     for (u32 s = 0; s < steps; ++s) {
       ff_motion_process(&m, speed, movement);
       m.died = m.blocked = false;
@@ -1473,6 +1519,21 @@ ecs_system(ff_town_stride, EcsIn(FfInput), EcsInOut(FfBody), EcsInOut(FfStride),
     }
     ff_town_motion_keep(b, t, &m);
     ff_town_swing_keep(t, &w);
+  }
+}
+
+// server: the ride comes off where the source takes it off by itself, CMover::UnequipRide into the bag when it has room
+// (MoverEquip.cpp:2574-2582): a NOFLY cell this tick's flight met (ActionMoverCollision.cpp:99-104) and a death in
+// flight (DoDie, Mover.cpp:5201-5202). The next mover tick lands the avatar (ff_flight_mount)
+ecs_system(ff_town_flight_land, EcsInOut(FfGear), EcsInOut(FfPurse), EcsInOut(FfCharacter), EcsInOut(FfAvatar),
+           EcsIn(FfStride), EcsIn(FfProgress), EcsIn(FfBuffs)) {
+  for (i32 i = 0; i < it->count; ++i) {
+    FfGear *gear = ecs_sys_get_component_mut(FfGear, i);
+    FfCharacter *c = ecs_sys_get_component_mut(FfCharacter, i);
+    if (!ff_town_flying(gear) || (ecs_sys_get_component(FfStride, i)->flight_attr != FF_ATTR_NOFLY && c->hp > 0)) continue;
+    if (!ff_slots_unequip(ff_town_bag(ecs_sys_get_component_mut(FfPurse, i)), ff_town_worn(gear), FF_PARTS_RIDE)) continue;
+    ff_town_max_hp(c, ecs_sys_get_component(FfProgress, i), gear, ecs_sys_get_component(FfBuffs, i));
+    ecs_sys_get_component_mut(FfAvatar, i)->save_dirty = true;
   }
 }
 
@@ -3671,6 +3732,7 @@ static void ff_town_schedule(EcsWorld *w, b32 server) {
   ecs_schedule_single(w, ff_town_census);  // the avatar list every mob reads
   ecs_schedule(w, ff_town_mob_ai);
   ecs_schedule(w, ff_town_struck);
+  ecs_schedule(w, ff_town_flight_land); // after this tick's flight collision and deaths
   ecs_schedule(w, ff_town_casts);
   ecs_schedule(w, ff_town_forget);
   ecs_schedule_single(w, ff_town_party_clock); // after every change this tick, the members' views

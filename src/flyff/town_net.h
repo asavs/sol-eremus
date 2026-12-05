@@ -6,7 +6,7 @@
 #include "ecs/ecs.h"
 #include "netcode/netcode.h"
 
-#define FF_TOWN_PROTOCOL 0x4646545au
+#define FF_TOWN_PROTOCOL 0x4646545bu
 #define FF_TOWN_PORT 4470
 #define FF_TOWN_PLAYERS 16
 #define FF_TOWN_BAG 42      // FF_INVENTORY_MAX
@@ -277,6 +277,7 @@ NET_COMPONENT()
 typedef struct FfBody {
   v3 pos;
   f32 yaw;
+  f32 flight_pitch; // CObj::m_fAngX in degrees while flying, positive nose down; 0 on the ground
 } FfBody;
 
 // FfInput.keys: the levels ControlGround reads each pass (WndWorldControlPlayer.cpp:383-553), the pass's ClearDest,
@@ -307,6 +308,9 @@ typedef struct FfInput {
   NET_F(.max = 32768) v3 dest; // bounds the whole Madrigal play space (FF_TOWN_SPACE)
   u32 click;
   u32 walk_count;
+  // in flight W looks down, S up, A and D turn; these count, never reset: Space presses and the mouse's signed pixel
+  // moves (modular sums). The server takes each new count once, so a lost or repeated input loses or repeats nothing
+  u32 flight_count, flight_mouse_x, flight_mouse_y;
   NET_F(.max = 1) NetInputEvent action;
   u32 seq; // the request's sequence number; the server takes each one once
   NET_F(.max = 32) u32 op; // overflow clamps to FF_REQ_COUNT, never a valid operation
@@ -339,6 +343,15 @@ typedef struct FfStride {
   NET_F(.smooth = NET_SMOOTH_NONE) f32 vy;
   i32 move, jump, turn, ground;
   u32 flags, click, walk_count;
+  u32 flight_count, flight_mouse_x, flight_mouse_y; // the input counts taken (FfInput)
+  u32 flight_item;  // the ride the flight state belongs to; another one resets it (ff_flight_mount)
+  u32 flight_on;    // OBJSTAF_ACC: propulsion toggled on
+  u32 flight_move;  // OBJSTA_FMOVE this pass: m_fAccPower is the ride's thrust
+  u32 flight_look;  // FF_FLIGHT_LOOK_*
+  u32 flight_attr;  // the terrain attribute this tick's flight collision met (FF_ATTR_*)
+  u32 flight_phase; // actions since the last ProcessCollision
+  NET_F(.smooth = NET_SMOOTH_NONE) v3 flight_delta; // m_vDelta per action
+  NET_F(.smooth = NET_SMOOTH_NONE) v3 flight_accum; // m_vDeltaAccu
   u32 clip;
   NET_F(.smooth = NET_SMOOTH_NONE) f32 old;
   NET_F(.smooth = NET_SMOOTH_NONE) f32 frame;

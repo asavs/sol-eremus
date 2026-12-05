@@ -103,7 +103,7 @@ def write_project(pack, selection, project):
         headers.extend(["town.h", "town_roster.h", "npc_data.h", "play_data.h", "combat.h", "items.h", "play_items.h", "play_party.h", "navigation.h", "collision.h", "player_motion.h", "motion_world.h", "play_interact.h", "play_sim.h", "play_hud.h", "play_equipment.h",
                         "play_input.h", "world_messages.h", "ui_key_messages.h", "play_controls.h", "surface_pick.h", "click_dispatch.h", "town_play.h", "town_hud.h", "tutorial.h", "guide.h", "guide_applets.h",
                         "guide_npcs.h", "quests.h", "npcs.h", "effects.h", "parity.h",
-                        "build_rules.h", "stats.h", "skills.h", "buffs.h", "build_ui.h"])
+                        "build_rules.h", "stats.h", "skills.h", "buffs.h", "build_ui.h", "flight_motion.h"])
         selection, tables["play.inc"] = prepare_play(pack, selection)
         tables["items.inc"] = prepare_items(pack)
         tables["shops.inc"] = prepare_shops(pack)

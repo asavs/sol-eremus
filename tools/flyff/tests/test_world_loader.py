@@ -2,8 +2,10 @@ import math
 from pathlib import Path
 import shutil
 import subprocess
+import struct
 import tempfile
 import unittest
+import zlib
 
 from tools.flyff.world import GRID, compile_world, prepare_world
 
@@ -93,6 +95,28 @@ class WorldLoaderTests(unittest.TestCase):
             compile_world(self.pack, self.select)
         path.write_bytes(b"x")
         with self.assertRaisesRegex(ValueError, "129x129"):
+            compile_world(self.pack, self.select)
+
+    def test_cloud_patch_bytes_reach_the_runtime_table(self):
+        def png(side, pixels):
+            chunk = lambda kind, body: struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+            rows = b"".join(b"\0" + pixels[y * side:(y + 1) * side] for y in range(side))
+            return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", side, side, 8, 0, 0, 0, 0)) +
+                    chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+        water = bytearray(256)
+        water[3 * 16 + 5] = 1
+        water[0] = 2
+        (self.root / "water.png").write_bytes(png(16, bytes(water)))
+        self.pack.docs["meta1"]["waterTexture"] = "water.png"
+        self.assertEqual(compile_world(self.pack, self.select).tiles[(1, 1)].water_texture, bytes(water))
+        text, _, _ = prepare_world(self.pack, {**self.select, "tile_radius": 0})
+        self.assertIn("static const u8 ff_water_0[256] = {2,0,", text)
+        self.assertIn(", NULL, ff_water_0},", text)
+        (self.root / "water.png").write_bytes(png(16, bytes(256)))
+        text, _, _ = prepare_world(self.pack, {**self.select, "tile_radius": 0})
+        self.assertNotIn("ff_water_", text)
+        (self.root / "water.png").write_bytes(png(129, bytes(129 * 129)))
+        with self.assertRaisesRegex(ValueError, "16x16"):
             compile_world(self.pack, self.select)
 
     @unittest.skipUnless(shutil.which("cc"), "a host C compiler is required for the runtime probe")

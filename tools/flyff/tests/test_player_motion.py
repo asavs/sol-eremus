@@ -702,7 +702,7 @@ class TerrainSlideTests(unittest.TestCase):
             "static const v3 ff_world_start = {0, 0, 0};",
             "static const f32 ff_world_extent[2] = {65536.0f, 65536.0f};",
             "static const f32 ff_ground_0[129 * 129] = {" + ",".join(f"{h}.0f" for h in heights) + "};",
-            'static const FlyffTile ff_world_tiles[] = {{0, 0, "fixture", ff_ground_0, NULL, 0, NULL}};', ""])
+            'static const FlyffTile ff_world_tiles[] = {{0, 0, "fixture", ff_ground_0, NULL, 0, NULL, NULL}};', ""])
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             (root / "private").mkdir()
@@ -734,7 +734,7 @@ class TerrainSlideTests(unittest.TestCase):
             "static const v3 ff_world_start = {0, 0, 0};",
             "static const f32 ff_world_extent[2] = {65536.0f, 65536.0f};",
             "static const f32 ff_ground_0[129 * 129] = {" + ",".join(f"{h}.0f" for h in heights) + "};",
-            'static const FlyffTile ff_world_tiles[] = {{0, 0, "fixture", ff_ground_0, NULL, 0, NULL}};', ""])
+            'static const FlyffTile ff_world_tiles[] = {{0, 0, "fixture", ff_ground_0, NULL, 0, NULL, NULL}};', ""])
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             (root / "private").mkdir()
@@ -754,7 +754,7 @@ class TerrainSlideTests(unittest.TestCase):
         # whichever land the table lists first
         low = "static const f32 ff_ground_low[129 * 129] = {" + ",".join(["0.0f"] * 129 * 129) + "};"
         high = "static const f32 ff_ground_high[129 * 129] = {" + ",".join(["400.0f"] * 129 * 129) + "};"
-        tiles = ['{0, 0, "low", ff_ground_low, NULL, 0, NULL}', '{1, 0, "high", ff_ground_high, NULL, 0, NULL}']
+        tiles = ['{0, 0, "low", ff_ground_low, NULL, 0, NULL, NULL}', '{1, 0, "high", ff_ground_high, NULL, 0, NULL, NULL}']
         for order in (tiles, tiles[::-1]):
             world = "\n".join(["#define FF_OT_MOVER 5u", "static const i32 ff_world_mpu = 4;",
                                "static const v3 ff_world_start = {0, 0, 0};",
