@@ -150,6 +150,8 @@ static b32 ff_ui_key_message(FlyffRuntime *s, const AppInputEvent *e, f32 w, f32
   }
   b32 answer = down && (key == KEY_ENTER || key == KEY_ESCAPE);
   b32 yes = key == KEY_ENTER;
+  // the host's auto-repeat is a down message for a key already down; only a new press opens the chat line
+  b32 repeat = down && s->keys.held[key];
   if (a->chat_return) {
     if (character) ff_applet_chat_char(a, e->character.codepoint);
     else if (yes) {
@@ -162,7 +164,7 @@ static b32 ff_ui_key_message(FlyffRuntime *s, const AppInputEvent *e, f32 w, f32
   i32 focus = ff_applet_find_open(a, a->focus, NULL);
   i32 state = ff_applet_find_open(a, ff_build_window("APP_STATE_CONFIRM"), NULL);
   // An already-open chat temporarily replaces a modal with no active edit (Neuz.cpp:1345–64; WndCommunication.cpp:850–56).
-  if (yes && state < 0 && focus >= 0 && ff_applet_windows[focus].modal && a->focus != FF_APP_TRADE_GOLD &&
+  if (yes && !repeat && state < 0 && focus >= 0 && ff_applet_windows[focus].modal && a->focus != FF_APP_TRADE_GOLD &&
       ff_applet_find_open(a, 1014, NULL) >= 0) {
     a->chat_return = a->focus;
     ff_applets_chat_open(a);
@@ -191,7 +193,7 @@ static b32 ff_ui_key_message(FlyffRuntime *s, const AppInputEvent *e, f32 w, f32
     if (key == KEY_ESCAPE && a->menu) a->menu = 0;
     else if (key == KEY_ESCAPE && ff_applet_find_open(a, 228, NULL) >= 0) ff_applets_close(a, 228);
     else if (key == KEY_ENTER) {
-      ff_applets_chat_open(a);
+      if (!repeat) ff_applets_chat_open(a);
     } else if (key >= KEY_A && key <= KEY_Z) a->shortcut_keys |= 1u << (key - KEY_A);
   }
   // EN_RETURN runs first and the edit returns FALSE (WndEditCtrl.cpp:1690–1701); a modal opened by submit stops forwarding.

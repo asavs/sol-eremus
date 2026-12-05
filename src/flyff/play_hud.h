@@ -136,12 +136,17 @@ static i32 *ff_hud_edit(FfPlayHud *hud, const FfPlay *p, i32 **count) {
   return hud->draft;
 }
 
+// the length of the bar an edit would change (ff_hud_edit), read without opening a draft
+static i32 ff_hud_bar_count(const FfPlayHud *hud, const FfPlay *p) {
+  return p->remote && hud->drafting ? hud->draft_count : hud->count;
+}
+
 // CWndSkillTreeEx::OnLButtonDblClk: a trained skill joins the Action Slot after its last skill while the bar is idle
-// (WndField.cpp:8337-8346; SetSkillQueue, WndTaskBar.cpp:1784-1788)
+// (WndField.cpp:8337-8346; SetSkillQueue, WndTaskBar.cpp:1784-1813); an unlearned one is refused without a word
 static void ff_hud_place(FfPlayHud *hud, FfPlay *p, i32 action) {
-  if (action <= 0 || ff_hud_busy(hud)) return;
+  if (action <= 0 || ff_hud_busy(hud) || !ff_play_learned(p, action) || ff_hud_bar_count(hud, p) >= 5) return;
   i32 *count, *queue = ff_hud_edit(hud,p,&count);
-  if (*count < 5) queue[(*count)++] = action;
+  queue[(*count)++] = action;
 }
 
 // a shortcut only commands or reserves; the action starts in a later world step
@@ -187,12 +192,14 @@ static b32 ff_play_hud_input(FfPlayHud *hud, FfPlay *p, const InputSystem *in, f
   if (in->buttons[MOUSE_LEFT].released_this_frame) {
     if (hud->drag && queued >= 0) {
       i32 action = hud->drag-1;
-      i32 *count, *queue = action && !ff_hud_busy(hud) ? ff_hud_edit(hud,p,&count) : NULL;
+      // SetForbid: an unlearned skill or one CheckSkill refuses is not taken (WndTaskBar.cpp:1917-1924)
+      b32 taken = action && !ff_hud_busy(hud) && ff_play_learned(p,action);
       if (action == 0)
         ff_hud_message(hud,p,"The action slot accepts skills, not basic attacks.");
-      else if (!queue)
+      else if (!taken)
         ;
-      else if (queued <= *count) {
+      else if (queued <= ff_hud_bar_count(hud,p)) {
+        i32 *count, *queue = ff_hud_edit(hud,p,&count);
         queue[queued] = action;
         if (queued == *count) ++*count;
       } else ff_hud_message(hud,p,"Place skills in consecutive action slots.");
@@ -206,12 +213,10 @@ static b32 ff_play_hud_input(FfPlayHud *hud, FfPlay *p, const InputSystem *in, f
     } else if (launcher && hud->down == -1) launch = true;
     hud->drag = hud->down = 0;
   }
-  if (in->buttons[MOUSE_RIGHT].pressed_this_frame && queued >= 0 && queued < hud->count && !ff_hud_busy(hud)) {
+  if (in->buttons[MOUSE_RIGHT].pressed_this_frame && queued >= 0 && queued < ff_hud_bar_count(hud,p) && !ff_hud_busy(hud)) {
     i32 *count, *queue = ff_hud_edit(hud,p,&count);
-    if (queued < *count) {
-      for (i32 i=queued+1; i<*count; ++i) queue[i-1] = queue[i];
-      --*count;
-    }
+    for (i32 i=queued+1; i<*count; ++i) queue[i-1] = queue[i];
+    --*count;
   }
   // UseSkillQueue refuses a bar already running, an attack in progress or a jump without a word (WndTaskBar.cpp:2213-2216);
   // network play also holds C while an edit is on its way, so the bar launched is the one drawn

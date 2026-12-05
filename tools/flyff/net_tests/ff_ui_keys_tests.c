@@ -231,6 +231,7 @@ void test_ff_ui_window_keys(void) {
   ft_ui_draw(s, &m);
   test_check_true(ff_applet_find_open(&s->applets, FF_APP_MESSAGEBOX, NULL) >= 0);
   test_check_true(s->play.skill_timer_stop && !s->input.buttons[KEY_F1].pressed_this_frame);
+  ft_ui_key(&m, INPUT_EVENT_KEYUP, KEY_ENTER);
   ft_ui_key(&m, INPUT_EVENT_KEYDOWN, KEY_ESCAPE);
   ft_ui_char(&m, '7');
   ft_ui_draw(s, &m);

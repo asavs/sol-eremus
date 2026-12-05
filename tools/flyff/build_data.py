@@ -78,16 +78,22 @@ def prepare_build(pack):
         "#ifndef FF_BUILD_INC",
         "#define FF_BUILD_INC",
         "typedef struct { u32 id; const char *symbol; i32 kind, points, req_level, expert_max, "
-        "re_skill1, re_level1, re_skill2, re_level2, combo; const char *icon; } FfJobSkill;",
+        "re_skill1, re_level1, re_skill2, re_level2, combo; const char *icon; i32 handed; } FfJobSkill;",
         # dwComboStyle, the order CWndTaskBar::CheckAddSkill keeps in the Action Slot (WndTaskBar.cpp:1665-1782)
         "enum { FF_COMBO_NONE, " + ", ".join(f"FF_COMBO_{c[3:]}" for c in COMBOS) + " };",
         "typedef struct { u32 id; const char *symbol; i32 level, min_level, max_level, expert_lv, expert_max; "
         "u32 time_ms; i32 dst[2], adj[2]; const char *dst_symbol[2]; const char *owner; u32 blocked_by; const char *name; } FfNpcBuff;",
         "enum { " + ", ".join(f"FF_B{d}" for d in DSTS) + ", FF_BDST_OTHER };",
     ]
+    # dwHanded, the hold DoUseSkill asks of the active hand (MoverSkill.cpp:600-619); NULL_ID asks none
+    hands = {k: v for (side, _), doc in pack.tables.items()
+             if side == "server" and doc.get("category") == "definitions" and doc.get("status") == "parsed"
+             for k, v in doc["data"].get("symbols", {}).items() if k.startswith("HD_")}
     rows = []
     for symbol in tree:
         ident, f, _ = skills[symbol]
+        handed = f.get("dwHanded")
+        _need(handed is None or handed in hands, f"{symbol}: unknown dwHanded")
         pre = []
         for n in (1, 2):
             req = f.get(f"dwReSkill{n}")
@@ -97,7 +103,8 @@ def prepare_build(pack):
                                     str(points[f["dwItemKind1"]]), str(_integer(f["dwReqDisLV"], 1, 200, "level")),
                                     str(_integer(f["ExpertMax"], 1, 20, "ExpertMax")), *map(str, pre),
                                     str(COMBOS.index(f["dwComboStyle"]) + 1 if f.get("dwComboStyle") in COMBOS else 0),
-                                    _cstring(ICONS[symbol])]) + "},")
+                                    _cstring(ICONS[symbol]),
+                                    str(-1 if handed is None else _integer(int(hands[handed]), 0, 16, "handed"))]) + "},")
     buffs = []
     names = _strings(pack, ("server", "propSkill.txt.txt"))
     calls = [c for name in CHARACTER_FILES if ("server", name) in pack.tables
@@ -128,7 +135,8 @@ def prepare_build(pack):
     # OnDoUseSkillPoint's refusal (DPSrvr.cpp:3282-3296), a second cast while one runs (Mover.cpp:8596-8598) and
     # DoUseItemFood's reduced heal (MoverSkill.cpp:3096-3108)
     tids = ("TID_GAME_NPCBUFF_LEVELLIMIT", "TID_GAME_NPCBUFF_FAILED", "TID_GAME_REQFP", "TID_GAME_BLOCKTARGETING",
-            "TID_RESKILLPOINT_ERROR", "TID_PK_BLINK_LIMIT", "TID_GAME_LIMITHP", "TID_GAME_LIMITMP", "TID_GAME_LIMITFP")
+            "TID_RESKILLPOINT_ERROR", "TID_PK_BLINK_LIMIT", "TID_GAME_LIMITHP", "TID_GAME_LIMITMP", "TID_GAME_LIMITFP",
+            "TID_GAME_WRONGITEM")
     said = _text_client(pack, {k: text_ids[k] for k in tids})
     texts = [said.get(text_ids[k]) for k in tids]
     _need(all(texts) and texts[0].count("%s") == 2 and texts[1].count("%s") == 1 and "%%" not in "".join(texts),
@@ -147,6 +155,7 @@ def prepare_build(pack):
         "static const char *const ff_limit_hp_text = " + _cstring(texts[6]) + ";",
         "static const char *const ff_limit_mp_text = " + _cstring(texts[7]) + ";",
         "static const char *const ff_limit_fp_text = " + _cstring(texts[8]) + ";",
+        "static const char *const ff_skill_wrongitem_text = " + _cstring(texts[9]) + ";",
         "#endif",
     ]
     return "\n".join(lines) + "\n"

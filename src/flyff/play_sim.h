@@ -283,6 +283,14 @@ static b32 ff_play_known(const FfPlay *s, i32 slot) {
   return clip && clip->duration>0 && clip->hit_time>=0;
 }
 
+// SetSkillQueue and the taskbar's drop take a skill only at a learned level of 1 or more that CheckSkill passes
+// (WndTaskBar.cpp:1806-1813, 1917-1924): the server's level in network play, the sim's own Clean Hit and preset else
+static b32 ff_play_learned(const FfPlay *s, i32 slot) {
+  if (slot < 1 || slot > 4 || !ff_play_known(s, slot)) return false;
+  if (s->remote) return s->slot_rank[slot] >= 1;
+  return slot == 1 ? s->clean_hit : slot == 2;
+}
+
 // known, with the resources and cooldown to use it now
 static b32 ff_play_ready(const FfPlay *s, i32 slot) {
   if (!ff_play_known(s,slot)) return false;
