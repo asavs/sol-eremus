@@ -139,3 +139,79 @@ void test_ff_taskbar_shortcuts(void) {
   ft_shortcut_rebind(true);
   ft_shortcut_drop_edit();
 }
+
+static void ft_taskbar_button_point(AppMemory *m, i32 i) {
+  FfPlayHudRect r = ff_hud_buttons[i].rect;
+  m->input_events.mouse_x = r.x + r.w / 2;
+  m->input_events.mouse_y = m->canvas_height + r.y + r.h / 2;
+}
+
+// WndTaskBar.cpp:1368–1377,2406–2423: the selected page supplies the slot actually submitted.
+void test_ff_page_release_shortcut(void) {
+  if (!is_main_thread()) return;
+  for (i32 direction = 0; direction < 2; ++direction) {
+    TempAllocator ta = tctx_temp_allocator_begin(NULL);
+    FlyffRuntime *s = ft_frame_runtime(&ta.allocator);
+    AppMemory m = {.canvas_width=1024,.canvas_height=768};
+    u32 items[] = {ff_item_id("II_GEN_FOO_INS_LOLLIPOP"),ff_item_id("II_GEN_FOO_INS_BISCUIT")};
+    test_check_true(items[0] && items[1] && items[0] != items[1]);
+    for (i32 page = 0; page < 2; ++page) {
+      s->hud.taskbar[page][0] = items[page];
+      s->items.items.bag.slots[page+1] = (FfItemElem){.item=items[page],.count=2};
+    }
+    s->hud.page = direction;
+    ft_taskbar_button_point(&m,direction ? 2 : 1);
+    ft_shortcut_key(&m,INPUT_EVENT_KEYDOWN,MOUSE_LEFT);
+    ft_shortcut_draw(s,&m);
+    ft_taskbar_button_point(&m,direction ? 1 : 2);
+    ft_shortcut_key(&m,INPUT_EVENT_KEYUP,MOUSE_LEFT);
+    ft_shortcut_draw(s,&m);
+    test_check_true(s->hud.page == direction && !s->asks.count);
+    ft_shortcut_key(&m,INPUT_EVENT_KEYDOWN,MOUSE_LEFT);
+    ft_shortcut_draw(s,&m);
+    test_check_true(s->hud.page == direction && !s->asks.count);
+    ft_shortcut_key(&m,INPUT_EVENT_KEYUP,MOUSE_LEFT);
+    ft_shortcut_key(&m,INPUT_EVENT_KEYDOWN,KEY_F1);
+    ft_shortcut_draw(s,&m);
+    FfInput wire = {0};
+    ff_town_client_input(&s->seen,&s->asks,&wire,1);
+    test_check_true(s->hud.page == 1-direction && s->asks.count == 1 && wire.seq &&
+                    wire.op == FF_REQ_USE && wire.a == (u32)(2-direction));
+    ft_shortcut_draw(s,&m);
+    test_check_true(s->hud.page == 1-direction && s->asks.count == 1);
+    tctx_temp_allocator_end(ta);
+  }
+}
+
+void test_ff_start_menu_overlap(void) {
+  if (!is_main_thread()) return;
+  TempAllocator ta = tctx_temp_allocator_begin(NULL);
+  FlyffRuntime *s = ft_frame_runtime(&ta.allocator);
+  AppMemory m = {.canvas_width=1024,.canvas_height=768};
+  FfApplets *a = &s->applets;
+  i32 chosen = ff_build_window("APP_CHARACTER3"), row = -1;
+  for (i32 i = 0; i < FF_APPLET_MENU_COUNT; ++i) if (ff_applet_menu[i].id == chosen) row = i;
+  test_check_true(row >= 0 && ff_applet_find_open(a,chosen,NULL) < 0);
+  ff_applets_open(a,FF_APP_INVENTORY);
+  i32 bag = ff_applet_slot(FF_APP_INVENTORY);
+  FfAppletRect hit = ff_applet_menu_row(ff_applet_menu_box(m.canvas_height),row);
+  hit.w = 40;
+  FfAppletRect close = ff_applet_close_rect(ff_applet_frame(a,bag));
+  a->pos[bag][0] += hit.x + hit.w/2 - (close.x + close.w/2);
+  a->pos[bag][1] += hit.y + hit.h/2 - (close.y + close.h/2);
+  ft_taskbar_button_point(&m,0);
+  ft_shortcut_key(&m,INPUT_EVENT_KEYDOWN,MOUSE_LEFT);
+  ft_shortcut_draw(s,&m);
+  ft_shortcut_key(&m,INPUT_EVENT_KEYUP,MOUSE_LEFT);
+  ft_shortcut_draw(s,&m);
+  test_check_true(a->menu);
+  ft_shortcut_point(&m,hit);
+  test_check_true(ff_applet_inside(ff_applet_close_rect(ff_applet_frame(a,bag)),m.input_events.mouse_x,m.input_events.mouse_y));
+  ft_shortcut_key(&m,INPUT_EVENT_KEYDOWN,MOUSE_LEFT);
+  ft_shortcut_draw(s,&m);
+  test_check_true(!a->menu && ff_applet_find_open(a,chosen,NULL) >= 0 && a->focus == chosen);
+  ft_shortcut_key(&m,INPUT_EVENT_KEYUP,MOUSE_LEFT);
+  ft_shortcut_draw(s,&m);
+  test_check_true(ff_applet_is_open(a,bag) && ff_applet_find_open(a,chosen,NULL) >= 0 && a->focus == chosen);
+  tctx_temp_allocator_end(ta);
+}

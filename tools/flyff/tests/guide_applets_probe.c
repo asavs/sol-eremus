@@ -7,7 +7,7 @@
 #define log_info(...) ((void)0)
 
 typedef struct {
-  i32 running, hide_mobs, confirm_reset, start_menu;
+  i32 running, hide_mobs, confirm_reset;
   i32 applet_created;
   u32 applet_serial, page, taskbar[8][9];
   const char *player_name;
@@ -592,7 +592,7 @@ int main(int argc, char **argv) {
   assert(!ff_applets_over(&a, &in, 1024, 768));
 
   // cinematic/blocked state swallows the pointer and drops menus
-  hud.start_menu = true;
+  ff_applet_start_menu(&a);
   ff_applets_input(&a, NULL, &in, 1024, 768, false, true);
   assert(a.menu);
   ff_applets_input(&a, NULL, &in, 1024, 768, true, true);

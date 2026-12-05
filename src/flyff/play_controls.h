@@ -458,7 +458,7 @@ static b32 ff_world_route(void *ctx, const AppInputEvent *e) {
   FfWorldFrame *f = ctx;
   FlyffRuntime *s = f->s;
   ff_keys_capture(&s->keys,ff_ui_key_owner(s));
-  b32 owned = ff_ui_key_message(s,e,(f32)f->memory->canvas_width,(f32)f->memory->canvas_height);
+  b32 owned = ff_ui_key_message(s,e,(f32)f->memory->canvas_width,(f32)f->memory->canvas_height,!f->over_ui);
   ff_keys_capture(&s->keys,ff_ui_key_owner(s));
   if (e->type == INPUT_EVENT_KEYDOWN && ff_pointer_key(e->key.type) &&
       (f->over_ui || ff_play_hud_over(&s->input,f->memory->canvas_width,f->memory->canvas_height,s->hud.hidden)))
@@ -560,6 +560,7 @@ void ff_world_frame_inputs(FlyffRuntime *s, AppMemory *memory, b32 over_ui) {
     s->keys.down[MOUSE_LEFT] = false;
   }
   ff_keys_capture(&s->keys,ff_ui_key_owner(s));
+  if (messages.focus_lost) s->hud.down = s->hud.drag = 0;
   ff_ui_pointer_begin(&s->items,messages.focus_lost);
   ff_play_world_messages(&s->keys,&s->play,&s->interact,&messages,&frame,ff_world_route,ff_world_press);
   ff_ui_applet_shortcuts(s);

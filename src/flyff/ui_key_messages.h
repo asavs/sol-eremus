@@ -41,10 +41,11 @@ static void ff_ui_key_focus(FlyffRuntime *s, f32 x, f32 y, FfKeyOwner owner) {
   }
 }
 
-enum { FF_UI_CLOSE = -1, FF_UI_APPLY = -2, FF_UI_PARTY_YES = -3, FF_UI_PARTY_NO = -4 };
+enum { FF_UI_CLOSE = -1, FF_UI_APPLY = -2, FF_UI_PARTY_YES = -3, FF_UI_PARTY_NO = -4,
+       FF_UI_MENU = -5, FF_UI_START = -6, FF_UI_PREV_PAGE = -7, FF_UI_NEXT_PAGE = -8 };
 
 // Native child controls keep their identity from down until up (WndControl.cpp:612–615,647–655).
-static i32 ff_ui_control_at(FlyffRuntime *s, i32 *window, f32 w, f32 h) {
+static i32 ff_ui_control_at(FlyffRuntime *s, i32 *window, f32 w, f32 h, b32 taskbar) {
   FfApplets *a = &s->applets;
   f32 x = s->input.mouse_pos.x, y = s->input.mouse_pos.y;
   if (ff_party_ui_holds(&s->party, &s->seen.said.party)) {
@@ -54,6 +55,13 @@ static i32 ff_ui_control_at(FlyffRuntime *s, i32 *window, f32 w, f32 h) {
     return 0;
   }
   i32 slot = ff_applet_top(a, x, y);
+  if (taskbar && ff_ui_key_owner(s) != FF_KEY_MODAL) {
+    if (a->menu) return FF_UI_MENU;
+    if ((slot < 0 || ff_applet_windows[slot].owned) && ff_applet_find_open(a,228,NULL) < 0) {
+      i32 button = ff_hud_button_at(&s->hud,&s->input,w,h);
+      if (button >= 1 && button <= 3) return FF_UI_START - (button-1);
+    }
+  }
   if (slot < 0 || a->chat_return) return 0;
   const FfAppletWindow *win = &ff_applet_windows[slot];
   *window = win->id;
@@ -77,14 +85,19 @@ static i32 ff_ui_control_at(FlyffRuntime *s, i32 *window, f32 w, f32 h) {
   return 0;
 }
 
-static b32 ff_ui_pointer_button(FlyffRuntime *s, b32 down, f32 w, f32 h) {
+static b32 ff_ui_pointer_button(FlyffRuntime *s, b32 down, f32 w, f32 h, b32 taskbar) {
   FfItemUi *u = &s->items;
-  i32 window = 0, control = ff_ui_control_at(s, &window, w, h);
+  FfApplets *a = &s->applets;
+  f32 x = s->input.mouse_pos.x, y = s->input.mouse_pos.y;
+  i32 window = 0, control = ff_ui_control_at(s,&window,w,h,taskbar);
   if (down) {
+    if (control != FF_UI_MENU) ff_ui_key_focus(s,x,y,ff_ui_key_owner(s));
     s->applets.pushed_window = control && window == s->applets.focus ? window : 0;
     u->pushed_control = control;
     if (control) {
       ++u->used_down;
+      if (control == FF_UI_MENU) ff_applet_menu_press(a,ff_applet_menu_at(h,x,y));
+      if (control <= FF_UI_START) s->hud.down = 1 + FF_UI_START - control;
       if (window == ff_item_edit_prompt(&s->applets) && window) u->typing = false;
     }
     return control != 0;
@@ -97,13 +110,15 @@ static b32 ff_ui_pointer_button(FlyffRuntime *s, b32 down, f32 w, f32 h) {
     return true;
   }
   b32 clicked = control == u->pushed_control && window == s->applets.pushed_window;
+  if (u->pushed_control <= FF_UI_START) s->hud.down = 0;
   u->pushed_control = 0;
   s->applets.pushed_window = 0;
   ++u->used_up;
-  if (!clicked) return true;
-  FfApplets *a = &s->applets;
-  f32 x = s->input.mouse_pos.x, y = s->input.mouse_pos.y;
-  if (control == FF_UI_PARTY_YES || control == FF_UI_PARTY_NO)
+  if (!clicked || control == FF_UI_MENU) return true;
+  if (control == FF_UI_START) ff_applet_start_menu(a);
+  else if (control == FF_UI_PREV_PAGE || control == FF_UI_NEXT_PAGE)
+    s->hud.page = (s->hud.page + (control == FF_UI_NEXT_PAGE ? 1 : 7)) % 8;
+  else if (control == FF_UI_PARTY_YES || control == FF_UI_PARTY_NO)
     ff_party_confirm_answer(&s->party.confirm, &s->seen.said.party, &s->asks, control == FF_UI_PARTY_YES);
   else if (ff_build_click(&s->build, a, &s->play, x, y)) return true;
   else if (control == FF_UI_CLOSE || window == FF_APP_MESSAGEBOX) ff_applets_close(a, window);
@@ -112,7 +127,7 @@ static b32 ff_ui_pointer_button(FlyffRuntime *s, b32 down, f32 w, f32 h) {
 }
 
 // Dispatch the focused edit/window first, then report whether Neuz forwards this message to CWndWorld.
-static b32 ff_ui_key_message(FlyffRuntime *s, const AppInputEvent *e, f32 w, f32 h) {
+static b32 ff_ui_key_message(FlyffRuntime *s, const AppInputEvent *e, f32 w, f32 h, b32 taskbar) {
   FfApplets *a = &s->applets;
   FfKeyOwner owner = ff_ui_key_owner(s);
   b32 down = e->type == INPUT_EVENT_KEYDOWN, character = e->type == INPUT_EVENT_CHAR;
@@ -122,9 +137,9 @@ static b32 ff_ui_key_message(FlyffRuntime *s, const AppInputEvent *e, f32 w, f32
   if (ff_pointer_key(key)) {
     if (down && !s->hud.confirm_reset && s->play.hp > 0) {
       ff_applets_place(a, w, h);
-      ff_ui_key_focus(s, s->input.mouse_pos.x, s->input.mouse_pos.y, owner);
+      if (key != MOUSE_LEFT && !a->menu) ff_ui_key_focus(s,s->input.mouse_pos.x,s->input.mouse_pos.y,owner);
     }
-    if (key == MOUSE_LEFT && !s->hud.confirm_reset && s->play.hp > 0 && ff_ui_pointer_button(s, down, w, h)) return false;
+    if (key == MOUSE_LEFT && !s->hud.confirm_reset && s->play.hp > 0 && ff_ui_pointer_button(s,down,w,h,taskbar)) return false;
     if (down && ff_applets_over(a, &s->input, w, h)) return false;
     return owner != FF_KEY_MODAL;
   }

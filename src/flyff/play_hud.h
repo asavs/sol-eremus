@@ -25,7 +25,7 @@ typedef struct {
 typedef struct {
   i32 page, zoom, drag, queue[5], count, next, target;
   u32 serial;
-  b32 running, hide_mobs, confirm_reset, start_menu;
+  b32 running, hide_mobs, confirm_reset;
   i32 applet_created;
   u32 applet_serial;
   const char *player_name;
@@ -72,6 +72,12 @@ static i32 ff_hud_slot_hit(const InputSystem *in, f32 w, f32 h, i32 row) {
   for (i32 i=0; i<count; ++i)
     if (ff_hud_hit(ff_hud_box(ff_hud_slots[row],i*step,0,step,32),in,w,h)) return i;
   return -1;
+}
+
+static i32 ff_hud_button_at(const FfPlayHud *hud, const InputSystem *in, f32 w, f32 h) {
+  for (u32 i=0; i<ARRAY_SIZE(ff_hud_buttons); ++i)
+    if (!(hud->hidden & (i < 3 ? 2u : 4u)) && ff_hud_hit(ff_hud_buttons[i].rect,in,w,h)) return (i32)i+1;
+  return 0;
 }
 
 static b32 ff_hud_default_action(const FfPlayHud *hud, const FfPlay *play, i32 slot) {
@@ -170,9 +176,7 @@ static b32 ff_play_hud_input(FfPlayHud *hud, FfPlay *p, const InputSystem *in, f
   }
   if (hud->confirm_reset) { hud->running = false; hud->drag = 0; return true; }
   i32 hot = ff_hud_slot_hit(in,w,h,0), queued = ff_hud_slot_hit(in,w,h,1);
-  hud->button = 0;
-  for (u32 i=0; i<ARRAY_SIZE(ff_hud_buttons); ++i)
-    if (!(i >= 3 && (hud->hidden & 4)) && ff_hud_hit(ff_hud_buttons[i].rect,in,w,h)) hud->button = (i32)i+1;
+  hud->button = ff_hud_button_at(hud,in,w,h);
   b32 launcher = ff_hud_hit(ff_hud_box(ff_hud_slots[1],-37,0,32,32),in,w,h);
   if (in->buttons[MOUSE_LEFT].pressed_this_frame) {
     hud->drag = ff_hud_bound(hud,p,hot) ? hot+1 : 0;
@@ -195,9 +199,6 @@ static b32 ff_play_hud_input(FfPlayHud *hud, FfPlay *p, const InputSystem *in, f
     } else if (hud->drag && hot == hud->drag-1 && !ff_hud_busy(hud)) ff_hud_use(hud,p,hot);
     else if (hud->button && hud->down == hud->button) {
       switch (hud->button) {
-      case 1: hud->start_menu = true; break;
-      case 2: hud->page = (hud->page+7)%8; break;
-      case 3: hud->page = (hud->page+1)%8; break;
       case 4: hud->hide_mobs = !hud->hide_mobs; break;
       case 5: hud->zoom = MIN(3,hud->zoom+1); break;
       case 6: hud->zoom = MAX(-4,hud->zoom-1); break;

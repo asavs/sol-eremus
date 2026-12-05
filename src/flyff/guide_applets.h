@@ -222,6 +222,23 @@ static b32 ff_applets_toggle(FfApplets *a, i32 id) {
   return true;
 }
 
+static void ff_applet_start_menu(FfApplets *a) {
+  a->menu = !a->menu;
+  log_info("Flaris: start menu %", fmt_cstr(a->menu ? "open" : "closed"));
+}
+
+static i32 ff_applet_menu_at(f32 h, f32 x, f32 y) {
+  FfAppletRect box = ff_applet_menu_box(h);
+  for (i32 i = 0; i < FF_APPLET_MENU_COUNT; ++i)
+    if (ff_applet_inside(ff_applet_menu_row(box,i),x,y)) return i;
+  return -1;
+}
+
+static void ff_applet_menu_press(FfApplets *a, i32 row) {
+  a->menu = 0;
+  if (row >= 0) ff_applets_toggle(a,ff_applet_menu[row].id);
+}
+
 static i32 ff_applets_event(FfApplets *a) {
   i32 id = a->event;
   a->event = -1;
@@ -322,12 +339,6 @@ static b32 ff_applets_input(FfApplets *a, const FfAppletView *v, const InputSyst
   ff_applets_place(a, w, h);
   a->mouse[0] = in->mouse_pos.x;
   a->mouse[1] = in->mouse_pos.y;
-  if (a->hud && a->hud->start_menu) {
-    a->hud->start_menu = false;
-    a->menu = !a->menu;
-    log_info("Flaris: start menu %", fmt_cstr(a->menu ? "open" : "closed"));
-    return true;
-  }
   if (blocked) { a->typing = false; a->menu = 0; a->drag = 0; return true; }
   if (keys && ff_applet_chat_keys(a, in)) return true;
   if (!a->menu && ff_applet_find_open(a, 228, NULL) >= 0 &&
@@ -337,13 +348,10 @@ static b32 ff_applets_input(FfApplets *a, const FfAppletView *v, const InputSyst
   }
   if (a->menu) {
     FfAppletRect box = ff_applet_menu_box(h);
-    a->menu_hover = -1;
-    for (i32 i = 0; i < FF_APPLET_MENU_COUNT; ++i)
-      if (ff_applet_inside(ff_applet_menu_row(box, i), a->mouse[0], a->mouse[1])) a->menu_hover = i;
+    a->menu_hover = ff_applet_menu_at(h,a->mouse[0],a->mouse[1]);
     if (keys && in->buttons[KEY_ESCAPE].pressed_this_frame) { a->menu = 0; return true; }
     if (in->buttons[MOUSE_LEFT].pressed_this_frame) {
-      if (a->menu_hover >= 0) ff_applets_toggle(a, ff_applet_menu[a->menu_hover].id);
-      a->menu = 0;
+      ff_applet_menu_press(a,a->menu_hover);
       return true;
     }
     return ff_applet_inside(box, a->mouse[0], a->mouse[1]);
