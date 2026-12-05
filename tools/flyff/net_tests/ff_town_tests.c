@@ -22,6 +22,7 @@
 #include "flyff/town_play.h"
 #include "flyff/media.h"
 #include "flyff/play_hud.h"
+#include "flyff/play_input.h"
 #include "flyff/town_hud.h"
 #include "ff_world_message_tests.inc"
 #endif
@@ -891,26 +892,38 @@ hz_internal void ft_ledger(FtSim *s, i32 mob, EcsEntity first, i32 first_hit, Ec
   m->hp = 1;
 }
 
-// every lane: the guide's chapter 16 reported, then TUTORIAL01-03 from Lui to Luda; checks each payout
+// main thread: TUTORIAL01-03's rows and the NPCs that give and take each; false when the profile lacks any
+hz_internal b32 ft_tutorial_rows(u32 *quests, i32 *giver, i32 *ender) {
+  quests[0] = ff_quest_id("QUEST_TUTORIAL01"), quests[1] = ff_quest_id("QUEST_TUTORIAL02"), quests[2] = ff_quest_id("QUEST_TUTORIAL03");
+  b32 ok = true;
+  for (u32 q = 0; q < 3; ++q) {
+    const FfQuestProp *prop = ff_quest_prop(quests[q]);
+    giver[q] = prop ? ft_giver(quests[q]) : -1;
+    ender[q] = prop ? ft_npc(prop->end_character) : -1;
+    ok = ok && giver[q] >= 0 && ender[q] >= 0;
+  }
+  return ok;
+}
+
+// every lane: the guide's chapter 16 reported, then TUTORIAL01-03 from Lui to Luda; checks each payout. A profile
+// without their rows or NPCs fails here on every lane before anything is asked
 hz_internal void ft_tutorial_quests(FtSim *s, u32 k) {
   local_shared u32 quests[3];
-  if (is_main_thread())
-    quests[0] = ff_quest_id("QUEST_TUTORIAL01"), quests[1] = ff_quest_id("QUEST_TUTORIAL02"), quests[2] = ff_quest_id("QUEST_TUTORIAL03");
+  local_shared i32 giver[3], ender[3];
+  local_shared b32 ok;
+  if (is_main_thread()) {
+    ok = ft_tutorial_rows(quests, giver, ender);
+    test_check_true(ok);
+  }
   lane_sync();
+  if (!ok) return;
   ft_ask(s, k, FF_REQ_TUTORIAL, 16, 0, 0, 0);
   static const i32 paid[3] = {100, 600, 1600};
   for (u32 q = 0; q < 3; ++q) {
-    local_shared i32 giver, ender;
-    if (is_main_thread()) {
-      giver = ft_giver(quests[q]);
-      ender = ft_npc(ff_quest_prop(quests[q])->end_character);
-      test_check_true(giver >= 0 && ender >= 0);
-    }
-    lane_sync();
-    ft_walk(s, k, ft_at_npc(giver));
-    ft_ask(s, k, FF_REQ_QUEST_BEGIN, (u32)giver, quests[q], 0, 0);
-    ft_walk(s, k, ft_at_npc(ender));
-    ft_ask(s, k, FF_REQ_QUEST_END, (u32)ender, quests[q], 0, 0);
+    ft_walk(s, k, ft_at_npc(giver[q]));
+    ft_ask(s, k, FF_REQ_QUEST_BEGIN, (u32)giver[q], quests[q], 0, 0);
+    ft_walk(s, k, ft_at_npc(ender[q]));
+    ft_ask(s, k, FF_REQ_QUEST_END, (u32)ender[q], quests[q], 0, 0);
     if (is_main_thread()) {
       const FfQuestLog *log = FT_SERVER(s, k, FfQuestLog);
       i32 penya = FT_SERVER(s, k, FfPurse)->penya;
@@ -5572,6 +5585,223 @@ void test_ff_town_skill_approach(void) {
   lane_sync();
 }
 
+// main thread: the mob of this serial as a client's world holds it
+hz_internal const FfMob *ft_mob_seen(EcsWorld *w, u32 serial) {
+  ecs_query_foreach(ecs_query(w, EcsIn(FfMob)), it) {
+    const FfMob *m = ecs_iter_get_component(&it, FfMob, 0);
+    for (i32 i = 0; i < it.count; i++)
+      if (m[i].serial == serial) return &m[i];
+  }
+  return NULL;
+}
+
+// main thread: GetMeleeSkillPower's damage band for a fighter's skill at a rank against a mob (MoverAttack.cpp:
+// 1459-1538): ff_combat_skill_range's ends, the event's +1, the mob's defense and the level delta
+hz_internal void ft_skill_band(const FfFighter *f, u32 skill, i32 rank, const FfMobSpec *m, i32 *lo, i32 *hi) {
+  FfSkillSpec at = ff_combat_skill_at(ff_town_skill_spec(ff_job_skills[skill - 1].id), rank);
+  ff_combat_skill_range(f, &at, lo, hi);
+  i32 def = (i32)(m->armor / 7.f + 1);
+  *lo = ff_combat_final(MAX(0, *lo + FF_EVENT_LUA_POWER - def), m->level - f->level);
+  *hi = ff_combat_final(MAX(0, *hi + FF_EVENT_LUA_POWER - def), m->level - f->level);
+}
+
+// DoUseSkill's hold check (MoverSkill.cpp:600-619): Clean Hit, Brandish and Over Cutter ask dwHanded HD_ONE
+// (propSkill.txt:3-5). The Wooden Sword (HD_ONE) casts all three at L11, STR 15; the Mile staff (HD_TWO,
+// propItem.txt:541) and an empty hand (II_WEA_HAN_HAND, dwHanded "=", NULL_ID; Mover.cpp:2949-2953) are refused with
+// TID_GAME_WRONGITEM before any FP is spent or swing starts, on the server or its owner. GetMeleeSkillPower's held-
+// weapon terms (MoverAttack.cpp:1476-1478, 1496-1525) are checked as arithmetic only: the Wooden Sword's bands are the
+// cast's, Clean Hit 3 59-68, Brandish 3 29-38 and Over Cutter 1 128-136; the staff's 35-38 with its +6 would give
+// 150-162, 119-131 and 209-219, with +0 106-118, 76-87 and 170-180, and an empty hand's Clean Hit 57-65. Setup: a
+// Magician keeps the Vagrant skills, so the staff goes straight into the gear as a Magician's would hold it
+void test_ff_town_skill_weapon_bonus(void) {
+  local_shared FtSim *s;
+  local_shared u32 mob, serial;
+  local_shared b32 ready;
+  local_shared u32 wood, staff;
+  local_shared FtSkillRun run;
+  ft_skill_open(&s, &mob, &serial, 9511u);
+  if (is_main_thread()) {
+    const FfItemProp *w = ff_item_prop(ff_item_id("II_WEA_STA_MILE")), *o = ff_item_prop(ff_item_id("II_WEA_SWO_WOODEN"));
+    const FfItemProp *bare = ff_item_prop(FF_II_WEA_HAN_HAND);
+    ready = w && w->ability_min == 35 && w->ability_max == 38 && w->add_skill_min == 6 && w->add_skill_max == 6 &&
+            w->handed == FF_HD_TWO && o && o->ability_min == 3 && o->ability_max == 4 && o->handed == FF_HD_ONE &&
+            bare && bare->handed < 0 && FF_JOB_SKILL_COUNT >= 3;
+    test_check_true(ready);
+    for (u32 n = 0; ready && n < 3; ++n) test_check_true(ff_job_skills[n].handed == FF_HD_ONE);
+    if (ready) wood = o->id, staff = w->id;
+  }
+  lane_sync();
+  if (!ready) {
+    if (is_main_thread()) ft_destroy(s);
+    lane_sync();
+    return;
+  }
+  // the arithmetic: the fighter the server builds from the gear, its bands against this mob
+  if (is_main_thread()) {
+    ft_skill_vagrant(s, mob, 11, 3, 3, 1, 38, 0);
+    const FfMobSpec *m = &ff_mob_specs[ft_mob_get(s->sw, mob)->spec];
+    EcsEntity e = ft_avatar(s, 0);
+    FfGear gear = *ecs_component_get(s->sw, e, FfGear);
+    const struct { u32 item, skill; i32 rank, lo, hi; b32 plain; } band[] = {
+      {1, 1, 3, 59, 68, false}, {1, 2, 3, 29, 38, false}, {1, 3, 1, 128, 136, false},
+      {2, 1, 3, 150, 162, false}, {2, 2, 3, 119, 131, false}, {2, 3, 1, 209, 219, false},
+      {2, 1, 3, 106, 118, true}, {2, 2, 3, 76, 87, true}, {2, 3, 1, 170, 180, true}, {0, 1, 3, 57, 65, false},
+    };
+    for (u32 n = 0; n < ARRAY_SIZE(band); ++n) {
+      gear.item[FF_PARTS_RWEAPON] = band[n].item == 1 ? wood : band[n].item == 2 ? staff : 0;
+      FfFighter f = ff_town_gear_fighter(ecs_component_get(s->sw, e, FfCharacter), ecs_component_get(s->sw, e, FfProgress),
+                                         &gear, ecs_component_get(s->sw, e, FfBuffs));
+      if (band[n].plain) f.hand.add_skill_min = f.hand.add_skill_max = 0;
+      i32 lo, hi;
+      ft_skill_band(&f, band[n].skill, band[n].rank, m, &lo, &hi);
+      test_check_true(f.strength == 15 && lo == band[n].lo && hi == band[n].hi);
+    }
+  }
+  lane_sync();
+  // the legal casts: the Wooden Sword in the right hand
+  const struct { u32 item, skill, strikes; i32 lo, hi; } want[] = {
+    {1, 1, 1, 59, 68}, {1, 2, 3, 29, 38}, {1, 3, 1, 128, 136}, {2, 1, 0, 0, 0}, {2, 2, 0, 0, 0}, {2, 3, 0, 0, 0}, {0, 1, 0, 0, 0},
+  };
+  for (u32 n = 0; n < ARRAY_SIZE(want); ++n) {
+    local_shared u32 said, client_swings;
+    local_shared i32 seen_hp;
+    if (is_main_thread()) {
+      ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfGear)->item[FF_PARTS_RWEAPON] =
+          want[n].item == 1 ? wood : want[n].item == 2 ? staff : 0;
+      ft_skill_vagrant(s, mob, 11, 3, 3, 1, 38, 0), ft_skill_durable(s, mob);
+    }
+    lane_sync();
+    ft_run(s, 2);
+    if (is_main_thread()) {
+      said = FT_SERVER(s, 0, FfFeed)->seq, client_swings = FT_CLIENT(s, 0, FfStride)->swings;
+      const FfMob *seen = ft_mob_seen(s->c[0].w, serial);
+      seen_hp = seen ? seen->hp : -1;
+    }
+    lane_sync();
+    ft_skill_run(s, &run, mob, FF_REQ_ATTACK, mob, serial, want[n].skill, 0, 1200, 0);
+    if (is_main_thread()) {
+      if (want[n].strikes) {
+        test_check_true(run.starts == 1 && run.skill[0] == (i32)want[n].skill && run.strikes == want[n].strikes);
+        for (u32 k = 0; k < want[n].strikes && k < FT_SKILL_STEPS; ++k)
+          test_check_true(run.damage[k] >= want[n].lo && run.damage[k] <= want[n].hi && run.flags[k] == FF_AF_MELEESKILL);
+      } else {
+        test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_WRONGITEM && FT_SERVER(s, 0, FfFeed)->seq == said + 1);
+        test_check_true(!run.starts && !run.strikes && FT_SERVER(s, 0, FfProgress)->fp == 38 && ft_mob_get(s->sw, mob)->hp == 1000);
+        test_check_true(FT_CLIENT(s, 0, FfStride)->swings == client_swings && !(FT_CLIENT(s, 0, FfStride)->flags & FF_STRIDE_SWING));
+        const FfMob *seen = ft_mob_seen(s->c[0].w, serial);
+        test_check_true(FT_CLIENT(s, 0, FfProgress)->fp == 38 && seen && seen->hp == seen_hp);
+      }
+    }
+    lane_sync();
+  }
+  if (is_main_thread()) ft_destroy(s);
+  lane_sync();
+}
+
+// the screen point at the centre of a HUD rect on a w x h canvas, placed as ff_hud_hit places it
+hz_internal vec2 ft_hud_point(FfPlayHudRect r, f32 w, f32 h) {
+  if (r.anchor == UI_ATTACH_POINT_RIGHT_TOP) r.x += w;
+  if (r.anchor == UI_ATTACH_POINT_CENTER_TOP) r.x += w / 2;
+  if (r.anchor == UI_ATTACH_POINT_LEFT_BOTTOM) r.y += h;
+  vec2 at;
+  at.x = r.x + r.w / 2, at.y = r.y + r.h / 2;
+  return at;
+}
+
+// SetSkillQueue and the taskbar's drop refuse a skill not yet learned without a word (WndTaskBar.cpp:1806-1813,
+// 1917-1924), as the server's OnSkillTaskBar check does: a level-11 Vagrant with Clean Hit 3 and Brandish 0 has a bar
+// naming Brandish refused, its double-click (ff_hud_place) and a rank-0 Clean Hit's drag from the shortcut bar left
+// out; Clean Hit 3's drag is taken, and Brandish once learned joins, the server taking the bar, then refusing a bar
+// naming a rank-0 Over Cutter whole. A drop past the bar's end and a double-click on a full bar open no draft
+void test_ff_town_action_slot_learned(void) {
+  local_shared FtSim *s;
+  local_shared u32 mob, serial;
+  local_shared FfPlayHud hud;
+  local_shared FfPlay p;
+  local_shared FfPlayMob near;
+  local_shared FfDraw drawn;
+  local_shared i32 ch, br;
+  ft_skill_open(&s, &mob, &serial, 9512u);
+  if (is_main_thread()) ft_skill_vagrant(s, mob, 11, 3, 0, 0, 38, 20);
+  lane_sync();
+  ft_ask(s, 0, FF_REQ_SKILL_BAR, 1u | 2u << 3, 0, 0, 0);
+  if (is_main_thread()) {
+    const FfSkillBar *bar = FT_SERVER(s, 0, FfSkillBar);
+    test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_INVALID && !bar->slot[0] && !bar->slot[1]);
+    ch = ff_town_slot_of_job(1), br = ff_town_slot_of_job(2);
+    test_check_true(ch == 1 && br > 2);
+    drawn = (FfDraw){0};
+    near = (FfPlayMob){.spec = &ff_mob_specs[0], .hp = 120, .serial = serial, .state = FF_MOB_IDLE,
+                       .model = {.draws = &drawn, .count = 1}};
+    hud = (FfPlayHud){0};
+    // the client's play state as ff_town_character leaves it: Clean Hit at 0 with a point to spend
+    p = (FfPlay){.remote = true, .level = 11, .skill_points = 1, .hp = 100, .target = 0, .mobs = &near, .count = 1,
+                 .cmd = -1, .cmd_target = -1, .next_action = -1, .request_slot = -1};
+    ff_hud_place(&hud, &p, br);
+    test_check_true(!hud.drafting && !hud.bar_dirty && !hud.draft_count);
+    // a press on the shortcut, a release on the first Action Slot (OnDropIcon)
+    for (u32 learned = 0; learned < 2; ++learned) {
+      p.slot_rank[ch] = learned ? 3 : 0, p.clean_hit = learned != 0;
+      InputSystem keys = {0};
+      keys.mouse_pos = ft_hud_point(ff_hud_box(ff_hud_slots[0], 32.0f * (f32)ch, 0, 32, 32), 1280, 720);
+      keys.buttons[MOUSE_LEFT].pressed_this_frame = keys.buttons[MOUSE_LEFT].is_pressed = true;
+      ff_play_hud_input(&hud, &p, &keys, 1280, 720);
+      test_check_true(hud.drag == ch + 1);
+      keys = (InputSystem){0};
+      keys.mouse_pos = ft_hud_point(ff_hud_box(ff_hud_slots[1], 0, 0, 28, 32), 1280, 720);
+      keys.buttons[MOUSE_LEFT].released_this_frame = true;
+      ff_play_hud_input(&hud, &p, &keys, 1280, 720);
+      test_check_true(learned ? hud.bar_dirty && hud.draft_count == 1 && hud.draft[0] == ch
+                              : !hud.drafting && !hud.bar_dirty && !hud.draft_count);
+    }
+    p.slot_rank[br] = 1;
+    ff_hud_place(&hud, &p, br);
+    test_check_true(hud.bar_dirty && hud.draft_count == 2 && hud.draft[1] == br);
+    // setup: Brandish learned on the server too, as the skill tree's request would leave it
+    ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfProgress)->skill[1] = 1;
+    ff_town_client_bar(&s->c[0].view, &s->c[0].asks, &hud, &p);
+    test_check_true(!hud.bar_dirty && hud.drafting);
+  }
+  lane_sync();
+  ft_run(s, 30);
+  if (is_main_thread()) {
+    const FfSkillBar *bar = FT_SERVER(s, 0, FfSkillBar);
+    test_check_true(bar->slot[0] == 1 && bar->slot[1] == 2 && !bar->slot[2]);
+    ff_town_client_bar(&s->c[0].view, &s->c[0].asks, &hud, &p);
+    test_check_true(!hud.drafting && hud.count == 2 && hud.queue[0] == ch && hud.queue[1] == br);
+    // a learned skill dropped past the bar's end, and a double-click on a full bar, open no draft
+    p.slot_rank[ch] = 3;
+    InputSystem keys = {0};
+    keys.mouse_pos = ft_hud_point(ff_hud_box(ff_hud_slots[0], 32.0f * (f32)ch, 0, 32, 32), 1280, 720);
+    keys.buttons[MOUSE_LEFT].pressed_this_frame = keys.buttons[MOUSE_LEFT].is_pressed = true;
+    ff_play_hud_input(&hud, &p, &keys, 1280, 720);
+    keys = (InputSystem){0};
+    keys.mouse_pos = ft_hud_point(ff_hud_box(ff_hud_slots[1], 28.0f * 3, 0, 28, 32), 1280, 720);
+    keys.buttons[MOUSE_LEFT].released_this_frame = true;
+    u32 notices = hud.notice_seq;
+    ff_play_hud_input(&hud, &p, &keys, 1280, 720);
+    test_check_true(!hud.drafting && !hud.bar_dirty && hud.notice_seq == notices + 1 && hud.count == 2);
+    hud.count = 5;
+    ff_hud_place(&hud, &p, ch);
+    test_check_true(!hud.drafting && !hud.bar_dirty);
+    hud.count = 2;
+  }
+  lane_sync();
+  // the bar the server holds is not empty: one naming Over Cutter at rank 0 is refused whole, and the owner keeps it
+  ft_ask(s, 0, FF_REQ_SKILL_BAR, 1u | 2u << 3 | 3u << 6, 0, 0, 0);
+  ft_run(s, 30);
+  if (is_main_thread()) {
+    const FfSkillBar *bar = FT_SERVER(s, 0, FfSkillBar), *own = FT_CLIENT(s, 0, FfSkillBar);
+    test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_INVALID);
+    test_check_true(bar->slot[0] == 1 && bar->slot[1] == 2 && !bar->slot[2]);
+    test_check_true(own && own->slot[0] == 1 && own->slot[1] == 2 && !own->slot[2]);
+    ff_town_client_bar(&s->c[0].view, &s->c[0].asks, &hud, &p);
+    test_check_true(!hud.drafting && hud.count == 2);
+    ft_destroy(s);
+  }
+  lane_sync();
+}
+
 // §7 cases 6, 7 and 13 and §2.10: the Action Slot. A bar out of CheckAddSkill's order is refused whole and the old one
 // kept (spec 05 §9.2), and so is any edit while the bar runs (SetSkillQueue, WndTaskBar.cpp:1786); points that run
 // short end it; a stop lets the playing clip land and starts nothing more. The bar and its points go to the roster with
@@ -9806,7 +10036,7 @@ void test_ff_town_mp_fp_consumables(void) {
     FfCharacter *c = ecs_component_get_mut(s->sw, e, FfCharacter);
     FfProgress *g = ecs_component_get_mut(s->sw, e, FfProgress);
     c->level = 15, g->str = 15, g->sta = 120, g->dex = 15, g->intl = 100;
-    ff_town_pools(c, g, FT_SERVER(s, 0, FfGear), FT_SERVER(s, 0, FfBuffs), true);
+    ff_town_pools(c, g, FT_SERVER(s, 0, FfGear), FT_SERVER(s, 0, FfBuffs));
     FfFighter f = ff_town_gear_fighter(c, g, FT_SERVER(s, 0, FfGear), FT_SERVER(s, 0, FfBuffs));
     i32 hp, mp, fp;
     ff_combat_max_pools(&f, &hp, &mp, &fp);
@@ -10017,20 +10247,31 @@ void test_ff_town_tutorial_04_06(void) {
   local_shared FtSim *s;
   local_shared u32 q[3], shield, sword, aibatt, small, mushpang;
   local_shared i32 luda, losha;
+  local_shared b32 ready;
+  local_shared u32 pre[3];
+  local_shared i32 pre_giver[3], pre_ender[3];
   if (is_main_thread()) {
-    s = ft_create(NULL);
-    ft_client_open(s, 0, 9603u, 0x9603ull);
     q[0] = ff_quest_id("QUEST_TUTORIAL04"), q[1] = ff_quest_id("QUEST_TUTORIAL05"), q[2] = ff_quest_id("QUEST_TUTORIAL06");
     shield = ff_item_id("II_ARM_ARM_SHI_GREEN"), sword = ff_item_id("II_WEA_SWO_LONG");
     luda = ft_npc("MaFl_Luda"), losha = ft_npc("MaFl_Losha");
     aibatt = ft_spec(20), small = ft_spec(96), mushpang = ft_spec(97);
-    test_check_true(aibatt < FF_MOB_SPEC_COUNT && small < FF_MOB_SPEC_COUNT && mushpang < FF_MOB_SPEC_COUNT);
-    test_check_true(cstr_equal(ff_mob_specs[small].name, "Small Mushpang") && cstr_equal(ff_mob_specs[mushpang].name, "Mushpang"));
-    test_check_true(ft_giver(q[0]) == luda && ft_npc(ff_quest_prop(q[0])->end_character) == losha);
-    test_check_true(ft_giver(q[1]) == losha && ft_npc(ff_quest_prop(q[1])->end_character) == luda);
-    test_check_true(ft_giver(q[2]) == luda && ft_npc(ff_quest_prop(q[2])->end_character) == luda);
+    // the private profile must list MI_AIBATT1, MI_MUSHPANG1 and MI_MUSHPANG2
+    ready = aibatt < FF_MOB_SPEC_COUNT && small < FF_MOB_SPEC_COUNT && mushpang < FF_MOB_SPEC_COUNT;
+    ready = ready && ff_quest_prop(q[0]) && ff_quest_prop(q[1]) && ff_quest_prop(q[2]) && shield && sword;
+    // Luda and Losha, and TUTORIAL01-03 before them (ft_tutorial_quests)
+    ready = ready && luda >= 0 && losha >= 0 && ft_tutorial_rows(pre, pre_giver, pre_ender);
+    test_check_true(ready);
+    if (ready) {
+      test_check_true(cstr_equal(ff_mob_specs[small].name, "Small Mushpang") && cstr_equal(ff_mob_specs[mushpang].name, "Mushpang"));
+      test_check_true(ft_giver(q[0]) == luda && ft_npc(ff_quest_prop(q[0])->end_character) == losha);
+      test_check_true(ft_giver(q[1]) == losha && ft_npc(ff_quest_prop(q[1])->end_character) == luda);
+      test_check_true(ft_giver(q[2]) == luda && ft_npc(ff_quest_prop(q[2])->end_character) == luda);
+      s = ft_create(NULL);
+      ft_client_open(s, 0, 9603u, 0x9603ull);
+    }
   }
   lane_sync();
+  if (!ready) return;
   ft_run(s, 60);
   ft_tutorial_quests(s, 0);
   ft_buy_sword(s, 0);
@@ -10292,7 +10533,7 @@ void test_ff_town_mercenary_job(void) {
     ecs_component_get_mut(s->sw, e, FfCharacter)->level = 15;
     FfProgress *g = ecs_component_get_mut(s->sw, e, FfProgress);
     g->sta = 20, g->stat_points = 23;
-    ff_town_pools(ecs_component_get_mut(s->sw, e, FfCharacter), g, FT_SERVER(s, 0, FfGear), FT_SERVER(s, 0, FfBuffs), true);
+    ff_town_pools(ecs_component_get_mut(s->sw, e, FfCharacter), g, FT_SERVER(s, 0, FfGear), FT_SERVER(s, 0, FfBuffs));
   }
   lane_sync();
   // BFTRN: begun at Mustang as [151, 0, 0, 0] (oracle G23-15-BFTRN), refused at 9 kills, paid 1500 Penya at 10
@@ -10368,7 +10609,7 @@ void test_ff_town_mercenary_job(void) {
     EcsEntity e = ft_avatar(s, 0);
     FfCharacter *c = ecs_component_get_mut(s->sw, e, FfCharacter);
     FfProgress *gm = ecs_component_get_mut(s->sw, e, FfProgress);
-    ff_town_pools(c, gm, FT_SERVER(s, 0, FfGear), FT_SERVER(s, 0, FfBuffs), true);
+    ff_town_pools(c, gm, FT_SERVER(s, 0, FfGear), FT_SERVER(s, 0, FfBuffs));
     ecs_component_get_mut(s->sw, e, FfAvatar)->recovery_at = 1000000;
     test_check_true(c->max_hp == 317 && c->hp == 317 && gm->mp == 71 && gm->fp == 51);
   }
@@ -10512,7 +10753,7 @@ void test_ff_town_mercenary_job(void) {
     EcsEntity e = ft_avatar(s, 0);
     FfCharacter *c = ecs_component_get_mut(s->sw, e, FfCharacter);
     FfProgress *g = ecs_component_get_mut(s->sw, e, FfProgress);
-    ff_town_pools(c, g, FT_SERVER(s, 0, FfGear), FT_SERVER(s, 0, FfBuffs), true);
+    ff_town_pools(c, g, FT_SERVER(s, 0, FfGear), FT_SERVER(s, 0, FfBuffs));
     ecs_component_get_mut(s->sw, e, FfAvatar)->save_dirty = true;
     kept[0] = c->hp, kept[1] = g->mp, kept[2] = g->fp, kept[3] = FT_SERVER(s, 0, FfPurse)->penya;
     test_check_true(kept[0] == 288 && kept[1] == 104 && kept[2] == 94 && kept[3] == 4500);
@@ -10722,7 +10963,7 @@ void test_ff_town_assist_job(void) {
     FfCharacter *c = ecs_component_get_mut(s->sw, e, FfCharacter);
     FfProgress *g = ecs_component_get_mut(s->sw, e, FfProgress);
     c->level = 15, g->sta = 20, g->stat_points = 23;
-    ff_town_pools(c, g, FT_SERVER(s, 0, FfGear), FT_SERVER(s, 0, FfBuffs), true);
+    ff_town_pools(c, g, FT_SERVER(s, 0, FfGear), FT_SERVER(s, 0, FfBuffs));
   }
   lane_sync();
   // BFTRN: ten Small Aibatts, paid 1500 at Elic
@@ -10767,7 +11008,7 @@ void test_ff_town_assist_job(void) {
     FfProgress *g = ecs_component_get_mut(s->sw, e, FfProgress);
     points = g->skill_points;
     // setup: the pools full and the recovery clock held; 20 STA gives the Vagrant 317 / 71 / 51
-    ff_town_pools(c, g, FT_SERVER(s, 0, FfGear), FT_SERVER(s, 0, FfBuffs), true);
+    ff_town_pools(c, g, FT_SERVER(s, 0, FfGear), FT_SERVER(s, 0, FfBuffs));
     ecs_component_get_mut(s->sw, e, FfAvatar)->recovery_at = 1000000;
     test_check_true(c->max_hp == 317 && c->hp == 317 && g->mp == 71 && g->fp == 51);
   }
@@ -10910,7 +11151,7 @@ void test_ff_town_assist_job(void) {
     EcsEntity e = ft_avatar(s, 0);
     FfCharacter *cm = ecs_component_get_mut(s->sw, e, FfCharacter);
     FfProgress *gm = ecs_component_get_mut(s->sw, e, FfProgress);
-    ff_town_pools(cm, gm, FT_SERVER(s, 0, FfGear), FT_SERVER(s, 0, FfBuffs), true);
+    ff_town_pools(cm, gm, FT_SERVER(s, 0, FfGear), FT_SERVER(s, 0, FfBuffs));
     ecs_component_get_mut(s->sw, e, FfAvatar)->save_dirty = true;
     kept[0] = cm->hp, kept[1] = gm->mp, kept[2] = gm->fp, kept[3] = FT_SERVER(s, 0, FfPurse)->penya;
     test_check_true(kept[0] == 338 && kept[1] == 236 && kept[2] == 102 && kept[3] == 4500);
@@ -10945,6 +11186,52 @@ void test_ff_town_assist_job(void) {
 }
 
 // ---------- ASA-30: Mikyel's Quest Office (2000, 2003-2007) and Ssotta's Doridori Sushi (128) ----------
+
+void test_ff_town_uphill_drop(void) {
+  local_shared FtSim *s;
+  local_shared u32 low, high, item;
+  if (is_main_thread()) {
+    s = ft_create(NULL);
+    ft_client_open(s, 0, 3501u, 0x3501ull);
+    item = ff_item_id("II_GEN_GEM_GEM_POPORAM");
+    test_check_true(item != 0);
+  }
+  lane_sync();
+  ft_run(s, 60);
+  if (is_main_thread()) {
+    FfTownCtx x = {.world = s->sw, .ground = ecs_resource_get_mut(s->sw, FfTownGround), .now = (f32)ft_server_now(s), .tick = fm_tick(s)};
+    x.ground->next_serial = 299;
+    FfGround drop = {.item = item, .amount = 1, .owner = ft_avatar(s, 0), .mob = true, .pos = {6784, 100, -3700.77f}};
+    low = ff_town_drop(&x, drop, true);
+    v3 at = ft_ground(s->sw, low)->pos;
+    f32 land = 0;
+    test_check_true(flyff_world_land_height(at.x, at.z, &land) && land > drop.pos.y + 2 && at.y == land);
+    fm_place(s, 0, at);
+    drop.pos = (v3){at.x, 110, at.z};
+    high = ff_town_drop(&x, drop, false);
+  }
+  lane_sync();
+  ft_run(s, 30);
+  if (is_main_thread()) {
+    const FfGround *seen = ft_ground(s->c[0].w, low), *raised = ft_ground(s->c[0].w, high);
+    test_check_true(seen && seen->pos.y == ft_ground(s->sw, low)->pos.y);
+    test_check_true(raised && raised->pos.y == 110 && ft_ground(s->sw, high)->pos.y == 110);
+  }
+  lane_sync();
+  ft_ask(s, 0, FF_REQ_PICKUP, high, 0, 0, 0);
+  if (is_main_thread()) {
+    test_check_true(ft_ground(s->sw, high) && ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_RANGE);
+    test_check_true(ft_bag_count(FT_SERVER(s, 0, FfPurse), item) == 0);
+  }
+  lane_sync();
+  ft_ask(s, 0, FF_REQ_PICKUP, low, 0, 0, 0);
+  if (is_main_thread()) {
+    test_check_true(!ft_ground(s->sw, low) && !ft_ground(s->c[0].w, low));
+    test_check_true(ft_bag_count(FT_SERVER(s, 0, FfPurse), item) == 1 && ft_bag_count(FT_CLIENT(s, 0, FfPurse), item) == 1);
+    ft_destroy(s);
+  }
+  lane_sync();
+}
 
 // main lane: the serial of a drop of the item lying in the world, client k's own if mine, else anyone's; 0 when none
 hz_internal u32 fo_ground_of(FtSim *s, u32 k, u32 item, b32 mine) {
@@ -11053,7 +11340,7 @@ hz_internal void fo_level(FtSim *s, u32 k, i32 level) {
   FfCharacter *c = ecs_component_get_mut(s->sw, e, FfCharacter);
   FfProgress *g = ecs_component_get_mut(s->sw, e, FfProgress);
   c->level = level, g->xp = 0;
-  ff_town_pools(c, g, FT_SERVER(s, k, FfGear), FT_SERVER(s, k, FfBuffs), true);
+  ff_town_pools(c, g, FT_SERVER(s, k, FfGear), FT_SERVER(s, k, FfBuffs));
 }
 
 // Mikyel's request box (propQuest-RequestBox.inc): each is refused one level under its SetBeginCondLevel floor and,
@@ -11086,14 +11373,18 @@ void test_ff_town_office_quests(void) {
   local_shared u32 item;
   local_shared i32 spec;
   if (is_main_thread()) {
-    ready = true;
-    for (u32 i = 0; i < ARRAY_SIZE(office); ++i) {
+    // the private profile's level table must reach level 20 before any row of it is read
+    ready = FF_LEVEL_SPEC_COUNT > 20;
+    for (u32 i = 0; ready && i < ARRAY_SIZE(office); ++i) {
       ready = ready && ft_spec(office[i].mover) < FF_MOB_SPEC_COUNT && ff_quest_prop(office[i].quest) &&
               ff_item_id((CString)office[i].item);
       // the reward EXP alone never reaches the next level, so it lands whole
       ready = ready && ff_level_specs[office[i].lo + 1].xp > office[i].exp;
+      // the level table reaches one over the ceiling wherever the job's cap does (the Mercenary's 20 for 2007)
+      i32 cap = office[i].job == FF_JOB_VAGRANT ? 15 : 60;
+      ready = ready && (office[i].hi + 1 > cap || office[i].hi + 1 < FF_LEVEL_SPEC_COUNT);
     }
-    // the private profile must list every mover above
+    // the private profile must list every mover above and its level table reach level 20
     test_check_true(ready);
     if (ready) {
       s = ft_create(NULL);
@@ -11106,7 +11397,7 @@ void test_ff_town_office_quests(void) {
   ft_run(s, 60);
   for (u32 i = 0; i < ARRAY_SIZE(office); ++i) {
     u32 k = office[i].client;
-    i32 cap = office[i].job == FF_JOB_VAGRANT ? 15 : FF_LEVEL_SPEC_COUNT - 1;
+    i32 cap = office[i].job == FF_JOB_VAGRANT ? 15 : 60;
     if (is_main_thread()) {
       item = ff_item_id((CString)office[i].item), spec = (i32)ft_spec(office[i].mover);
       ecs_component_get_mut(s->sw, ft_avatar(s, k), FfCharacter)->job = office[i].job;
@@ -12232,4 +12523,112 @@ void test_ff_town_acrobat_job(void) {
     .roster = "out/ff_town_acrobat_test.hzt", .guest = 3931u,
   };
   fv_first_job(&v);
+}
+
+// every lane: one frame of client 0's ordered key messages (a key, | FT_UI_UP for its release; FT_UI_CHAR | cp a
+// typed character) through ff_play_frame, run until a client frame takes them, then the FfInput that frame's new
+// input tick carries
+#define FT_UI_UP 0x80000000u
+#define FT_UI_CHAR 0x40000000u
+hz_internal u32 ft_enter_frame(FtSim *sim, const u32 *msg, u32 n) {
+  local_shared u32 keys;
+  local_shared NetTick tick;
+  if (is_main_thread()) {
+    tick = sim->c[0].player->seen.input_tick;
+    AppInputEvents *ev = &sim->c[0].frame->input_events;
+    for (u32 i = 0; i < n; ++i)
+      ev->events[i] = (msg[i] & FT_UI_CHAR) ? (AppInputEvent){.type = INPUT_EVENT_CHAR, .character.codepoint = msg[i] & 0xffffu}
+                      : (AppInputEvent){.type = (msg[i] & FT_UI_UP) ? INPUT_EVENT_KEYUP : INPUT_EVENT_KEYDOWN,
+                                        .key.type = (App_InputButtonType)(msg[i] & 0xffffu)};
+    ev->len = n;
+    sim->c[0].frame->dt = FF_STEP_SECONDS;
+  }
+  lane_sync();
+  for (u32 t = 0; t < 8; ++t) {
+    local_shared b32 taken;
+    if (is_main_thread()) taken = !sim->c[0].frame->input_events.len;
+    lane_sync();
+    if (taken) break;
+    ft_run(sim, 1);
+  }
+  if (is_main_thread()) {
+    test_check_true(!sim->c[0].frame->input_events.len && sim->c[0].player->seen.input_tick != tick);
+    keys = FT_CLIENT(sim, 0, FfInput)->keys;
+  }
+  lane_sync();
+  return keys;
+}
+
+// One keyboard owner per message (ff_ui_key_message, Neuz.cpp:1301-1390). An Enter that opens chat while the avatar
+// steps away from the open bank takes the C let go, W and Space after it from the world, though the step closes the bank
+// before the windows run (CWndWorld::Process, WndWorld.cpp:8313-8337): the FfInput carries no move or jump and the
+// server's avatar stays. Text and an Escape after the opening Enter in the same batch are chat's: the line gets the
+// text, or the Escape closes it. An Enter held after submitting a line opens no new one on the host's auto-repeat, only
+// on a new press
+void test_ff_ui_enter_wire(void) {
+  FtSim *sim = ft_walk_join();
+  local_shared v3 start;
+  u32 keys;
+  const u32 c_down[] = {KEY_C}, batch[] = {KEY_ENTER, KEY_ENTER | FT_UI_UP, KEY_C | FT_UI_UP, KEY_W, KEY_SPACE};
+  const u32 esc[] = {KEY_ESCAPE, KEY_ESCAPE | FT_UI_UP}, release[] = {KEY_W | FT_UI_UP, KEY_SPACE | FT_UI_UP};
+  const u32 typed[] = {KEY_ENTER, KEY_ENTER | FT_UI_UP, KEY_W, FT_UI_CHAR | 'w', KEY_W | FT_UI_UP};
+  const u32 closed[] = {KEY_ENTER, KEY_ENTER | FT_UI_UP, KEY_W, FT_UI_CHAR | 'w', KEY_ESCAPE, KEY_ESCAPE | FT_UI_UP,
+                        KEY_W | FT_UI_UP};
+  const u32 submit[] = {KEY_ENTER}, repeat[] = {KEY_ENTER}, press[] = {KEY_ENTER | FT_UI_UP, KEY_ENTER};
+  ft_enter_frame(sim, c_down, ARRAY_SIZE(c_down));
+  if (is_main_thread()) {
+    FlyffRuntime *s = sim->c[0].player;
+    ff_applets_open(&s->applets, FF_APP_INVENTORY);
+    ff_applets_open(&s->applets, FF_APP_BANK);
+    ff_applet_focus(&s->applets, FF_APP_BANK);
+    s->seen.bank_at = (v3){0, 0, 0};
+    start = FT_SERVER(sim, 0, FfBody)->pos;
+  }
+  lane_sync();
+  keys = ft_enter_frame(sim, batch, ARRAY_SIZE(batch));
+  if (is_main_thread()) {
+    FlyffRuntime *s = sim->c[0].player;
+    test_check_true(s->applets.typing && ff_applet_find_open(&s->applets, FF_APP_BANK, NULL) < 0);
+    test_check_true(!(keys & (FF_KEY_AHEAD | FF_KEY_JUMP)) && !s->keys.down[KEY_W] && !s->keys.released[KEY_C]);
+  }
+  lane_sync();
+  ft_run(sim, 20);
+  if (is_main_thread()) {
+    FlyffRuntime *s = sim->c[0].player;
+    v3 at = FT_SERVER(sim, 0, FfBody)->pos;
+    test_check_true(s->applets.typing && at.x == start.x && at.z == start.z && at.y == start.y);
+    test_check_true(!(FT_CLIENT(sim, 0, FfInput)->keys & (FF_KEY_AHEAD | FF_KEY_JUMP)));
+  }
+  lane_sync();
+  ft_enter_frame(sim, esc, ARRAY_SIZE(esc));
+  ft_enter_frame(sim, release, ARRAY_SIZE(release));
+  keys = ft_enter_frame(sim, typed, ARRAY_SIZE(typed));
+  if (is_main_thread()) {
+    FlyffRuntime *s = sim->c[0].player;
+    test_check_true(s->applets.typing && cstr_equal(s->applets.chat, "w") && !(keys & FF_KEY_AHEAD));
+  }
+  lane_sync();
+  ft_enter_frame(sim, esc, ARRAY_SIZE(esc));
+  keys = ft_enter_frame(sim, closed, ARRAY_SIZE(closed));
+  if (is_main_thread()) {
+    FlyffRuntime *s = sim->c[0].player;
+    test_check_true(!s->applets.typing && !s->applets.chat[0] && !s->applets.history_count && !(keys & FF_KEY_AHEAD));
+  }
+  lane_sync();
+  ft_enter_frame(sim, typed, ARRAY_SIZE(typed));
+  ft_enter_frame(sim, submit, ARRAY_SIZE(submit));
+  if (is_main_thread()) {
+    FlyffRuntime *s = sim->c[0].player;
+    test_check_true(!s->applets.typing && s->applets.history_count == 1 && cstr_equal(s->applets.submitted, "w"));
+  }
+  lane_sync();
+  for (u32 n = 0; n < 3; ++n) ft_enter_frame(sim, repeat, ARRAY_SIZE(repeat));
+  if (is_main_thread()) test_check_true(!sim->c[0].player->applets.typing && sim->c[0].player->applets.history_count == 1);
+  lane_sync();
+  ft_enter_frame(sim, press, ARRAY_SIZE(press));
+  if (is_main_thread()) {
+    test_check_true(sim->c[0].player->applets.typing);
+    ft_destroy(sim);
+  }
+  lane_sync();
 }

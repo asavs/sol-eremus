@@ -69,6 +69,8 @@ void test_app_register(void) {
   REGISTER_TEST_MULTICORE(test_ff_town_skill_approach);
   REGISTER_TEST_MULTICORE(test_ff_town_hit_points);
   REGISTER_TEST_MULTICORE(test_ff_town_action_slot);
+  REGISTER_TEST_MULTICORE(test_ff_town_action_slot_learned);
+  REGISTER_TEST_MULTICORE(test_ff_town_skill_weapon_bonus);
   REGISTER_TEST_MULTICORE(test_ff_town_action_points);
   REGISTER_TEST_MULTICORE(test_ff_town_skill_roster);
   REGISTER_TEST_MULTICORE(test_ff_town_skill_rejoin);
@@ -145,6 +147,7 @@ void test_app_register(void) {
   REGISTER_TEST_MULTICORE(test_ff_town_magician_job);
   REGISTER_TEST_MULTICORE(test_ff_town_acrobat_job);
   REGISTER_TEST_MULTICORE(test_ff_town_office_quests);
+  REGISTER_TEST_MULTICORE(test_ff_town_uphill_drop);
   REGISTER_TEST_MULTICORE(test_ff_town_dorivinig);
   REGISTER_TEST_MULTICORE(test_ff_town_world_quest_items);
   REGISTER_TEST_MULTICORE(test_ff_town_item_row_rates);
@@ -161,5 +164,6 @@ void test_app_register(void) {
   REGISTER_TEST_MULTICORE(test_ff_move_key_keeps_next_target);
   REGISTER_TEST_MULTICORE(test_ff_frame_move_keeps_next_target);
   REGISTER_TEST_MULTICORE(test_ff_click_wire_walk);
+  REGISTER_TEST_MULTICORE(test_ff_ui_enter_wire);
   REGISTER_TEST_MULTICORE(test_ff_walk_movement_phase);
 }
