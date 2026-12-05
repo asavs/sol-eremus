@@ -89,7 +89,13 @@ static b32 ff_ui_pointer_button(FlyffRuntime *s, b32 down, f32 w, f32 h) {
     }
     return control != 0;
   }
-  if (!u->pushed_control) return false;
+  if (!u->pushed_control) {
+    if (u->press_src == FF_ITEM_SRC_NONE) return false;
+    if (ff_ui_key_owner(s) == FF_KEY_MODAL) u->press_src = FF_ITEM_SRC_NONE;
+    else ff_item_ui_release(u,&s->applets,&s->play,s->input.mouse_pos.x,s->input.mouse_pos.y,w,h);
+    ++u->used_up;
+    return true;
+  }
   b32 clicked = control == u->pushed_control && window == s->applets.pushed_window;
   u->pushed_control = 0;
   s->applets.pushed_window = 0;

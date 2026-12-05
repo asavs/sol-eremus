@@ -520,6 +520,14 @@ static void ff_item_ui_drop(FfItemUi *u, FfApplets *a, FfPlay *p, f32 x, f32 y, 
     }
 }
 
+static b32 ff_item_ui_release(FfItemUi *u, FfApplets *a, FfPlay *p, f32 x, f32 y, f32 w, f32 h) {
+  if (u->press_src == FF_ITEM_SRC_NONE) return false;
+  f32 dx = x - u->press_at[0], dy = y - u->press_at[1];
+  if (dx * dx + dy * dy > 16) ff_item_ui_drop(u, a, p, x, y, w, h);
+  u->press_src = FF_ITEM_SRC_NONE;
+  return true;
+}
+
 static b32 ff_item_ui_click_confirm(FfItemUi *u, FfApplets *a, FfPlay *p, FfPlayHud *hud, i32 top, f32 x, f32 y) {
   if (top == FF_APP_CONFIRM_BUY) {
     const FfShopItem *it = u->buy_entry >= 0 ? &ff_shop_items[u->buy_entry] : NULL;
@@ -594,7 +602,10 @@ static u32 ff_item_ui_presses(const AppInputEvents *events) {
 
 static void ff_ui_pointer_begin(FfItemUi *u, b32 focus_lost) {
   u->used_down = u->used_up = 0;
-  if (focus_lost) u->pushed_control = 0;
+  if (focus_lost) {
+    u->pushed_control = 0;
+    u->press_src = FF_ITEM_SRC_NONE;
+  }
 }
 
 // A child dispatched during replay cannot press the window newly exposed beneath it in the late pointer pass.
@@ -738,12 +749,7 @@ static b32 ff_item_ui_input(FfItemUi *u, FfApplets *a, FfPlay *p, FfPlayHud *hud
     u->press_index = index;
     return true;
   }
-  if (in->buttons[MOUSE_LEFT].released_this_frame && u->press_src != FF_ITEM_SRC_NONE) {
-    f32 dx = x - u->press_at[0], dy = y - u->press_at[1];
-    if (dx * dx + dy * dy > 16) ff_item_ui_drop(u, a, p, x, y, w, h);
-    u->press_src = FF_ITEM_SRC_NONE;
-    return true;
-  }
+  if (in->buttons[MOUSE_LEFT].released_this_frame && ff_item_ui_release(u, a, p, x, y, w, h)) return true;
   return u->press_src != FF_ITEM_SRC_NONE || u->typing;
 }
 

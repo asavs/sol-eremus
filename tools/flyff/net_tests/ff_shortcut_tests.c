@@ -19,8 +19,7 @@ static void ft_shortcut_point(AppMemory *m, FfAppletRect r) {
 }
 
 // Neuz.cpp:1301–1316,1444,1500; WndTaskBar.cpp:2401–2423: edit exception, modal capture and single-slot polling.
-void test_ff_taskbar_shortcuts(void) {
-  if (!is_main_thread()) return;
+static void ft_shortcut_rebind(b32 same_draw) {
   TempAllocator ta = tctx_temp_allocator_begin(NULL);
   FlyffRuntime *s = ft_frame_runtime(&ta.allocator);
   AppMemory m = {.canvas_width = 1024, .canvas_height = 768};
@@ -49,17 +48,20 @@ void test_ff_taskbar_shortcuts(void) {
   test_check_true(s->items.press_src == FF_ITEM_SRC_BAG && s->items.press_index == 1);
   ft_shortcut_point(&m, ff_item_task_slot(0, m.canvas_width, m.canvas_height));
   ft_shortcut_key(&m, INPUT_EVENT_KEYUP, MOUSE_LEFT);
-  ft_shortcut_draw(s, &m);
-  test_check_true(s->hud.taskbar[0][0] == item && !s->asks.count);
+  if (!same_draw) {
+    ft_shortcut_draw(s, &m);
+    test_check_true(s->hud.taskbar[0][0] == item && !s->asks.count);
+  }
 
-  // First draw after the drop: the item displaced the basic attack, even with a live target and chat editing.
+  // Whether the press follows the drop in this draw or the next, the item has already displaced the attack.
   ft_shortcut_key(&m, INPUT_EVENT_KEYDOWN, KEY_ENTER);
   ft_shortcut_key(&m, INPUT_EVENT_KEYUP, KEY_ENTER);
   ft_shortcut_key(&m, INPUT_EVENT_KEYDOWN, KEY_F1);
   ft_shortcut_draw(s, &m);
   FfInput wire = {0};
   ff_town_client_input(&s->seen, &s->asks, &wire, 1);
-  test_check_true(s->applets.typing && s->asks.count == 1 && wire.seq && wire.op == FF_REQ_USE && wire.a == 1);
+  test_check_true(s->applets.typing && s->hud.taskbar[0][0] == item && s->asks.count == 1 && wire.seq &&
+                  wire.op == FF_REQ_USE && wire.a == 1);
   test_check_true(s->interact.mode == FF_INTERACT_IDLE && s->play.cmd < 0 && s->play.request_slot < 0);
   s->seen.said.feed.ack = wire.seq;
   ff_town_client_input(&s->seen, &s->asks, &wire, 2);
@@ -103,4 +105,37 @@ void test_ff_taskbar_shortcuts(void) {
                   wire.c == ff_town_job_of_slot(1) && wire.c && !wire.d && s->items.items.bag.slots[1].count == 2);
   ecs_world_destroy(s->ecs);
   tctx_temp_allocator_end(ta);
+}
+
+// A stack dropped into the bank opens its quantity edit on release (WndBank.cpp:230–250; WndField.cpp:8515–8518).
+static void ft_shortcut_drop_edit(void) {
+  TempAllocator ta = tctx_temp_allocator_begin(NULL);
+  FlyffRuntime *s = ft_frame_runtime(&ta.allocator);
+  AppMemory m = {.canvas_width = 1024, .canvas_height = 768};
+  ff_item_ui_bank(&s->items, &s->applets, 1, true);
+  s->items.items.bag.slots[1] = (FfItemElem){.item = ff_item_id("II_GEN_FOO_INS_LOLLIPOP"), .count = 2};
+  ft_shortcut_point(&m, ff_item_cell(ff_item_bag_area(&s->applets), 1));
+  ft_shortcut_key(&m, INPUT_EVENT_KEYDOWN, MOUSE_LEFT);
+  ft_shortcut_draw(s, &m);
+  test_check_true(s->items.press_src == FF_ITEM_SRC_BAG && s->items.press_index == 1);
+  ft_shortcut_point(&m, ff_item_cell(ff_item_bank_area(&s->applets), 0));
+  ft_shortcut_key(&m, INPUT_EVENT_KEYUP, MOUSE_LEFT);
+  ft_shortcut_key(&m, INPUT_EVENT_KEYDOWN, KEY_BACKSPACE);
+  ft_shortcut_key(&m, INPUT_EVENT_KEYUP, KEY_BACKSPACE);
+  m.input_events.events[m.input_events.len++] = (AppInputEvent){.type = INPUT_EVENT_CHAR, .character.codepoint = '1'};
+  ft_shortcut_key(&m, INPUT_EVENT_KEYDOWN, KEY_ENTER);
+  ft_shortcut_key(&m, INPUT_EVENT_KEYUP, KEY_ENTER);
+  ft_shortcut_draw(s, &m);
+  FfInput wire = {0};
+  ff_town_client_input(&s->seen, &s->asks, &wire, 1);
+  test_check_true(ff_applet_find_open(&s->applets, FF_APP_TRADE_GOLD, NULL) < 0 && !s->applets.typing);
+  test_check_true(s->asks.count == 1 && wire.seq && wire.op == FF_REQ_BANK_PUT && wire.c == 1 && wire.d == 1);
+  tctx_temp_allocator_end(ta);
+}
+
+void test_ff_taskbar_shortcuts(void) {
+  if (!is_main_thread()) return;
+  ft_shortcut_rebind(false);
+  ft_shortcut_rebind(true);
+  ft_shortcut_drop_edit();
 }

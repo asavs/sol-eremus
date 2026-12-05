@@ -65,6 +65,10 @@ World input uses the host’s ordered key and button messages. For example, rele
 clicking an already selected mob to resume auto-attack; press W **after** the click to cancel it
 without losing the queued next target. Chat and PIN edits consume typed movement keys.
 Mob and item clicks sample the movement keys at the click, not at the end of the draw.
+An X press seen by a click or world step toggles walk mode once in prediction and on the
+server, even if released before the next network tick. A tap between passes does not toggle.
+PIN confirmation uses the text present when the OK button is released. F1–F9 poll one
+binding on the current taskbar page; a full down/up tap before that poll does not execute it.
 The host still supplies one pointer position and one motion delta per draw, not per-message
 coordinates or timestamps. RMB drag uses the logical button state rather than the host’s
 delayed release flag.

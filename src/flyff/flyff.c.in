@@ -183,7 +183,7 @@ void ff_play_frame(FlyffRuntime *s, AppMemory *memory) {
   }
   if (s->town.buff_request) {
     const FfNpc *buffer = &ff_npcs[s->town.buff_request - 1];
-    if (s->net) ff_town_ask(&s->asks, FF_REQ_NPC_BUFF, s->town.buff_request - 1, 0, 0, 0);
+    if (s->client) ff_town_ask(&s->asks, FF_REQ_NPC_BUFF, s->town.buff_request - 1, 0, 0, 0);
     else ff_buffs_npc(&s->build.buffs, &s->play, buffer->key, buffer->position, s->focus);
     s->town.buff_request = 0;
   }
