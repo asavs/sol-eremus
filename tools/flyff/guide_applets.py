@@ -138,10 +138,12 @@ def prepare_guide_applets(pack, selection, textures=None):
                 _need(plan and len(plan[0][0]) == 1, f"native window plate unavailable: {symbol}")
                 plate = index(plan[0][0][0])
         owned = 1 if symbol in ("APP_STATUS1", "APP_NAVIGATOR") else 0
+        # WndField.cpp:8435,13669 and WndMessageBox.cpp:202 add WBS_MODAL at InitDialog.
+        modal = "WBS_MODAL" in win["style"]["decodedFlags"] or symbol in ("APP_TRADE_GOLD", "APP_QUEITMWARNING", "APP_MESSAGEBOX")
         captions[ident] = _caption(ui, layout, win)
         rows.append("{" + ",".join([str(ident), str(ord(key) if key else 0), str(plate), str(w), str(h),
                                     str(x), str(y), str(w - l - r), str(h - t - b), str(owned),
-                                    _c(symbol), _c(captions[ident])]) + "},")
+                                    _c(symbol), _c(captions[ident]), str(int(modal))]) + "},")
         if symbol == "APP_MESSAGEBOX":
             # CWndMessageBox::OnInitialUpdate creates the text and MB_OK button inside the client, not in resdata.
             cw, ch = w - l - r, h - t - b

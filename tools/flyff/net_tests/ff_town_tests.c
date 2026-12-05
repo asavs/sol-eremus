@@ -23,6 +23,7 @@
 #include "flyff/media.h"
 #include "flyff/play_hud.h"
 #include "flyff/town_hud.h"
+#include "ff_world_message_tests.inc"
 #endif
 
 // An authored render primitive in each drawn model, including its world transform and cull state.
@@ -151,6 +152,7 @@ void test_ff_ground_pick_pose(void) {
 }
 
 #include "ff_cooked_pick_test.inc"
+#include "ff_interaction_message_tests.inc"
 
 #define FT_MAX 10
 #define FT_PACKETS 8192
@@ -167,6 +169,8 @@ typedef struct FtPacket {
 typedef struct FtClient {
   EcsWorld *w;
   NetcodeClient *cl;
+  FlyffRuntime *player;
+  AppMemory *frame;
   u32 conn, client_id;
   EcsEntity conn_entity;
   b32 up, joining;
@@ -204,12 +208,14 @@ typedef struct FtSim {
   u64 now, next_server, next_client, server_ticks;
   u32 latency_us, jitter_us, loss_ppm;
   b32 drop_snapshots, drop_inputs;
+  void (*observe_prediction)(EcsWorld *w);
   NetTick tick;
 } FtSim;
 
 hz_internal void ft_client_schedule(void *user, EcsWorld *w) {
-  UNUSED(user);
+  FtSim *s = user;
   ff_town_schedule(w, false);
+  if (s->observe_prediction) s->observe_prediction(w);
 }
 
 // a client of a profile (its guest key) on a ticket (its client id)
@@ -391,7 +397,10 @@ hz_internal void ft_client_frame(FtSim *s, u32 k) {
       c->input_tick = tick;
       ff_town_ask_send(&c->asks, ecs_component_get_mut(c->w, waiting, FfInput), 0);
     }
-    if (own && ff_town_read_avatar(c->cl, ecs_component_get(c->w, own, NetGhost)->id, &c->view)) {
+    if (c->player) {
+      ff_play_frame(c->player,c->frame);
+      c->frame->input_events.len = 0;
+    } else if (own && ff_town_read_avatar(c->cl, ecs_component_get(c->w, own, NetGhost)->id, &c->view)) {
       FfInput *in = ecs_component_get_mut(c->w, own, FfInput);
       const FfFeed *feed = &c->view.said.feed;
       // as ff_town_client: a revival stands the character where the server put it
@@ -11671,3 +11680,5 @@ void test_ff_town_reversed_box_prediction(void) {
   }
   lane_sync();
 }
+
+#include "ff_click_wire_tests.inc"

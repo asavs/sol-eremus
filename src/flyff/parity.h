@@ -141,7 +141,8 @@ static void ff_parity_items(FlyffRuntime *s, StringBuilder *b, f32 cw, f32 ch) {
   sb_append(b, "taskbar {\"slots\":{");
   for (i32 i = 0; i < 9; ++i) {
     sb_append_format(b, "%\"F%\":", fmt_cstr(i ? "," : ""), fmt_i32(i + 1));
-    if (u->taskbar[i]) sb_append_format(b, "\"item:%\"", fmt_cstr(ff_item_prop(u->taskbar[i])->symbol));
+    u32 item = s->hud.taskbar[s->hud.page][i];
+    if (item) sb_append_format(b, "\"item:%\"", fmt_cstr(ff_item_prop(item)->symbol));
     else sb_append(b, "null");
   }
   sb_append(b, "}}");

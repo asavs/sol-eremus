@@ -61,6 +61,21 @@ The optional test helper `tools.flyff.tests.rig_fixture.generate(new_pack_path)`
 
 ## Playable Flaris
 
+World input uses the host’s ordered key and button messages. For example, release W **before**
+clicking an already selected mob to resume auto-attack; press W **after** the click to cancel it
+without losing the queued next target. Chat and PIN edits consume typed movement keys.
+Mob and item clicks sample the movement keys at the click, not at the end of the draw.
+An X press seen by a click toggles walk mode before the next move; an ordinary X press
+seen by the periodic poll toggles after that move. Prediction and the server apply the
+accepted transition once. A tap between passes does not toggle.
+PIN confirmation uses the text present when the OK button is released. F1–F9 poll one
+binding on the page selected at that poll, including a page-arrow release in the same draw;
+a full down/up tap before the poll does not execute it. An open Start menu takes a row
+click before the inventory or another window underneath it.
+The host still supplies one pointer position and one motion delta per draw, not per-message
+coordinates or timestamps. RMB drag uses the logical button state rather than the host’s
+delayed release flag.
+
 Give `prepare` an additional private JSON profile with `--gameplay /private/gameplay.json`. It must contain exactly `movers` (an array of distinct server mover symbols), `sword` (the server item symbol of a level-one one-handed Vagrant sword) and `knuckle` (the server item symbol of a compatible Assist knuckle), and may list `items` (up to 16 distinct server item symbols whose single region-file OT_ITEM respawn row lies inside the window, e.g. `II_SYS_SYS_QUE_UNKLETTER`, `II_SYS_SYS_QUE_UNKID` and `II_SYS_SYS_QUE_YORN` for Mikyel's 2001/2002 and Loyah's `QUEST_NEWPETYORN`, whose rows lie in tile row 8: a window of `tile: [13,7]`, `tile_radius: 2` holds them, and the native-Z-2560 window edge the stride tests walk against, with Flaris's start, revival and mover groups unchanged). Each listed item must have exactly one row in the window. The existing selection must identify the real Flaris world, a bounded window containing its native start and revival point, the modular player, and the status, navigator and taskbar windows. The loader checks the pack's references; unsupported AI, weapons or required animations fail preparation instead of falling back. Neither selection file is modified.
 
 **Static-object click surfaces:** A fresh playable prepare with the US15 v3 pack needs the original `mdlObj.inc`: its model bindings omit `m_bPick`. Set `FLYFF_MODEL_REGISTRY` to an absolute private path (also for `parity/branch.py`). Use the loose file from the authorized client inputs or the byte-identical `Server/Resource/mdlObj.inc` from the pinned server checkout. For that checkout, this extracts the exact Git bytes without checkout-time line-ending conversion:
