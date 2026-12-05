@@ -12285,7 +12285,6 @@ typedef struct FvChain {
   CString npc[4];   // BFTRN's begin and end, then each later stage's end; a stage begins where the one before ended
   CString wing;     // TRN2's named wing, used from TRN3's begin NPC
   v3 land;
-  b32 real_last;    // TRN3's target is in the prepared spawns; else its kill counter is seeded as the oracle's was
   i32 job;
   CString symbol;
   i32 sp, penya, max_mp, max_fp, fp_sta20, core; // core: CalcDefenseCore at STA 20, level 15
@@ -12295,13 +12294,6 @@ typedef struct FvChain {
   CString roster;
   u32 guest;
 } FvChain;
-
-// main lane: the quest row's first kill counter set to n
-hz_internal void fv_seed_kills(FtSim *s, u32 quest, i16 n) {
-  FfQuestLog *l = ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfQuestLog);
-  for (u32 i = 0; i < l->count; ++i)
-    if (l->id[i] == quest) l->kills0[i] = n;
-}
 
 // main lane, setup: the oracle's level-15 Vagrant before the final hand-in: 19 / 21 / 20 / 28 with no GP, full pools of
 // 328 / 106 / 53, attack mode over and the recovery clock held
@@ -12350,8 +12342,8 @@ hz_internal void fv_first_job(const FvChain *v) {
     kill = first ? fj_spec(first->kill_npc[0]) : -1;
     last = final ? fj_spec(final->kill_npc[0]) : -1;
     stone = cstr_equal(ff_mob_specs[0].name, "Small Aibatt") ? 0 : -1;
-    // the profile must hold BFTRN's target, the Small Aibatt, TRN3's target when real_last, and the four NPCs' tiles
-    ready = kill >= 0 && stone >= 0 && (last >= 0 || !v->real_last);
+    // the profile must hold BFTRN's target, the Small Aibatt, TRN3's target, and the four NPCs' tiles
+    ready = kill >= 0 && stone >= 0 && last >= 0;
     for (u32 n = 0; n < 4; ++n) ready = ready && ft_npc(v->npc[n]) >= 0;
     test_check_true(ready);
   }
@@ -12452,8 +12444,11 @@ hz_internal void fv_first_job(const FvChain *v) {
   test_check_true(fj_quest(s, 0, FF_REQ_QUEST_BEGIN, v->npc[2], q[3]) == 0);
   fv_wing(s, ff_item_id(v->wing), v->land);
   test_check_true(fj_quest(s, 0, FF_REQ_QUEST_END, v->npc[3], q[3]) == FF_TID_QUEST_CONDITION);
-  if (v->real_last) fo_kill(s, 0, last, label, &before);
-  else if (is_main_thread()) fv_seed_kills(s, q[3], 1);
+  if (is_main_thread()) test_check_true(fo_kills(ft_log(s, 0), q[3], 0) == 0);
+  lane_sync();
+  // TRN3's one kill of its spawned target, counted from the server's own death of it
+  fo_kill(s, 0, last, label, &before);
+  if (is_main_thread()) test_check_true(fo_kills(ft_log(s, 0), q[3], 0) == 1);
   lane_sync();
   // setup: the label taken out, which SetEndCondItem needs
   if (is_main_thread()) {
@@ -12584,13 +12579,13 @@ hz_internal void fv_first_job(const FvChain *v) {
 // Saint Morning Blinkwing, and Seido before Lopaze, whose masa_lopaze_8 (NpcScript.cpp:11784-11796) is ChangeJob(4) +
 // InitStat: +90 SP, +1500 Penya, RECCURENCE, BULLHAMS, REF_HOLD and ACTIVITION; the Magician row (propJob.inc:7: HP 1.4,
 // MP 1.7, FP 0.3, DEF 1.2) gives 284 / 302 / 40, and a Seal wand (Magician, INT) (15 - 10) x 6.0 + 15 x 1.2 = 48
-// (oracle post15.job.magician.final-handoff). Seido's attack clip does not convert (Mvr_Hoppre_atk1.ani's joints differ
-// from mvr_Hoppre.chr), so no profile spawns it and its kill counter is seeded at 1 as the oracle's hand-in seeded it
+// (oracle post15.job.magician.final-handoff). Seido spawns on tile [16, 6] at the pack's region (8622, 100, 3558),
+// where the oracle's SetEndCondKillNPC names (8622, 3549)
 void test_ff_town_magician_job(void) {
   static const FvChain v = {
     .quest = {"QUEST_VOCMAG_BFTRN", "QUEST_VOCMAG_TRN1", "QUEST_VOCMAG_TRN2", "QUEST_VOCMAG_TRN3"}, .first_id = 159,
     .npc = {"MaSa_Wingyei", "MaSa_Hee", "MaFl_Hastan", "MaSa_Lopaze"},
-    .wing = "II_SYS_BLI_BLI_SAINTMORNING", .land = {8321.0f, 100.0f, -3720.0f}, .real_last = false,
+    .wing = "II_SYS_BLI_BLI_SAINTMORNING", .land = {8321.0f, 100.0f, -3720.0f},
     .job = FF_JOB_MAGICIAN, .symbol = "JOB_MAGICIAN", .sp = 90, .penya = 1500, .max_mp = 302, .max_fp = 40,
     .fp_sta20 = 51, .core = 17,
     .rewards = {"II_SYS_SYS_SCR_RECCURENCE", "II_CHR_FOO_COO_BULLHAMS", "II_CHR_REF_REF_HOLD", "II_CHR_SYS_SCR_ACTIVITION"},
@@ -12609,7 +12604,7 @@ void test_ff_town_acrobat_job(void) {
   static const FvChain v = {
     .quest = {"QUEST_VOCACR_BFTRN", "QUEST_VOCACR_TRN1", "QUEST_VOCACR_TRN2", "QUEST_VOCACR_TRN3"}, .first_id = 53,
     .npc = {"MaDa_Hent", "MaDa_Pyre", "MaFl_Tucani", "MaDa_Tailer"},
-    .wing = "II_SYS_BLI_BLI_DARKON", .land = {3896.0f, 59.0f, -4378.0f}, .real_last = true,
+    .wing = "II_SYS_BLI_BLI_DARKON", .land = {3896.0f, 59.0f, -4378.0f},
     .job = FF_JOB_ACROBAT, .symbol = "JOB_ACROBAT", .sp = 50, .penya = 0, .max_mp = 104, .max_fp = 67,
     .fp_sta20 = 85, .core = 18,
     .rewards = {"II_SYS_SYS_SCR_RECCURENCE", "II_CHR_FOO_COO_BULLHAMS", "II_CHR_POT_DRI_VITALX", "II_CHR_SYS_SCR_ACTIVITION"},
