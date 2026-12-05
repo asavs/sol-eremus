@@ -27,7 +27,7 @@ static void ff_ui_key_focus(FlyffRuntime *s, f32 x, f32 y, FfKeyOwner owner) {
   if (a->chat_return) return;
   if (owner == FF_KEY_MODAL && (top < 0 || ff_applet_windows[top].id != a->focus)) return;
   if (top >= 0) ff_applet_raise(a, top);
-  a->focus = top >= 0 ? ff_applet_windows[top].id : -1;
+  ff_applet_focus(a, top >= 0 ? ff_applet_windows[top].id : -1);
   a->typing = a->focus == 1014 && ff_applet_inside(ff_applet_chat_entry(a, ff_applet_frame(a, top)), x, y);
   if (a->focus == FF_APP_CONFIRM_BANK && ff_item_hit(a, a->focus, "WIDC_EDIT1", x, y))
     ff_item_ui_type(&s->items, a);
@@ -81,7 +81,7 @@ static b32 ff_ui_pointer_button(FlyffRuntime *s, b32 down, f32 w, f32 h) {
   FfItemUi *u = &s->items;
   i32 window = 0, control = ff_ui_control_at(s, &window, w, h);
   if (down) {
-    u->pushed_window = window;
+    s->applets.pushed_window = control && window == s->applets.focus ? window : 0;
     u->pushed_control = control;
     if (control) {
       ++u->used_down;
@@ -90,8 +90,9 @@ static b32 ff_ui_pointer_button(FlyffRuntime *s, b32 down, f32 w, f32 h) {
     return control != 0;
   }
   if (!u->pushed_control) return false;
-  b32 clicked = control == u->pushed_control && window == u->pushed_window;
+  b32 clicked = control == u->pushed_control && window == s->applets.pushed_window;
   u->pushed_control = 0;
+  s->applets.pushed_window = 0;
   ++u->used_up;
   if (!clicked) return true;
   FfApplets *a = &s->applets;

@@ -54,7 +54,7 @@ enum { FF_APPLET_LINES = 64, FF_APPLET_HISTORY = 8, FF_APPLET_Z = 400 };
 
 typedef struct {
   u32 open, shortcut_keys;
-  i32 order[FF_APPLET_WINDOW_COUNT], depth, focus;
+  i32 order[FF_APPLET_WINDOW_COUNT], depth, focus, pushed_window;
   i32 chat_return;
   f32 pos[FF_APPLET_WINDOW_COUNT][2];
   i32 menu, menu_hover, drag, event;
@@ -181,10 +181,15 @@ static void ff_applets_line(FfApplets *a, const char *text, u32 color) {
   a->lines[slot].color = color;
 }
 
+static void ff_applet_focus(FfApplets *a, i32 id) {
+  if (id != a->focus) a->pushed_window = 0;
+  a->focus = id;
+}
+
 static b32 ff_applets_open(FfApplets *a, i32 id) {
   i32 slot = ff_applet_slot(id);
   if (slot < 0) return false;
-  a->focus = id;
+  ff_applet_focus(a, id);
   if (ff_applet_is_open(a, slot)) { ff_applet_raise(a, slot); return true; }
   a->open |= 1u << slot;
   ff_applet_raise(a, slot);
@@ -201,7 +206,7 @@ static void ff_applets_close(FfApplets *a, i32 id) {
     --a->depth;
     break;
   }
-  if (a->focus == id) a->focus = a->depth ? ff_applet_windows[a->order[a->depth - 1]].id : -1;
+  if (a->focus == id) ff_applet_focus(a, a->depth ? ff_applet_windows[a->order[a->depth - 1]].id : -1);
   if (a->drag == id) a->drag = 0;
   if (id == 1014) { a->typing = false; a->chat[0] = 0; }
   if (id == 1014 || id == a->chat_return) a->chat_return = 0;
@@ -285,7 +290,7 @@ static void ff_applet_chat_key(FfApplets *a, u32 key) {
   } else if (key == KEY_ESCAPE || key == KEY_ENTER) {
     if (key == KEY_ENTER) ff_applet_submit(a, a->chat);
     a->typing = false;
-    a->focus = -1;
+    ff_applet_focus(a, -1);
     a->chat[0] = 0;
   } else if (key == KEY_UP && a->history_count) {
     a->history_at = a->history_at ? a->history_at - 1 : a->history_count - 1;
@@ -352,7 +357,7 @@ static b32 ff_applets_input(FfApplets *a, const FfAppletView *v, const InputSyst
   }
   if (top < 0) { a->drag = 0; return false; }
   if (in->buttons[MOUSE_LEFT].pressed_this_frame) {
-    a->focus = ff_applet_windows[top].id;
+    ff_applet_focus(a, ff_applet_windows[top].id);
     ff_applet_raise(a, top);
     FfAppletRect f = ff_applet_frame(a, top);
     if (ff_applet_inside(ff_applet_close_rect(f), a->mouse[0], a->mouse[1])) {

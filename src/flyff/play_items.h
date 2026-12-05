@@ -62,7 +62,7 @@ typedef struct {
   b32 gold_deposit;        // the Penya prompt puts into the bank, else takes out
   i32 shop_npc, shop_tab, scroll, shop_scroll, bank_scroll;
   b32 typing;
-  i32 pushed_window, pushed_control;
+  i32 pushed_control;
   u32 used_down, used_up;
   i32 press_src, press_index;
   f32 press_at[2];

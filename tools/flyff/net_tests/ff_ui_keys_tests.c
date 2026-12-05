@@ -60,6 +60,11 @@ void test_ff_pin_pointer_order(void) {
       test_check_true(s->asks.count == 1 && wire.action.count == 1 && wire.op == FF_REQ_BANK_OPEN);
       test_check_true(wire.a == 0 && wire.b == 1234 && wire.seq == s->items.pin_pending);
     }
+    m.input_events.len = 0;
+    ff_play_frame(s, &m);
+    test_check_true(!s->input.buttons[MOUSE_LEFT].is_pressed &&
+                    !s->input.buttons[MOUSE_LEFT].released_this_frame && s->asks.count == (u32)order);
+    test_check_true((ff_applet_find_open(&s->applets, FF_APP_MESSAGEBOX, NULL) >= 0) == !order);
   }
   FlyffRuntime *s = ft_frame_runtime(&ta.allocator);
   AppMemory m = {.canvas_width = 1024, .canvas_height = 768};
@@ -76,6 +81,50 @@ void test_ff_pin_pointer_order(void) {
   ft_ui_char(&m, '5');
   ff_play_frame(s, &m);
   test_check_true(s->applets.focus == FF_APP_BANK_PASSWORD && cstr_equal(s->items.pin[0], "5"));
+  for (i32 vanish = 0; vanish < 2; ++vanish) {
+    s = ft_frame_runtime(&ta.allocator);
+    m = (AppMemory){.canvas_width = 1024, .canvas_height = 768};
+    ff_item_ui_pin_prompt(&s->items, &s->applets);
+    change = ff_item_control(&s->applets, FF_APP_CONFIRM_BANK, "WIDC_CHANGE_PASS");
+    m.input_events.mouse_x = (f32)(change.x + change.w / 2);
+    m.input_events.mouse_y = (f32)(change.y + change.h / 2);
+    ft_ui_key(&m, INPUT_EVENT_KEYDOWN, MOUSE_LEFT);
+    ff_play_frame(s, &m);
+    m.input_events.len = 0;
+    if (vanish) ff_applets_close(&s->applets, FF_APP_CONFIRM_BANK);
+    ft_ui_key(&m, INPUT_EVENT_KEYDOWN, KEY_ENTER);
+    ff_play_frame(s, &m);
+    test_check_true(s->applets.typing && s->applets.focus == 1014);
+    m.input_events.len = 0;
+    ft_ui_key(&m, INPUT_EVENT_KEYUP, MOUSE_LEFT);
+    ff_play_frame(s, &m);
+    test_check_true(s->applets.typing && s->applets.focus == 1014);
+    test_check_true(ff_applet_find_open(&s->applets, FF_APP_BANK_PASSWORD, NULL) < 0);
+    test_check_true(!s->asks.count);
+  }
+  s = ft_frame_runtime(&ta.allocator);
+  m = (AppMemory){.canvas_width = 1024, .canvas_height = 768};
+  ff_applets_open(&s->applets, FF_APP_INVENTORY);
+  FfAppletRect inv;
+  test_check_true(ff_applet_find_open(&s->applets, FF_APP_INVENTORY, &inv) >= 0);
+  FfAppletRect close = ff_applet_close_rect(inv);
+  m.input_events.mouse_x = (f32)(close.x + close.w / 2);
+  m.input_events.mouse_y = (f32)(close.y + close.h / 2);
+  ft_ui_key(&m, INPUT_EVENT_KEYDOWN, MOUSE_LEFT);
+  ff_play_frame(s, &m);
+  for (i32 i = 0; i < 2; ++i) {
+    m.input_events.len = 0;
+    ft_ui_key(&m, INPUT_EVENT_KEYDOWN, KEY_I);
+    ff_play_frame(s, &m);
+    test_check_true((ff_applet_find_open(&s->applets, FF_APP_INVENTORY, NULL) >= 0) == (i != 0));
+    m.input_events.len = 0;
+    ft_ui_key(&m, INPUT_EVENT_KEYUP, KEY_I);
+    ff_play_frame(s, &m);
+  }
+  m.input_events.len = 0;
+  ft_ui_key(&m, INPUT_EVENT_KEYUP, MOUSE_LEFT);
+  ff_play_frame(s, &m);
+  test_check_true(ff_applet_find_open(&s->applets, FF_APP_INVENTORY, NULL) >= 0);
   tctx_temp_allocator_end(ta);
 }
 
