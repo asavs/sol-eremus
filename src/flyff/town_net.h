@@ -251,8 +251,7 @@ typedef struct FfGround {
   EcsEntity owner; // m_idOwn: the avatar that takes it first, 0 none
   b32 mob;         // m_bDropMob: a death dropped it, so a party shares it (MoverEquip.cpp:2316; MoverActEvent.cpp:2501)
   v3 pos;
-  u32 drop_tick; // the server tick it fell
-  f32 expires;
+  u32 drop_tick; // the server tick it fell; it lies FF_TOWN_DROP_TICKS more
 } FfGround;
 
 // results land here as state: the newest FF_TOWN_FEED entries; a client shows what advanced seq

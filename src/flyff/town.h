@@ -36,7 +36,7 @@ _Static_assert(NETCODE_PLAYER_ID_MAX == 64 && FF_TOWN_BAG == 42 && FF_TOWN_PARTS
 #define FF_TOWN_MENU_RANGE_SQ 1024.0f // MAX_LEN_MOVER_MENU (npchecker.h:4), squared metres
 #define FF_TOWN_PIN_TICKS 60u // approved departure: one bank PIN compared a second (60 sim ticks) per character
 #define FF_TOWN_IGNORED 0xffffffffu // a request the server takes without acting on it or answering
-#define FF_TOWN_DROP_SECONDS 180.0f
+#define FF_TOWN_DROP_TICKS 10800u // CItem::Process: MIN(3) on the ground at 60 ticks a second (Item.cpp:550-555)
 #define FF_TOWN_TUTORIAL_MAX 16 // the last chapter (nLevel) of the client's Guide.inc; S300 needs 16 (quests.h)
 #define FF_TOWN_ATTACK_PROCESSES 150 // IsAttackMode: m_nAtkCnt under SEC1 * 10 (__RECOVERY10, Mover.cpp:9227-9233)
 #define FF_TOWN_PROCESS 4 // ticks a world process spans: ProcessAI once, ProcessAction four times (Mover.cpp:3813-3819)
@@ -475,24 +475,29 @@ static b32 ff_town_roster_read(FfRoster *r, Allocator *a) {
   return false;
 }
 
-// server: NPCs an event stands in the town beside its own (CreateObj), each with its character key and menus (AddMenu),
-// answering at FF_NPC_COUNT + its index
-enum { FF_TOWN_EVENT_NPCS = 8, FF_TOWN_EVENT_MENUS = 4 };
+// server: NPCs an event stands in the town beside its own (CreateObj), each of a character.inc key, answering at
+// FF_NPC_COUNT + its index
+enum { FF_TOWN_EVENT_NPCS = 8 };
 ECS_COMPONENT_TYPEDEF(FfTownEventNpcs);
 typedef struct FfTownEventNpcs {
-  CString key[FF_TOWN_EVENT_NPCS];
+  u32 character[FF_TOWN_EVENT_NPCS]; // ff_npc_characters
   v3 position[FF_TOWN_EVENT_NPCS];
-  u32 menu[FF_TOWN_EVENT_NPCS][FF_TOWN_EVENT_MENUS], menu_count[FF_TOWN_EVENT_NPCS];
   u32 count;
 } FfTownEventNpcs;
 
-static b32 ff_town_event_npc(EcsWorld *w, CString key, v3 at, const u32 *menus, u32 menu_count) {
+// an NPC the world adds outside the region files, as CMover::DoUseItem's MaFl_InstantBank (MoverSkill.cpp:2663-2673):
+// CNpcChecker files it under its character's menus and no others (npchecker.cpp:18-34); a key character.inc lacks is
+// refused
+static b32 ff_town_event_npc(EcsWorld *w, CString key, v3 at) {
   FfTownEventNpcs *e = ecs_resource_get_mut(w, FfTownEventNpcs);
-  if (!e || e->count == FF_TOWN_EVENT_NPCS || menu_count > FF_TOWN_EVENT_MENUS) return false;
-  u32 k = e->count++;
-  e->key[k] = key, e->position[k] = at, e->menu_count[k] = menu_count;
-  mem_cpy(e->menu[k], menus, menu_count * sizeof *menus);
-  return true;
+  if (!e || e->count == FF_TOWN_EVENT_NPCS) return false;
+  for (u32 c = 0; c < FF_NPC_CHARACTER_COUNT; ++c) {
+    if (!cstr_equal(ff_npc_characters[c].key, key)) continue;
+    e->character[e->count] = c, e->position[e->count] = at;
+    ++e->count;
+    return true;
+  }
+  return false;
 }
 
 // server: the netcode the tick reports views to
@@ -950,6 +955,8 @@ static void ff_town_gold_pick(i32 *penya, i32 amount) { *penya = (i32)MIN((i64)*
 #define FF_TOWN_LOOT_TICKS 420u // IsLoot: SEC(7) after it fell anyone may take another's drop (MoverActEvent.cpp:2234)
 // IsLoot's age on whole ticks, unsigned, so neither a long-running tick count nor its wrap moves the boundary
 static b32 ff_town_loot_locked(u32 tick, u32 drop_tick) { return tick - drop_tick < FF_TOWN_LOOT_TICKS; }
+// CItem::Process deletes strictly past MIN(3); elapsed whole ticks stay exact at any uptime
+static b32 ff_town_ground_expired(u32 tick, u32 drop_tick) { return tick - drop_tick > FF_TOWN_DROP_TICKS; }
 
 typedef struct {
   EcsEntity avatar;
@@ -1101,7 +1108,7 @@ static u32 ff_town_drop_at(FfTownCtx *x, FfGround g, b32 scatter, u32 *at) {
   }
   f32 land;
   if (flyff_world_land_height(g.pos.x, g.pos.z, &land) && g.pos.y < land) g.pos.y = land;
-  g.drop_tick = (u32)x->tick, g.expires = x->now + FF_TOWN_DROP_SECONDS;
+  g.drop_tick = (u32)x->tick;
   ff_town_ground_add(x->world, x->ground, slot, g);
   if (at) *at = slot;
   return g.serial;
@@ -1219,7 +1226,8 @@ static b32 ff_town_npc_close(EcsWorld *w, u32 npc, u32 menu, v3 at) {
     const FfTownEventNpcs *e = w ? ecs_resource_get(w, FfTownEventNpcs) : NULL;
     u32 k = npc - FF_NPC_COUNT;
     if (!e || k >= e->count) return false;
-    for (u32 m = 0; m < e->menu_count[k] && !offers; ++m) offers = e->menu[k][m] == menu;
+    const FfNpcCharacter *c = &ff_npc_characters[e->character[k]];
+    for (u32 m = 0; m < c->menu_count && !offers; ++m) offers = ff_npc_character_menus[c->first_menu + m] == menu;
     position = e->position[k];
   }
   return offers && v3_distancesq(position, at) < FF_TOWN_MENU_RANGE_SQ;
@@ -1227,7 +1235,8 @@ static b32 ff_town_npc_close(EcsWorld *w, u32 npc, u32 menu, v3 at) {
 
 // the character key of an NPC ff_town_npc_close found
 static CString ff_town_npc_key(EcsWorld *w, u32 npc) {
-  return npc < FF_NPC_COUNT ? ff_npcs[npc].key : ecs_resource_get(w, FfTownEventNpcs)->key[npc - FF_NPC_COUNT];
+  if (npc < FF_NPC_COUNT) return ff_npcs[npc].key;
+  return ff_npc_characters[ecs_resource_get(w, FfTownEventNpcs)->character[npc - FF_NPC_COUNT]].key;
 }
 
 static b32 ff_town_quest_offered(u32 npc, u32 quest) {
@@ -2248,7 +2257,7 @@ static u32 ff_town_pickup(FfTownCtx *x, u32 serial) {
     EcsEntity e = x->ground->entity.items[i];
     FfGround *g = e ? ecs_component_get_mut(x->world, e, FfGround) : NULL;
     if (!g || g->serial != serial) continue;
-    if (g->expires < x->now) return FF_TID_INVALID;
+    if (ff_town_ground_expired((u32)x->tick, g->drop_tick)) return FF_TID_INVALID;
     // the mover reaches the CItem as it reaches any object (IsRangeObj, Obj.cpp:794-815) at the item's mesh radius, from
     // where the server put it: the client draws it there and asks from the same reach (ff_play_coin_in_range)
     f32 radius = g->item ? ff_equipment_ground_radius(g->item) : ff_equipment_gold_radius(g->amount);
@@ -2602,10 +2611,10 @@ ecs_system(ff_town_mobs, EcsInOut(FfMob), EcsInOut(FfMobBrain), EcsResInOut(FfTo
 // server: a CItem past its MIN(3) leaves the ground (CItem::Process, Item.cpp:553) before any pickup is weighed
 ecs_system(ff_town_ground, EcsResInOut(FfTownGround), EcsResIn(NetSimTime), ecs_deps(EcsExternIn(FfGround))) {
   FfTownGround *ground = ecs_sys_get_resource_mut(FfTownGround);
-  f32 now = (f32)net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step) / 60.0f;
+  u32 tick = (u32)net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step);
   for (u32 i = 0; i < ground->entity.len; ++i) {
     const FfGround *g = ground->entity.items[i] ? ecs_component_get(it->world, ground->entity.items[i], FfGround) : NULL;
-    if (!g || g->expires >= now) continue;
+    if (!g || !ff_town_ground_expired(tick, g->drop_tick)) continue;
     ecs_entity_destroy(it->world, ground->entity.items[i]);
     ground->entity.items[i] = 0;
   }

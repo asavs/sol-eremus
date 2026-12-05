@@ -7,7 +7,7 @@ void test_ff_target_click_controls(void) {
   FfDraw draw = {.entity=ecs_entity_create(ecs)};
   FfModelInstance model = {.count=1,.draws=&draw};
   FfPlayMob mob = {.model=model,.spec=&ff_mob_specs[0],.serial=17,.hp=1,.state=FF_MOB_IDLE};
-  FfPlayCoin coin = {.model=model,.serial=23,.amount=1,.expires=60};
+  FfPlayCoin coin = {.model=model,.serial=23,.amount=1,.ticks=3600};
   FfPlay p = {.remote=true,.hp=1,.target=0,.request_slot=-1,.cmd_target=-1,.count=1,.mobs=&mob,.coins=&coin};
   FfInteraction i = {0};
   FfMotion m = ff_motion_start(V3_ZERO,0);

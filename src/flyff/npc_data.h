@@ -14,6 +14,8 @@ typedef struct {
   i32 script;
   u32 source_quests;
 } FfNpc;
+// a character.inc key and its menus, as CNpcChecker files any NPC of it the world adds
+typedef struct { CString key; u32 first_menu, menu_count; } FfNpcCharacter;
 typedef struct { CString name; u32 first_fn, fn_count; } FfNpcScript;
 typedef struct { u32 key, first_op, op_count; CString needs; } FfNpcFn;
 typedef struct { i32 op, a, b; } FfNpcOp;

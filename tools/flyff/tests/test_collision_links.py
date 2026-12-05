@@ -93,11 +93,11 @@ class LinkOrderTests(unittest.TestCase):
         self.assertEqual(result, [(4, 1, .5), (4, 0, -1), (4, 0, -1)])
 
     def test_reversed_box_misses_on_the_client_and_hits_on_the_server(self):
-        # Neuz's IsTouchAABB_Line meets no reversed box (xUtil3D.cpp:127-202); WORLDSERVER's IntrSegment3Box3_Test takes
-        # absolute half-extents (WORLDSERVER/VersionCommon.h:22-26, Obj.cpp:152, xUtil3D.cpp:305-398). The reversed head
-        # keeps its link place: the server's drop stops on its plate at 4, the client's passes to the next node, whose
-        # first listed face met is its box's bottom at 6 (WorldIntersect.cpp:283-320; Object3D.cpp:2042-2054), and only
-        # the server's line from 5 m meets the plate
+        # Neuz's IsTouchAABB_Line meets no box reversed on two axes (xUtil3D.cpp:127-202); WORLDSERVER's
+        # IntrSegment3Box3_Test takes absolute half-extents (WORLDSERVER/VersionCommon.h:22-26, Obj.cpp:152,
+        # xUtil3D.cpp:305-398). The reversed head keeps its link place: the server's drop stops on its plate at 4, the
+        # client's passes to the next node, whose first listed face met is its box's bottom at 6
+        # (WorldIntersect.cpp:283-320; Object3D.cpp:2042-2054), and only the server's line from 5 m meets the plate
         result = self.contacts((33, 33), ("reversed", 33, 33, 3), ("miss", 33, 33, 3), probe="collision_side_probe.c")
         self.assertEqual(result, [(1, 6, 0, -1), (1, 6, 0, -1), (1, 4, 1, .2)])
         # behind an ordinary head the reversed node is never reached by either drop
