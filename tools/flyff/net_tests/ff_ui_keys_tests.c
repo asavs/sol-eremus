@@ -155,5 +155,13 @@ void test_ff_ui_window_keys(void) {
   ft_ui_draw(s, &m);
   test_check_true(!s->applets.typing && cstr_equal(s->applets.submitted, "w"));
   test_check_true(s->applets.focus == FF_APP_MESSAGEBOX && !s->keys.down[KEY_D]);
+  ff_applets_close(&s->applets, FF_APP_MESSAGEBOX);
+  ff_item_open_centered(&s->applets, FF_APP_TRADE_GOLD);
+  ff_item_ui_type(&s->items, &s->applets);
+  s->input.mouse_pos = (v2){(f32)(inventory.x + 20), (f32)(inventory.y + 20)};
+  s->input.buttons[MOUSE_LEFT].pressed_this_frame = true;
+  ff_item_ui_frame(&s->items, &s->applets, &s->play, &s->hud, NULL, &s->input, 1024, 768, 0, 1,
+                   true, false, false, true);
+  test_check_true(s->applets.focus == FF_APP_TRADE_GOLD);
   tctx_temp_allocator_end(ta);
 }

@@ -104,6 +104,10 @@ static FfAppletRect ff_applet_close_rect(FfAppletRect w) {
 }
 
 static i32 ff_applet_top(const FfApplets *a, f32 x, f32 y) {
+  // WndBase.cpp:963–68 keeps pointer focus within the current modal, including the late window-control pass.
+  i32 focus = ff_applet_slot(a->focus);
+  if (focus >= 0 && ff_applet_is_open(a, focus) && (ff_applet_windows[focus].modal || a->chat_return))
+    return ff_applet_inside(ff_applet_frame(a, focus), x, y) ? focus : -1;
   for (i32 i = a->depth - 1; i >= 0; --i)
     if (ff_applet_inside(ff_applet_frame(a, a->order[i]), x, y)) return a->order[i];
   return -1;
