@@ -10,7 +10,7 @@ from tools.flyff.play_data import SCHEMA, _emit
 
 ROOT = Path(__file__).resolve().parents[3]
 SKILL_COLUMNS = ["dwItemKind1", "dwItemKind2", "dwItemJob", "dwReqDisLV", "ExpertMax", "dwExpertLV", "dwSubDefine",
-                 "dwReSkill1", "dwReSkillLevel1", "dwReSkill2", "dwReSkillLevel2", "szName", "dwComboStyle"]
+                 "dwReSkill1", "dwReSkillLevel1", "dwReSkill2", "dwReSkillLevel2", "szName", "dwComboStyle", "dwHanded"]
 RANK_COLUMNS = ["dwName", "dwSkillLvl", "dwDestParam1", "dwDestParam2", "nAdjParamVal1", "nAdjParamVal2"]
 BUFFS = [("SI_ASS_HEAL_PATIENCE", 46, "DST_HP_MAX", 80), ("SI_ASS_CHEER_QUICKSTEP", 114, "DST_SPEED", 16),
          ("SI_ASS_CHEER_HASTE", 20, "DST_ATTACKSPEED", 240), ("SI_ASS_CHEER_CATSREFLEX", 115, "DST_BLOCK_MELEE", 4),
@@ -28,7 +28,8 @@ class BuildPack:
         def skill(symbol, ident, kind, job, req, prev=None, sub=0, ref=None, combo=None):
             skills.append({"key": {"domain": "skill", "id": ident, "symbol": symbol},
                            "values": [kind, job, job, req, 10 if kind == "JTYPE_BASE" else 20, 1, sub,
-                                      prev, 3 if prev else None, None, None, f"IDS_PROPSKILL_TXT_{ident:06d}", combo],
+                                      prev, 3 if prev else None, None, None, f"IDS_PROPSKILL_TXT_{ident:06d}", combo,
+                                      "HD_ONE" if combo else None],
                            "references": {"dwSubDefine": {"domain": "skillRank", "id": ref}} if ref else {}})
             names.setdefault(f"IDS_PROPSKILL_TXT_{ident:06d}", symbol.split("_")[-1].title())
 
@@ -64,6 +65,7 @@ class BuildPack:
             ("server", "propSkillAdd.csv"): table("skillRanks", {"columns": RANK_COLUMNS, "records": ranks}),
             ("server", "character.inc"): table("characters", {"tokens": tokens}),
             ("client", "defineNeuz.h"): table("definitions", {"symbols": {"MMI_NPC_BUFF": 74}}),
+            ("server", "defineItemkind.h"): table("definitions", {"symbols": {"HD_ONE": 1, "HD_TWO": 2}}),
             ("server", "propSkill.txt.txt"): table("locale", {"strings": names}),
             ("client", "defineText.h"): table("definitions", {"symbols": {"TID_GAME_NPCBUFF_LEVELLIMIT": 3573,
                                                                           "TID_GAME_NPCBUFF_FAILED": 3500,
@@ -73,7 +75,8 @@ class BuildPack:
                                                                           "TID_PK_BLINK_LIMIT": 1606,
                                                                           "TID_GAME_LIMITHP": 1601,
                                                                           "TID_GAME_LIMITMP": 1602,
-                                                                          "TID_GAME_LIMITFP": 1603}}),
+                                                                          "TID_GAME_LIMITFP": 1603,
+                                                                          "TID_GAME_WRONGITEM": 245}}),
             ("client", "textClient.inc"): table("resourceDeclarations", {"tokens": [
                 "TID_GAME_NPCBUFF_FAILED", "0xffffffff", "{", "IDS_TEXTCLIENT_INC_003500", "}",
                 "TID_GAME_NPCBUFF_LEVELLIMIT", "0xffffffff", "{", "IDS_TEXTCLIENT_INC_003573", "}",
@@ -83,7 +86,8 @@ class BuildPack:
                 "TID_PK_BLINK_LIMIT", "0xffff0000", "{", "IDS_TEXTCLIENT_INC_001606", "}",
                 "TID_GAME_LIMITHP", "0xffff0000", "{", "IDS_TEXTCLIENT_INC_001601", "}",
                 "TID_GAME_LIMITMP", "0xffff0000", "{", "IDS_TEXTCLIENT_INC_001602", "}",
-                "TID_GAME_LIMITFP", "0xffff0000", "{", "IDS_TEXTCLIENT_INC_001603", "}"]}),
+                "TID_GAME_LIMITFP", "0xffff0000", "{", "IDS_TEXTCLIENT_INC_001603", "}",
+                "TID_GAME_WRONGITEM", "0xffff0000", "{", "IDS_TEXTCLIENT_INC_000245", "}"]}),
             ("client", "textClient.txt.txt"): table("locale", {"strings": {
                 "IDS_TEXTCLIENT_INC_003500": "You cannot use %s right now.",
                 "IDS_TEXTCLIENT_INC_003573": "Only level %s~%s character can get buffs.",
@@ -93,7 +97,8 @@ class BuildPack:
                 "IDS_TEXTCLIENT_INC_001606": "Cannot be used while casting.",
                 "IDS_TEXTCLIENT_INC_001601": "HP is near its limit.",
                 "IDS_TEXTCLIENT_INC_001602": "MP is near its limit.",
-                "IDS_TEXTCLIENT_INC_001603": "FP is near its limit."}}),
+                "IDS_TEXTCLIENT_INC_001603": "FP is near its limit.",
+                "IDS_TEXTCLIENT_INC_000245": "Wrong item."}}),
         }
 
 
@@ -108,8 +113,8 @@ class BuildDataTests(unittest.TestCase):
     def test_tables(self):
         inc = prepare_build(BuildPack())
         self.assertIn("FF_JOB_SKILL_COUNT = 3, FF_NPC_BUFF_COUNT = 11", inc)
-        self.assertIn('{2u,"SI_VAG_ONE_BRANDISH",0,1,5,10,0,3,-1,0,2,"WIDC_CUSTOM3"}', inc)
-        self.assertIn('{3u,"SI_VAG_ONE_OVERCUTTER",0,1,10,10,1,3,-1,0,3,"WIDC_CUSTOM4"}', inc)
+        self.assertIn('{2u,"SI_VAG_ONE_BRANDISH",0,1,5,10,0,3,-1,0,2,"WIDC_CUSTOM3",1}', inc)
+        self.assertIn('{3u,"SI_VAG_ONE_OVERCUTTER",0,1,10,10,1,3,-1,0,3,"WIDC_CUSTOM4",1}', inc)
         self.assertIn("enum { FF_COMBO_NONE, FF_COMBO_STEP, FF_COMBO_CIRCLE, FF_COMBO_FINISH, FF_COMBO_GENERAL };", inc)
         self.assertIn('{49u,"SI_ASS_CHEER_HEAPUP",7,1,60,1,20,3600000u,{FF_BDST_STA,-1},{14,0},{"DST_STA",0},'
                       '"MaFl_Helper_ver12",0u,"Heap Up"}', inc)
@@ -121,6 +126,7 @@ class BuildDataTests(unittest.TestCase):
         self.assertIn('ff_npc_buff_failed_text = "You cannot use % right now.";', inc)
         self.assertIn("#define FF_MMI_NPC_BUFF 74u", inc)
         self.assertIn('ff_skill_reqfp_text = "Not enough FP.";', inc)
+        self.assertIn('ff_skill_wrongitem_text = "Wrong item.";', inc)
         self.assertNotIn('"SI_GEN_EVE_HASTE",0', inc)
 
     def test_missing_name_is_refused(self):

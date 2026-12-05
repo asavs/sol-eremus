@@ -3,7 +3,7 @@
 #include "player_motion.h"
 
 // the host's input types, field for field where play_input.h reads them (hz/src/engine/input.h)
-enum { KEY_W, KEY_S, MOUSE_RIGHT, MOUSE_LEFT, KEY_MAX };
+enum { KEY_W, KEY_S, KEY_ENTER, MOUSE_RIGHT, MOUSE_LEFT, MOUSE_MIDDLE, MOUSE_4, MOUSE_5, KEY_MAX };
 enum { INPUT_EVENT_KEYDOWN, INPUT_EVENT_KEYUP, INPUT_EVENT_SCROLL };
 typedef struct {
   u32 type;

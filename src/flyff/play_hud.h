@@ -47,6 +47,7 @@ typedef struct {
   b32 cast_shown;              // the avatar is on screen: the gauge stands over the top of its bounds at cast_x, cast_y
   f32 cast_x, cast_y;
   b32 keys_held;               // chat, an amount or a PIN form holds the keyboard this frame (ff_hud_hold_keys)
+  b32 keys_cut;                // the frame's buttons are the world's share of them until ff_hud_return_keys
 } FfPlayHud;
 
 static FfPlayHudRect ff_hud_box(FfPlayHudRect parent, f32 x, f32 y, f32 w, f32 h) {
@@ -110,17 +111,40 @@ static void ff_play_hud_interrupt(FfPlayHud *hud) {
 
 // whatever holds the keyboard (chat, an amount, a PIN form) holds it from the game too: the HUD's shortcuts, the Action
 // Slot's C and the world read none of the frame's keys while it does, the mouse kept unless a modal box holds that as
-// well. held keeps the frame's buttons for ff_hud_return_keys
-static void ff_hud_hold_keys(FfPlayHud *hud, InputSystem *in, AppButton *held, b32 typing, b32 modal) {
+// well; a key whose messages run past end (ff_keys_world_end) has only those before it. held keeps the frame's
+// buttons for ff_hud_return_keys
+static void ff_hud_hold_keys(FfPlayHud *hud, InputSystem *in, AppButton *held, const AppInputEvents *events, b32 typing,
+                             u32 end, b32 modal) {
   hud->keys_held = typing;
-  if (!typing) return;
+  hud->keys_cut = typing || end < events->len;
+  if (!hud->keys_cut) return;
   mem_cpy(held, in->buttons, sizeof in->buttons);
-  mem_set(in->buttons, 0, sizeof in->buttons);
-  if (!modal) in->buttons[MOUSE_LEFT] = held[MOUSE_LEFT], in->buttons[MOUSE_RIGHT] = held[MOUSE_RIGHT];
+  if (typing) {
+    mem_set(in->buttons, 0, sizeof in->buttons);
+    if (!modal) in->buttons[MOUSE_LEFT] = held[MOUSE_LEFT], in->buttons[MOUSE_RIGHT] = held[MOUSE_RIGHT];
+    return;
+  }
+  for (u32 i = end; i < events->len; ++i) {
+    const AppInputEvent *e = &events->events[i];
+    u32 key = e->key.type;
+    if ((e->type != INPUT_EVENT_KEYDOWN && e->type != INPUT_EVENT_KEYUP) || key >= KEY_MAX || key == MOUSE_LEFT ||
+        key == MOUSE_RIGHT || key == MOUSE_MIDDLE || key == MOUSE_4 || key == MOUSE_5)
+      continue;
+    // the level before the frame is the opposite of the key's first message
+    b32 first = true, level = false, down = false, up = false;
+    for (u32 j = 0; j < events->len; ++j) {
+      const AppInputEvent *f = &events->events[j];
+      if ((f->type != INPUT_EVENT_KEYDOWN && f->type != INPUT_EVENT_KEYUP) || f->key.type != key) continue;
+      if (first) level = f->type == INPUT_EVENT_KEYUP, first = false;
+      if (j >= end) break;
+      level = f->type == INPUT_EVENT_KEYDOWN, down = down || level, up = up || !level;
+    }
+    in->buttons[key] = (AppButton){.is_pressed = level || up, .pressed_this_frame = down, .released_this_frame = up};
+  }
 }
 
 static void ff_hud_return_keys(const FfPlayHud *hud, InputSystem *in, const AppButton *held) {
-  if (hud->keys_held) mem_cpy(in->buttons, held, sizeof in->buttons);
+  if (hud->keys_cut) mem_cpy(in->buttons, held, sizeof in->buttons);
 }
 
 // the Action Slot is busy from the start the player asked for until the server shows the bar stopped
@@ -142,12 +166,17 @@ static i32 *ff_hud_edit(FfPlayHud *hud, const FfPlay *p, i32 **count) {
   return hud->draft;
 }
 
+// the length of the bar an edit would change (ff_hud_edit), read without opening a draft
+static i32 ff_hud_bar_count(const FfPlayHud *hud, const FfPlay *p) {
+  return p->remote && hud->drafting ? hud->draft_count : hud->count;
+}
+
 // CWndSkillTreeEx::OnLButtonDblClk: a trained skill joins the Action Slot after its last skill while the bar is idle
 // (WndField.cpp:8337-8346; SetSkillQueue, WndTaskBar.cpp:1784-1813); an unlearned one is refused without a word
 static void ff_hud_place(FfPlayHud *hud, FfPlay *p, i32 action) {
-  if (action <= 0 || ff_hud_busy(hud) || !ff_play_learned(p, action)) return;
+  if (action <= 0 || ff_hud_busy(hud) || !ff_play_learned(p, action) || ff_hud_bar_count(hud, p) >= 5) return;
   i32 *count, *queue = ff_hud_edit(hud,p,&count);
-  if (*count < 5) queue[(*count)++] = action;
+  queue[(*count)++] = action;
 }
 
 // a shortcut only commands or reserves; the action starts in a later world step
@@ -197,12 +226,12 @@ static b32 ff_play_hud_input(FfPlayHud *hud, FfPlay *p, const InputSystem *in, f
       i32 action = hud->drag-1;
       // SetForbid: an unlearned skill or one CheckSkill refuses is not taken (WndTaskBar.cpp:1917-1924)
       b32 taken = action && !ff_hud_busy(hud) && ff_play_learned(p,action);
-      i32 *count, *queue = taken ? ff_hud_edit(hud,p,&count) : NULL;
       if (action == 0)
         ff_hud_message(hud,p,"The action slot accepts skills, not basic attacks.");
-      else if (!queue)
+      else if (!taken)
         ;
-      else if (queued <= *count) {
+      else if (queued <= ff_hud_bar_count(hud,p)) {
+        i32 *count, *queue = ff_hud_edit(hud,p,&count);
         queue[queued] = action;
         if (queued == *count) ++*count;
       } else ff_hud_message(hud,p,"Place skills in consecutive action slots.");
@@ -219,12 +248,10 @@ static b32 ff_play_hud_input(FfPlayHud *hud, FfPlay *p, const InputSystem *in, f
     } else if (launcher && hud->down == -1) launch = true;
     hud->drag = hud->down = 0;
   }
-  if (in->buttons[MOUSE_RIGHT].pressed_this_frame && queued >= 0 && queued < hud->count && !ff_hud_busy(hud)) {
+  if (in->buttons[MOUSE_RIGHT].pressed_this_frame && queued >= 0 && queued < ff_hud_bar_count(hud,p) && !ff_hud_busy(hud)) {
     i32 *count, *queue = ff_hud_edit(hud,p,&count);
-    if (queued < *count) {
-      for (i32 i=queued+1; i<*count; ++i) queue[i-1] = queue[i];
-      --*count;
-    }
+    for (i32 i=queued+1; i<*count; ++i) queue[i-1] = queue[i];
+    --*count;
   }
   // UseSkillQueue refuses a bar already running, an attack in progress or a jump without a word (WndTaskBar.cpp:2213-2216);
   // network play also holds C while an edit is on its way, so the bar launched is the one drawn

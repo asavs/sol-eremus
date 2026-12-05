@@ -749,6 +749,12 @@ static b32 ff_town_hand_id(u32 item) {
 
 static b32 ff_town_gear_hand(const FfGear *gear) { return ff_town_hand_id(gear->item[FF_PARTS_RWEAPON]); }
 
+// GetActiveHandItemProp on the server (Mover.cpp:2949-2953): the right hand's row, II_WEA_HAN_HAND's when it is empty
+static const FfItemProp *ff_town_hold(const FfGear *gear) {
+  const FfItemProp *p = ff_item_prop(gear->item[FF_PARTS_RWEAPON]);
+  return p ? p : ff_item_prop(FF_II_WEA_HAN_HAND);
+}
+
 // the bonus's right hand as the combat formulas read it
 static FfHand ff_town_hand(const FfItemsBonus *b) {
   return (FfHand){.weapon_type = b->weapon_type, .add_skill_min = b->add_skill_min, .add_skill_max = b->add_skill_max,
@@ -1495,8 +1501,10 @@ static u32 ff_town_attack(FfTownCtx *x, u32 slot, u32 serial, u32 skill, u32 use
   // a dead mover is in an action state, which refuses OBJMSG_ATKn (ActionMoverMsg.cpp:600-601); reach is the full 3D
   // distance (Obj.cpp:794-815)
   if (c->hp <= 0) return job ? FF_TOWN_IGNORED : FF_TID_INVALID;
-  // these skills' dwLinkKind is NULL_ID: any held weapon passes (MoverSkill.cpp:562-567); a basic swing needs a hand
-  // this port resolves
+  // these skills' dwLinkKind is NULL_ID: any held weapon kind passes (MoverSkill.cpp:562-567), but a skill naming a
+  // dwHanded takes only a held item of that hold, the empty hand's NULL_ID refused too (:600-619; Mover.cpp:2949-2953);
+  // a basic swing needs a hand this port resolves
+  if (job && job->handed >= 0 && ff_town_hold(x->p.gear)->handed != job->handed) return FF_TID_WRONGITEM;
   if (!job && !ff_town_gear_hand(x->p.gear)) return FF_TID_HAND;
   // below dwReqDisLV DoUseSkill refuses without a word (MoverSkill.cpp:631-632); short of the dwReSkill1 prerequisite's
   // rank it sends the raw text "SkillLevel1 " (:638-646)

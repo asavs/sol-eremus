@@ -46,6 +46,7 @@ HZ_APP_API size_t app_state_size(void) { return 1; }
 #include "click_dispatch.h"
 #include "play_hud.h"
 #include "play_input.h"
+#include "play_keys.h"
 #include "guide.h"
 #include <string.h>
 #include "guide_applets.h"
@@ -99,7 +100,8 @@ typedef struct {
   b32 navigating;
   FfMotion motion;
   FfCamera cam;
-  FfKeys keys;
+  FfKeys key_table; // every key message (ff_keys_update)
+  FfKeys keys;      // the world's view of it (ff_keys_world)
   v3 eye;
   f32 motion_clock;
   u32 player_seq;
@@ -255,8 +257,8 @@ static void scene_step(FlyffRuntime *s, AppMemory *memory) {
   InputSystem *in = &s->input;
   input_update(in, &memory->input_events, memory->total_time);
 #if FF_PLAYABLE
-  ff_keys_update(&s->keys, &memory->input_events);
-  ff_camera_messages(&s->cam, in, &memory->input_events, &s->keys);
+  ff_keys_update(&s->key_table, &memory->input_events);
+  ff_camera_messages(&s->cam, in, &memory->input_events, &s->key_table);
 #else
   if (in->buttons[MOUSE_RIGHT].is_pressed) {
     s->yaw -= in->mouse_delta.x * 0.005f;
@@ -279,7 +281,8 @@ static void scene_step(FlyffRuntime *s, AppMemory *memory) {
   ++s->tut_report;
   b32 item_keys = ff_item_ui_holds_keys(&s->items, &s->applets); // before ff_town_client can close an editor
   b32 typing = funds_box || party_box || s->applets.typing || item_keys;
-  ff_hud_hold_keys(&s->hud, in, s->held_keys, typing, funds_box || party_box);
+  ff_play_keys_own(&s->keys, &s->key_table, &s->hud, in, s->held_keys, &memory->input_events, typing,
+                   !play_blocked && !s->hud.confirm_reset, funds_box || party_box);
   ff_play_controls(s, memory, over_hud);
   ff_hud_return_keys(&s->hud, in, s->held_keys);
   ff_town_client(s);

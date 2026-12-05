@@ -115,6 +115,7 @@ static CString ff_town_tid_text(u32 tid) {
                  : tid == FF_TID_LIMITHP       ? (CString)ff_limit_hp_text
                  : tid == FF_TID_LIMITMP       ? (CString)ff_limit_mp_text
                  : tid == FF_TID_LIMITFP       ? (CString)ff_limit_fp_text
+                 : tid == FF_TID_WRONGITEM     ? (CString)ff_skill_wrongitem_text
                                                : ff_party_refused_text(tid);
 }
 
@@ -459,15 +460,7 @@ static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_ov
   for (u32 i=0; i<KEY_MAX; i++) {
     if (in->buttons[i].pressed_this_frame) { ff_media_audio_gesture(&s->media); break; }
   }
-  // OnKeyDown runs m_SkillTimer's pacing and OnKeyUp stops it; the frame's last key message decides
-  // (WndWorld.cpp:7734, 7756); keys typed into another window are not the world's
-  for (u32 i = 0; !s->hud.keys_held && i < memory->input_events.len; ++i) {
-    const AppInputEvent *e = &memory->input_events.events[i];
-    if (e->type != INPUT_EVENT_KEYDOWN && e->type != INPUT_EVENT_KEYUP) continue;
-    if (e->key.type == MOUSE_LEFT || e->key.type == MOUSE_RIGHT || e->key.type == MOUSE_MIDDLE ||
-        e->key.type == MOUSE_4 || e->key.type == MOUSE_5) continue;
-    p->skill_timer_stop = e->type == INPUT_EVENT_KEYUP;
-  }
+  p->skill_timer_stop = ff_keys_skill_timer(&s->keys, &memory->input_events, p->skill_timer_stop);
   // the training class switch is local play only: the server owns a network character's job
   if (in->buttons[KEY_F10].pressed_this_frame && !s->net) s->hud.confirm_reset = !s->hud.confirm_reset;
   if (in->buttons[KEY_ESCAPE].pressed_this_frame) {

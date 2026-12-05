@@ -14,9 +14,15 @@
 // Kaigen wiki/engine/input.md:112-121). was holds the levels before this frame's messages
 typedef struct {
   b32 down[KEY_MAX], was[KEY_MAX];
+  u32 end; // the frame's keyboard messages this table reads: those before end (ff_keys_world)
 } FfKeys;
 
+static b32 ff_key_mouse(u32 key) {
+  return key == MOUSE_LEFT || key == MOUSE_RIGHT || key == MOUSE_MIDDLE || key == MOUSE_4 || key == MOUSE_5;
+}
+
 static void ff_keys_update(FfKeys *k, const AppInputEvents *events) {
+  k->end = events->len;
   for (u32 key = 0; key < KEY_MAX; ++key) k->was[key] = k->down[key];
   for (u32 i = 0; i < events->len; ++i) {
     const AppInputEvent *e = &events->events[i];
@@ -30,12 +36,45 @@ static void ff_keys_update(FfKeys *k, const AppInputEvents *events) {
 // a key's level as the frame's message at index at found it, after the messages before it
 static b32 ff_key_at(const FfKeys *k, const AppInputEvents *events, u32 key, u32 at) {
   b32 level = k->was[key];
+  if (!ff_key_mouse(key)) at = MIN(at, k->end);
   for (u32 i = 0; i < at && i < events->len; ++i) {
     const AppInputEvent *e = &events->events[i];
     if ((e->type == INPUT_EVENT_KEYDOWN || e->type == INPUT_EVENT_KEYUP) && e->key.type == key)
       level = e->type == INPUT_EVENT_KEYDOWN;
   }
   return level;
+}
+
+// the world's share of the frame's messages: none while an editor holds the keyboard; when Enter opens the chat line
+// (enter_chat: nothing else takes it, ff_applets_input) the messages after that Enter are the line's
+static u32 ff_keys_world_end(const AppInputEvents *events, b32 held, b32 enter_chat) {
+  if (held) return 0;
+  for (u32 i = 0; enter_chat && i < events->len; ++i)
+    if (events->events[i].type == INPUT_EVENT_KEYDOWN && events->events[i].key.type == KEY_ENTER) return i + 1;
+  return events->len;
+}
+
+// the world's view of the key table t (WndWorld only gets the keys it holds the focus for): an editor holding the
+// keyboard (held) leaves the world every key level down but the mouse's, and the messages from end on are not the
+// world's. t keeps every message, so a key let go inside an editor is up when the world gets the keyboard back
+static void ff_keys_world(FfKeys *w, const FfKeys *t, const AppInputEvents *events, b32 held, u32 end) {
+  w->end = held ? 0 : end;
+  for (u32 key = 0; key < KEY_MAX; ++key) {
+    b32 mouse = ff_key_mouse(key);
+    w->was[key] = (mouse || !held) && t->was[key];
+    w->down[key] = mouse ? t->down[key] : !held && !events->focus_lost && ff_key_at(t, events, key, end);
+  }
+}
+
+// OnKeyDown runs m_SkillTimer's pacing and OnKeyUp stops it; the world's last key message decides (WndWorld.cpp:7734,
+// 7756)
+static b32 ff_keys_skill_timer(const FfKeys *k, const AppInputEvents *events, b32 stop) {
+  for (u32 i = 0; i < k->end && i < events->len; ++i) {
+    const AppInputEvent *e = &events->events[i];
+    if ((e->type == INPUT_EVENT_KEYDOWN || e->type == INPUT_EVENT_KEYUP) && !ff_key_mouse(e->key.type))
+      stop = e->type == INPUT_EVENT_KEYUP;
+  }
+  return stop;
 }
 
 // the index of the frame's last down message for key, or the message count when there is none

@@ -141,6 +141,7 @@ enum {
   FF_TID_PARTY_MASTER,      // TID_GAME_PARTY_ALREADYMASTER
   FF_TID_PARTY_NOTMEMBER,   // TID_GAME_PARTYNOTEXMEMBER
   FF_TID_PARTY_NONE,        // TID_GAME_NOPARTY
+  FF_TID_WRONGITEM,         // TID_GAME_WRONGITEM: the held item is not the hold the skill asks for
 };
 
 // a connection before it plays: it names its key, the server binds it to a character or says why not
