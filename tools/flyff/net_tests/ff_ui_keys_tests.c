@@ -1,5 +1,7 @@
 #include "tests/test_framework.h"
 #include "flyff/runtime.h"
+#include "flyff/town_play.h"
+#include "ff_frame_fixture.h"
 
 static FlyffRuntime *ft_ui_runtime(Allocator *a) {
   FlyffRuntime *s = ALLOC(a, FlyffRuntime);
@@ -26,6 +28,55 @@ static void ft_ui_key(AppMemory *m, App_InputEventType type, App_InputButtonType
 
 static void ft_ui_char(AppMemory *m, u32 cp) {
   m->input_events.events[m->input_events.len++] = (AppInputEvent){.type = INPUT_EVENT_CHAR, .character.codepoint = cp};
+}
+
+void test_ff_pin_pointer_order(void) {
+  TempAllocator ta = tctx_temp_allocator_begin(NULL);
+  for (i32 order = 0; order < 2; ++order) {
+    FlyffRuntime *s = ft_frame_runtime(&ta.allocator);
+    AppMemory m = {.canvas_width = 1024, .canvas_height = 768};
+    s->items.bank_locked = true;
+    test_check_true(ff_item_ui_npc(&s->items, &s->applets, 0, FF_MMI_BANKING) == NULL);
+    ft_ui_char(&m, '1');
+    ft_ui_char(&m, '2');
+    ft_ui_char(&m, '3');
+    ff_play_frame(s, &m);
+    test_check_true(cstr_equal(s->items.entry, "123"));
+    FfAppletRect ok = ff_item_control(&s->applets, FF_APP_CONFIRM_BANK, "WIDC_OK");
+    m.input_events = (AppInputEvents){.mouse_x = (f32)(ok.x + ok.w / 2), .mouse_y = (f32)(ok.y + ok.h / 2)};
+    if (order) ft_ui_char(&m, '4');
+    ft_ui_key(&m, INPUT_EVENT_KEYDOWN, MOUSE_LEFT);
+    ft_ui_key(&m, INPUT_EVENT_KEYUP, MOUSE_LEFT);
+    if (!order) ft_ui_char(&m, '4');
+    ff_play_frame(s, &m);
+    FfInput wire = {0};
+    ff_town_client_input(&s->seen, &s->asks, &wire, 1);
+    if (!order) {
+      test_check_true(ff_applet_find_open(&s->applets, FF_APP_MESSAGEBOX, NULL) >= 0);
+      test_check_true(cstr_equal(s->items.message, FF_ITEM_PIN_DIGITS) && !s->items.entry[0]);
+      test_check_true(!s->asks.count && !wire.action.count);
+    } else {
+      test_check_true(ff_applet_find_open(&s->applets, FF_APP_MESSAGEBOX, NULL) < 0);
+      test_check_true(s->asks.count == 1 && wire.action.count == 1 && wire.op == FF_REQ_BANK_OPEN);
+      test_check_true(wire.a == 0 && wire.b == 1234 && wire.seq == s->items.pin_pending);
+    }
+  }
+  FlyffRuntime *s = ft_frame_runtime(&ta.allocator);
+  AppMemory m = {.canvas_width = 1024, .canvas_height = 768};
+  ff_item_ui_pin_prompt(&s->items, &s->applets);
+  FfAppletRect change = ff_item_control(&s->applets, FF_APP_CONFIRM_BANK, "WIDC_CHANGE_PASS");
+  m.input_events.mouse_x = (f32)(change.x + change.w / 2);
+  m.input_events.mouse_y = (f32)(change.y + change.h / 2);
+  ft_ui_key(&m, INPUT_EVENT_KEYDOWN, MOUSE_LEFT);
+  ff_play_frame(s, &m);
+  test_check_true(ff_applet_find_open(&s->applets, FF_APP_CONFIRM_BANK, NULL) >= 0);
+  test_check_true(ff_applet_find_open(&s->applets, FF_APP_BANK_PASSWORD, NULL) < 0);
+  m.input_events.len = 0;
+  ft_ui_key(&m, INPUT_EVENT_KEYUP, MOUSE_LEFT);
+  ft_ui_char(&m, '5');
+  ff_play_frame(s, &m);
+  test_check_true(s->applets.focus == FF_APP_BANK_PASSWORD && cstr_equal(s->items.pin[0], "5"));
+  tctx_temp_allocator_end(ta);
 }
 
 static void ft_ui_walk(FlyffRuntime *s) {

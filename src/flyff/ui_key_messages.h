@@ -41,6 +41,69 @@ static void ff_ui_key_focus(FlyffRuntime *s, f32 x, f32 y, FfKeyOwner owner) {
   }
 }
 
+enum { FF_UI_CLOSE = -1, FF_UI_APPLY = -2, FF_UI_PARTY_YES = -3, FF_UI_PARTY_NO = -4 };
+
+// Native child controls keep their identity from down until up (WndControl.cpp:612–615,647–655).
+static i32 ff_ui_control_at(FlyffRuntime *s, i32 *window, f32 w, f32 h) {
+  FfApplets *a = &s->applets;
+  f32 x = s->input.mouse_pos.x, y = s->input.mouse_pos.y;
+  if (ff_party_ui_holds(&s->party, &s->seen.said.party)) {
+    FfAppletRect r = ff_party_confirm_rect(w, h);
+    if (ff_applet_inside(ff_party_yes_rect(r), x, y)) return FF_UI_PARTY_YES;
+    if (ff_applet_inside(ff_party_no_rect(r), x, y)) return FF_UI_PARTY_NO;
+    return 0;
+  }
+  i32 slot = ff_applet_top(a, x, y);
+  if (slot < 0 || a->chat_return) return 0;
+  const FfAppletWindow *win = &ff_applet_windows[slot];
+  *window = win->id;
+  FfAppletRect f = ff_applet_frame(a, slot);
+  if (ff_applet_inside(ff_applet_close_rect(f), x, y)) return FF_UI_CLOSE;
+  if (!ff_applet_strcmp(win->symbol, "APP_CHARACTER3")) {
+    FfAppletRect r = ff_build_stat_rect(112);
+    return ff_applet_inside(ff_applet_at(f, r.x, r.y, r.w, r.h), x, y) ? FF_UI_APPLY : 0;
+  }
+  b32 skill = !ff_applet_strcmp(win->symbol, "APP_SKILL3");
+  if (!skill && win->id != FF_APP_MESSAGEBOX && win->id != FF_APP_CONFIRM_BANK &&
+      win->id != FF_APP_BANK_PASSWORD && win->id != FF_APP_TRADE_GOLD &&
+      win->id != FF_APP_CONFIRM_BUY && win->id != FF_APP_CONFIRM_SELL &&
+      ff_applet_strcmp(win->symbol, "APP_STATE_CONFIRM") && ff_applet_strcmp(win->symbol, "APP_QUEITMWARNING")) return 0;
+  for (u32 i = 0; i < ARRAY_SIZE(ff_applet_controls); ++i) {
+    const FfAppletControl *c = &ff_applet_controls[i];
+    if (c->window != win->id || c->kind != 3 || (skill && ff_applet_strcmp(c->symbol, "WIDC_BUTTON4"))) continue;
+    FfAppletRect r = c->rect;
+    if (ff_applet_inside(ff_applet_at(f, r.x, r.y, r.w, r.h), x, y)) return (i32)i + 1;
+  }
+  return 0;
+}
+
+static b32 ff_ui_pointer_button(FlyffRuntime *s, b32 down, f32 w, f32 h) {
+  FfItemUi *u = &s->items;
+  i32 window = 0, control = ff_ui_control_at(s, &window, w, h);
+  if (down) {
+    u->pushed_window = window;
+    u->pushed_control = control;
+    if (control) {
+      ++u->used_down;
+      if (window == ff_item_edit_prompt(&s->applets) && window) u->typing = false;
+    }
+    return control != 0;
+  }
+  if (!u->pushed_control) return false;
+  b32 clicked = control == u->pushed_control && window == u->pushed_window;
+  u->pushed_control = 0;
+  ++u->used_up;
+  if (!clicked) return true;
+  FfApplets *a = &s->applets;
+  f32 x = s->input.mouse_pos.x, y = s->input.mouse_pos.y;
+  if (control == FF_UI_PARTY_YES || control == FF_UI_PARTY_NO)
+    ff_party_confirm_answer(&s->party.confirm, &s->seen.said.party, &s->asks, control == FF_UI_PARTY_YES);
+  else if (ff_build_click(&s->build, a, &s->play, x, y)) return true;
+  else if (control == FF_UI_CLOSE || window == FF_APP_MESSAGEBOX) ff_applets_close(a, window);
+  else ff_item_ui_click_confirm(u, a, &s->play, &s->hud, window, x, y);
+  return true;
+}
+
 // Dispatch the focused edit/window first, then report whether Neuz forwards this message to CWndWorld.
 static b32 ff_ui_key_message(FlyffRuntime *s, const AppInputEvent *e, f32 w, f32 h) {
   FfApplets *a = &s->applets;
@@ -54,6 +117,7 @@ static b32 ff_ui_key_message(FlyffRuntime *s, const AppInputEvent *e, f32 w, f32
       ff_applets_place(a, w, h);
       ff_ui_key_focus(s, s->input.mouse_pos.x, s->input.mouse_pos.y, owner);
     }
+    if (key == MOUSE_LEFT && !s->hud.confirm_reset && s->play.hp > 0 && ff_ui_pointer_button(s, down, w, h)) return false;
     if (down && ff_applets_over(a, &s->input, w, h)) return false;
     return owner != FF_KEY_MODAL;
   }

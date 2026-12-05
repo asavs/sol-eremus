@@ -557,6 +557,7 @@ void ff_world_frame_inputs(FlyffRuntime *s, AppMemory *memory, b32 over_ui) {
     s->keys.down[MOUSE_LEFT] = false;
   }
   ff_keys_capture(&s->keys,ff_ui_key_owner(s));
+  ff_ui_pointer_begin(&s->items,messages.focus_lost);
   ff_play_world_messages(&s->keys,&s->play,&s->interact,&messages,&frame,ff_world_route,ff_world_press);
   ff_ui_applet_shortcuts(s);
   ff_keys_capture(&s->keys,ff_ui_key_owner(s));
@@ -615,6 +616,7 @@ static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_ov
          (top >= 0 && ff_applet_windows[top].owned))) {
       in->buttons[MOUSE_LEFT] = hud_left;
       in->buttons[MOUSE_RIGHT] = hud_right;
+      ff_ui_remaining_pointer(&s->items,in,&memory->input_events);
     }
     ff_play_hud_input(&s->hud,p,in,memory->canvas_width,memory->canvas_height);
     if (s->hud.approach) {

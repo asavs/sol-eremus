@@ -62,6 +62,8 @@ typedef struct {
   b32 gold_deposit;        // the Penya prompt puts into the bank, else takes out
   i32 shop_npc, shop_tab, scroll, shop_scroll, bank_scroll;
   b32 typing;
+  i32 pushed_window, pushed_control;
+  u32 used_down, used_up;
   i32 press_src, press_index;
   f32 press_at[2];
   f32 click_time;
@@ -589,6 +591,26 @@ static u32 ff_item_ui_presses(const AppInputEvents *events) {
     touches += events->events[i].type == INPUT_EVENT_TOUCH_START;
   }
   return MAX(keys, touches);
+}
+
+static void ff_ui_pointer_begin(FfItemUi *u, b32 focus_lost) {
+  u->used_down = u->used_up = 0;
+  if (focus_lost) u->pushed_control = 0;
+}
+
+// A child dispatched during replay cannot press the window newly exposed beneath it in the late pointer pass.
+static u32 ff_ui_remaining_pointer(const FfItemUi *u, InputSystem *in, const AppInputEvents *events) {
+  u32 presses = ff_item_ui_presses(events);
+  presses -= MIN(presses, u->used_down);
+  if (u->used_down && !presses) in->buttons[MOUSE_LEFT].pressed_this_frame = false;
+  if (u->used_up) {
+    u32 releases = 0;
+    for (u32 i = 0; i < events->len; ++i)
+      releases += events->events[i].type == INPUT_EVENT_KEYUP && events->events[i].key.type == MOUSE_LEFT;
+    if (releases <= u->used_up) in->buttons[MOUSE_LEFT].released_this_frame = false;
+  }
+  if (u->pushed_control) in->buttons[MOUSE_LEFT].is_pressed = false;
+  return presses;
 }
 
 static void ff_item_shortcut(FfItemUi *u, FfPlay *p, u32 key) {
