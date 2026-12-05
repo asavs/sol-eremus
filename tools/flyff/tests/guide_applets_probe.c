@@ -9,7 +9,7 @@
 typedef struct {
   i32 running, hide_mobs, confirm_reset, start_menu;
   i32 applet_created;
-  u32 applet_serial, item_slots;
+  u32 applet_serial, page, taskbar[8][9];
   const char *player_name;
 } FfPlayHud;
 typedef struct { GpuTexture textures[8]; } FfMedia;
@@ -72,6 +72,7 @@ static u32 ff_town_ask(FfTownAsks *q,u32 op,u32 a,u32 b,u32 c,u32 d) { q->op=op,
 // the probe's server acks every request up to acked
 static b32 ff_town_asked(const FfTownAsks *q, u32 seq) { return seq > q->acked; }
 #define ff_hud_message(...) assert(0 && "shop drop must not use a HUD notice")
+#define ff_hud_skill_shortcut(...) assert(0 && "the bank's item shortcut must not execute a skill")
 static const FfPlayHudRect ff_hud_slots[] = {{0}};
 static FfPlayHudRect ff_hud_box(FfPlayHudRect r,f32 x,f32 y,f32 w,f32 h) {
   return (FfPlayHudRect){r.x+x,r.y+y,w,h,r.anchor};
@@ -110,11 +111,11 @@ static void shop(void) {
       for (u32 j=0; j<u.items.bag.size; ++j) u.items.bag.slots[j]=(FfItemElem){.item=23,.count=1};
     InputSystem in = frame(MOUSE_LEFT);
     in.mouse_pos = (v2){stock.x+16,stock.y+16};
-    assert(ff_item_ui_input(&u,&a,&p,&hud,&in,1280,720,1,1,false) && u.press_src==FF_ITEM_SRC_SHOP);
+    assert(ff_item_ui_input(&u,&a,&p,&hud,&in,1280,720,1,1) && u.press_src==FF_ITEM_SRC_SHOP);
     in = frame(0);
     in.mouse_pos = (v2){bag.x+16,bag.y+16};
     in.buttons[MOUSE_LEFT].released_this_frame = true;
-    assert(ff_item_ui_input(&u,&a,&p,&hud,&in,1280,720,.1f,0,false));
+    assert(ff_item_ui_input(&u,&a,&p,&hud,&in,1280,720,.1f,0));
     assert((ff_applet_find_open(&a,FF_APP_MESSAGEBOX,NULL)>=0) == (i==0));
     assert((ff_applet_find_open(&a,FF_APP_CONFIRM_BUY,NULL)>=0) == (i==1));
     assert(asks.count == (i==2));
@@ -125,11 +126,11 @@ static void shop(void) {
     in = frame(MOUSE_LEFT);
     if (!i) {
       in.mouse_pos = (v2){stock.x+16,stock.y+16};
-      assert(ff_item_ui_input(&u,&a,&p,&hud,&in,1280,720,.1f,1,false));
+      assert(ff_item_ui_input(&u,&a,&p,&hud,&in,1280,720,.1f,1));
       assert(ff_applet_find_open(&a,dialog,NULL)>=0 && !u.press_src && asks.count==0);
     }
     in.mouse_pos = (v2){ok.x+ok.w/2,ok.y+ok.h/2};
-    assert(ff_item_ui_input(&u,&a,&p,&hud,&in,1280,720,.1f,1,false));
+    assert(ff_item_ui_input(&u,&a,&p,&hud,&in,1280,720,.1f,1));
     assert(ff_applet_find_open(&a,dialog,NULL)<0 && asks.count==i && (!i || asks.op==FF_REQ_BUY));
   }
 }
@@ -141,10 +142,12 @@ static b32 is_open(const FfApplets *a, i32 id) { return ff_applet_find_open(a, i
 // then the applets and chat); an open message box blocks the applets as funds_box does
 static void app_frame(FfItemUi *u, FfApplets *a, InputSystem *in, u32 presses, void (*step)(FfItemUi *, FfApplets *)) {
   FfPlay p = {.hp=230};
-  FfPlayHud hud = {0};
   b32 held = ff_item_ui_holds_keys(u,a), blocked = is_open(a,FF_APP_MESSAGEBOX);
+  b32 down[KEY_MAX] = {0};
+  down[KEY_F1] = in->buttons[KEY_F1].pressed_this_frame && !held && !blocked;
+  ff_taskbar_poll(u,a->hud,&p,down);
   if (step) step(u,a);
-  ff_item_ui_frame(u,a,&p,&hud,NULL,in,1280,720,.1f,presses,true,blocked,false,held);
+  ff_item_ui_frame(u,a,&p,a->hud,NULL,in,1280,720,.1f,presses,true,blocked,false,held);
 }
 
 static void ui_frame(FfItemUi *u, FfApplets *a, InputSystem *in, u32 presses) { app_frame(u,a,in,presses,NULL); }
@@ -229,6 +232,8 @@ static void set_pin(FfItemUi *u, FfApplets *a, const char *pin, const char *agai
 // with a session open, and the bank's amount prompt (WndBank.cpp:230-250, WndField.cpp:1860-1880)
 static void bank(void) {
   FfApplets a = {0};
+  FfPlayHud hud = {0};
+  ff_applets_attach(&a,&hud);
   FfTownAsks asks = {0};
   FfItemUi u;
   ff_item_ui_start(&u,&asks);
@@ -416,7 +421,7 @@ static void bank(void) {
   no_chat(&a,lines);
   // a snapshot that opens the session closes the PIN form before the dispatch: that frame's Enter, hotkeys, F1 and
   // character still belong to the form, so chat stays shut, the inventory stays as it was and no item is used
-  u.taskbar[0] = 23;
+  hud.taskbar[0][0] = 23;
   ff_item_ui_npc(&u,&a,0,FF_MMI_BANKING);
   bank_keys(&u,&a,"1234",true);
   u32 asked = asks.count;

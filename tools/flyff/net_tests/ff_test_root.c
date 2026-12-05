@@ -149,6 +149,7 @@ void test_app_register(void) {
   REGISTER_TEST(test_ff_ui_chat_motion);
   REGISTER_TEST(test_ff_ui_window_keys);
   REGISTER_TEST(test_ff_pin_pointer_order);
+  REGISTER_TEST_MULTICORE(test_ff_taskbar_shortcuts);
   REGISTER_TEST_MULTICORE(test_ff_target_click_controls);
   REGISTER_TEST_MULTICORE(test_ff_move_key_keeps_next_target);
   REGISTER_TEST_MULTICORE(test_ff_frame_move_keeps_next_target);

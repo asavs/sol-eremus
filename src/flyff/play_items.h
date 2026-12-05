@@ -69,7 +69,6 @@ typedef struct {
   f32 click_time;
   i32 click_src, click_index;
   i32 buy_entry, buy_count, sell_slot, sell_count, bonus[4];
-  u32 taskbar[9];
   FfItemEvent log[FF_ITEM_LOG];
   u32 log_seq;
   f32 time;
@@ -516,7 +515,7 @@ static void ff_item_ui_drop(FfItemUi *u, FfApplets *a, FfPlay *p, f32 x, f32 y, 
   for (i32 i = 0; i < 9; ++i)
     if (ff_applet_inside(ff_item_task_slot(i, w, h), x, y)) {
       // CWndTaskBar::OnDropIcon: the slot keeps a shortcut to the item; the item stays in the bag
-      u->taskbar[i] = u->items.bag.slots[index].item;
+      a->hud->taskbar[a->hud->page][i] = u->items.bag.slots[index].item;
       return;
     }
 }
@@ -613,10 +612,16 @@ static u32 ff_ui_remaining_pointer(const FfItemUi *u, InputSystem *in, const App
   return presses;
 }
 
-static void ff_item_shortcut(FfItemUi *u, FfPlay *p, u32 key) {
-  if (key < KEY_F1 || key > KEY_F9 || !u->taskbar[key - KEY_F1]) return;
-  i32 slot = ff_items_find(&u->items.bag, u->taskbar[key - KEY_F1]);
-  if (slot >= 0) ff_item_ui_use(u, p, slot);
+// CWndTaskBar::Process executes one shortcut on the current page and clears its level (WndTaskBar.cpp:2401–2423).
+static void ff_taskbar_poll(FfItemUi *u, FfPlayHud *hud, FfPlay *p, b32 *down) {
+  for (u32 i = 0; i < ARRAY_SIZE(hud->taskbar[0]); ++i) {
+    if (!down[KEY_F1 + i]) continue;
+    down[KEY_F1 + i] = false;
+    if (hud->confirm_reset || p->hp <= 0) continue;
+    u32 item = hud->taskbar[hud->page][i];
+    if (item) ff_item_ui_use(u, p, ff_items_find(&u->items.bag, item));
+    else ff_hud_skill_shortcut(hud, p, (i32)i);
+  }
 }
 
 static i32 ff_item_edit_prompt(const FfApplets *a) {
@@ -645,9 +650,8 @@ static void ff_item_edit_message(FfItemUi *u, FfApplets *a, i32 prompt, u32 key,
 }
 
 // returns true when the input belonged to the item windows
-// held: an editor held the keyboard as the frame began (ff_item_ui_frame), so no item shortcut fires this frame
 static b32 ff_item_ui_input(FfItemUi *u, FfApplets *a, FfPlay *p, FfPlayHud *hud, const InputSystem *in, f32 w, f32 h,
-                            f32 dt, u32 presses, b32 held) {
+                            f32 dt, u32 presses) {
   u->time += dt;
   if (u->pin_pending && !ff_item_ui_pin_open(a)) ff_item_ui_drop_pin(u);
   FfAppletRect box;
@@ -658,13 +662,6 @@ static b32 ff_item_ui_input(FfItemUi *u, FfApplets *a, FfPlay *p, FfPlayHud *hud
          (ff_item_hit(a, FF_APP_MESSAGEBOX, "WIDC_OK", x, y) || ff_applet_inside(ff_applet_close_rect(box), x, y))))
       ff_applets_close(a, FF_APP_MESSAGEBOX);
     return true;
-  }
-  hud->item_slots = 0;
-  for (i32 i = 0; i < 9; ++i) {
-    if (!u->taskbar[i]) continue;
-    hud->item_slots |= 1u << i;
-    if (!in->buttons[KEY_F1 + i].pressed_this_frame || held || u->typing || a->typing) continue;
-    ff_item_shortcut(u, p, KEY_F1 + i);
   }
   if (ff_applet_find_open(a, FF_APP_SHOP, NULL) < 0) {
     u->shop_npc = -1;
@@ -759,7 +756,7 @@ static void ff_item_ui_frame(FfItemUi *u, FfApplets *a, FfPlay *p, FfPlayHud *hu
                              b32 guide_over, b32 held) {
   if (a->chat_return) return;
   b32 keys = !held && !ff_item_ui_holds_keys(u, a);
-  if (items) ff_item_ui_input(u, a, p, hud, in, w, h, dt, presses, !keys);
+  if (items) ff_item_ui_input(u, a, p, hud, in, w, h, dt, presses);
   keys = keys && !ff_item_ui_holds_keys(u, a);
   if (blocked || !guide_over) ff_applets_input(a, view, in, w, h, blocked, keys);
   else if (keys && !ff_applet_chat_keys(a, in) && !ff_applet_keys(a, in) && in->buttons[KEY_ENTER].pressed_this_frame)
@@ -953,8 +950,9 @@ static void ff_item_ui_draw(const FfItemUi *u, const FfApplets *a, const FfMedia
     ff_item_button(a, FF_APP_TRADE_GOLD, "WIDC_CANCEL", "Cancel", z);
   }
   for (i32 i = 0; i < 9; ++i) {
-    if (!u->taskbar[i]) continue;
-    FfItemElem e = {u->taskbar[i], ff_items_count(&u->items.bag, u->taskbar[i]), 0};
+    u32 item = a->hud->taskbar[a->hud->page][i];
+    if (!item) continue;
+    FfItemElem e = {item, ff_items_count(&u->items.bag, item), 0};
     ff_item_draw_elem(m, ff_item_task_slot(i, w, h), &e, false, (i16)(FF_APPLET_Z - 10));
   }
   if (u->press_src == FF_ITEM_SRC_NONE) return;

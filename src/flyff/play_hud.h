@@ -41,7 +41,7 @@ typedef struct {
   FfHudNotice notices[FF_HUD_NOTICES];
   u32 notice_seq;
   String (*said)(Allocator *a, u32 kind, u32 skill, i32 row); // the game's words for an NPC buff refusal
-  u32 item_slots;
+  u32 taskbar[8][9];
   b32 revive, revival_down; // the Lodestar button was clicked since the runtime last asked; pressed on it
   f32 cast;                    // network play: how much of the server's item cast has run, 0 when none runs
   b32 cast_shown;              // the avatar is on screen: the gauge stands over the top of its bounds at cast_x, cast_y
@@ -74,8 +74,12 @@ static i32 ff_hud_slot_hit(const InputSystem *in, f32 w, f32 h, i32 row) {
   return -1;
 }
 
+static b32 ff_hud_default_action(const FfPlayHud *hud, const FfPlay *play, i32 slot) {
+  return hud->page == 0 && (slot == 0 || (slot == 1 && !play->assist) || (slot == 2 && play->assist));
+}
+
 static b32 ff_hud_bound(const FfPlayHud *hud, const FfPlay *play, i32 slot) {
-  return slot >= 0 && hud->page == 0 && !(hud->item_slots & (1u << slot)) && (slot == 0 || (slot == 1 && !play->assist) || (slot == 2 && play->assist));
+  return ff_hud_default_action(hud,play,slot) && !hud->taskbar[0][slot];
 }
 
 static void ff_hud_message(FfPlayHud *hud, const FfPlay *p, CString text) {
@@ -147,6 +151,10 @@ static void ff_hud_use(FfPlayHud *hud, FfPlay *play, i32 slot) {
   ff_hud_message(hud,play,"Action unavailable: check target, skill and resources.");
 }
 
+static void ff_hud_skill_shortcut(FfPlayHud *hud, FfPlay *p, i32 slot) {
+  if (!ff_hud_busy(hud) && ff_hud_default_action(hud,p,slot)) ff_hud_use(hud,p,slot);
+}
+
 static b32 ff_play_hud_input(FfPlayHud *hud, FfPlay *p, const InputSystem *in, f32 w, f32 h) {
   b32 over = ff_play_hud_over(in,w,h,hud->hidden);
   if (!ff_hud_revival_open(p)) hud->revival_down = false;
@@ -161,10 +169,6 @@ static b32 ff_play_hud_input(FfPlayHud *hud, FfPlay *p, const InputSystem *in, f
     }
   }
   if (hud->confirm_reset) { hud->running = false; hud->drag = 0; return true; }
-  // while the bar runs no other shortcut is taken (WndManager.cpp:6819-6831)
-  for (i32 i=0; i<9; ++i)
-    if (in->buttons[KEY_F1+i].pressed_this_frame && ff_hud_bound(hud,p,i) && !ff_hud_busy(hud))
-      ff_hud_use(hud,p,i);
   i32 hot = ff_hud_slot_hit(in,w,h,0), queued = ff_hud_slot_hit(in,w,h,1);
   hud->button = 0;
   for (u32 i=0; i<ARRAY_SIZE(ff_hud_buttons); ++i)

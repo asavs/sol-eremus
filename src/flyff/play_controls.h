@@ -561,6 +561,7 @@ void ff_world_frame_inputs(FlyffRuntime *s, AppMemory *memory, b32 over_ui) {
   ff_play_world_messages(&s->keys,&s->play,&s->interact,&messages,&frame,ff_world_route,ff_world_press);
   ff_ui_applet_shortcuts(s);
   ff_keys_capture(&s->keys,ff_ui_key_owner(s));
+  ff_taskbar_poll(&s->items,&s->hud,&s->play,s->keys.down);
   ff_keys_project(&s->keys,&s->input);
   ff_camera_messages(&s->cam,&s->input,&memory->input_events,&s->keys);
 }

@@ -99,11 +99,7 @@ int main(int argc, char **argv) {
   in.mouse_pos=(v2){500,350};
   assert(!ff_play_hud_over(&in,1200,900,0));
   // F1 approaches the target for the general attack; F2 offers Clean Hit, which this probe refuses
-  for (int i=0; i<9; i++) {
-    in.buttons[KEY_F1+i].pressed_this_frame=true;
-    ff_play_hud_input(&hud,&p,&in,1200,900);
-    in.buttons[KEY_F1+i].pressed_this_frame=false;
-  }
+  for (int i=0; i<9; i++) ff_hud_skill_shortcut(&hud,&p,i);
   assert(hud.approach && uses==1 && last==1 && hud.notice_seq==1 && hud.notices[0].text && p.cmd<0);
   hud.approach=false;
   in.mouse_pos=(v2){80,869};
@@ -189,10 +185,9 @@ int main(int argc, char **argv) {
   // the start is in flight: a second C, a shortcut and an edit are all refused
   hud.launch=false;
   in.buttons[KEY_C].released_this_frame=true;
-  in.buttons[KEY_F1].pressed_this_frame=true;
+  ff_hud_skill_shortcut(&hud,&p,0);
   ff_play_hud_input(&hud,&p,&in,1200,900);
   in.buttons[KEY_C].released_this_frame=false;
-  in.buttons[KEY_F1].pressed_this_frame=false;
   assert(!hud.launch && !hud.approach);
   ff_hud_place(&hud,&p,1);
   assert(!hud.bar_dirty && !hud.drafting);

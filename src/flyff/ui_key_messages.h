@@ -174,7 +174,6 @@ static b32 ff_ui_key_message(FlyffRuntime *s, const AppInputEvent *e, f32 w, f32
   }
   // EN_RETURN runs first and the edit returns FALSE (WndEditCtrl.cpp:1690–1701); a modal opened by submit stops forwarding.
   if (down && yes) return ff_ui_key_owner(s) != FF_KEY_MODAL && owner != FF_KEY_MODAL;
-  if (down && pass && !s->keys.down[key]) ff_item_shortcut(&s->items, &s->play, key);
   return pass;
 }
 
