@@ -31,7 +31,8 @@ SCHEMA = {
         "float": "speed radius scale attack_range berserk_mul",
     },
     "Spawn": {"int": "spec count rgn_time seconds attack_count", "float": "x y z xmin zmin xmax zmax angle"},
-    "ItemSpawn": {"unsigned": "item", "int": "count rgn_time seconds item_min item_max", "float": "x y z xmin zmin xmax zmax"},
+    "ItemSpawn": {"unsigned": "item", "int": "count rgn_time seconds item_min item_max rated",
+                  "float": "x y z xmin zmin xmax zmax"},
     "Job": {
         "unsigned": "id item_id",
         "const char *": "symbol name attack_motion attack2_motion attack3_motion attack4_motion",
@@ -378,9 +379,15 @@ def _regions(pack, selection, ot_region, begin, revival, safety):
         _, _, r, p, rect = min(candidates)
         count = _integer(r["count"], 1, 4096, "spawn count")
         if item:
+            _need(len(candidates) == 1, f"{key} has more than one region row in the prepared tiles")
             # m_nItemMin + xRandom(m_nItemMax - m_nItemMin + 1) of the item each spawn (Respawn.cpp:516)
             low = _integer(r["item_min"], 1, 32767, "item spawn minimum")
-            extra = dict(item_min=low, item_max=_integer(r["item_max"], low, 32767, "item spawn maximum"))
+            # m_nGMIndex is the row's place in the region vector (CRespawner::Add, Respawn.cpp:237-244), and only index 0
+            # takes Madrigal's rates (:452-475); rows CWorld::ReadRespawn drops before Add (WorldFile.cpp:609-626,
+            # 758-769) would only move a later row nearer 0, so any earlier row in the file keeps it unrated unless all of
+            # them are dropped
+            first = next(x for x in rows if x["kind"] == "respawn") is r
+            extra = dict(item_min=low, item_max=_integer(r["item_max"], low, 32767, "item spawn maximum"), rated=int(first))
         else:
             extra = dict(attack_count=_integer(r["attack_count"], 0, count, "active allocation"), angle=_num(r["angle"]))
         return dict(

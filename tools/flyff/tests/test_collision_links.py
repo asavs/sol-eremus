@@ -20,9 +20,11 @@ def _fixture(root, ray, nodes):
         lo, hi = (u-width/2, 3, v-1), (u+width/2, 4.25, v+1)
         if kind == "miss":
             lo, hi = (lo[0], 6, lo[2]), (hi[0], 7, hi[2])
-        boxes.append((lo, hi, lo, hi))
+        # a header box reversed on x and z, as Obj_MaFlPrMarseTorch01.o3d's is, over an ordinary solid plate
+        boxes.append((lo, hi, (hi[0], lo[1], hi[2]), (lo[0], hi[1], lo[2])) if kind == "reversed" else (lo, hi, lo, hi))
         places.append(Placement(0, 100+i, f"0:{100+i}", (x, 0, -z), (0, 0, 0, 1), (1, 1, 1), None))
         # The two supports are exactly tied at y=4; only C is steep and only C has an underside.
+        kind = "solid" if kind == "reversed" else kind
         ramp = kind == "ramp"
         size = 1/32 if ramp else .5
         verts = [(u+dx, 4 + (8*dx if ramp else 0), v+dz) for dx, dz in
@@ -34,7 +36,7 @@ def _fixture(root, ray, nodes):
         shapes.append((verts, tris))
     pack = _AuthoredPack(root, boxes)
     for i, (node, (verts, tris)) in enumerate(zip(nodes, shapes)):
-        kind = node[0]
+        kind = "solid" if node[0] == "reversed" else node[0]
         pack.models["bindings"][f"0:{100+i}"] = pack.models["bindings"][f"0:{i}"]
         if kind == "sfx":
             pack.models["bindings"][f"0:{100+i}"] = {"kind": "MODELTYPE_SFX", "source": None, "status": "non-mesh"}
@@ -63,7 +65,7 @@ class LinkWidthTests(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("cc") and (ROOT / "hz/src/lib/hzmath.h").is_file(), "requires cc and Kaigen headers")
 class LinkOrderTests(unittest.TestCase):
-    def contacts(self, ray, *nodes):
+    def contacts(self, ray, *nodes, probe="collision_link_probe.c"):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "private").mkdir()
@@ -71,7 +73,7 @@ class LinkOrderTests(unittest.TestCase):
             shutil.copyfile(ROOT / "src/flyff/collision.h", root / "collision.h")
             subprocess.run(["cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
                             "-Wno-unused-parameter", "-isystem", str(ROOT / "hz/src"), "-I", str(root),
-                            str(Path(__file__).with_name("collision_link_probe.c")), "-lm", "-o", str(root / "probe")],
+                            str(Path(__file__).with_name(probe)), "-lm", "-o", str(root / "probe")],
                            check=True)
             out = subprocess.check_output([root / "probe", *map(str, ray)], text=True).splitlines()
             return [tuple(map(float, line.split())) for line in out]
@@ -89,6 +91,24 @@ class LinkOrderTests(unittest.TestCase):
     def test_static_object_with_effect_model_is_a_non_hitting_client_head(self):
         result = self.contacts((33, 33), ("sfx", 33, 33, 3), ("solid", 33, 33, 3), ("ramp", 33, 33, 3))
         self.assertEqual(result, [(4, 1, .5), (4, 0, -1)])
+
+    def test_reversed_box_misses_on_the_client_and_hits_on_the_server(self):
+        # Neuz's IsTouchAABB_Line meets no reversed box (xUtil3D.cpp:127-202); WORLDSERVER's IntrSegment3Box3_Test takes
+        # absolute half-extents (WORLDSERVER/VersionCommon.h:22-26, Obj.cpp:152, xUtil3D.cpp:305-398). The reversed head
+        # keeps its link place: the server's drop stops on its plate at 4, the client's passes to the next node, whose
+        # first listed face met is its box's bottom at 6 (WorldIntersect.cpp:283-320; Object3D.cpp:2042-2054), and only
+        # the server's line from 5 m meets the plate
+        result = self.contacts((33, 33), ("reversed", 33, 33, 3), ("miss", 33, 33, 3), probe="collision_side_probe.c")
+        self.assertEqual(result, [(1, 6, 0, -1), (1, 4, 1, .2)])
+        # behind an ordinary head the reversed node is never reached by either drop
+        result = self.contacts((33, 33), ("miss", 33, 33, 3), ("reversed", 33, 33, 3), probe="collision_side_probe.c")
+        self.assertEqual(result, [(1, 6, 0, -1), (1, 6, 1, .2)])
+
+    def test_reversed_box_keeps_its_link_node_in_the_cooker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            text = _fixture(Path(tmp), (33, 33), [("reversed", 33, 33, 3), ("solid", 33, 33, 3)])
+        self.assertIn("enum { FF_COLL_MODELS = 2, FF_COLL_INSTANCES = 2 };", text)
+        self.assertIn("{-1.5f,4.25f,-1.0f}", text)
 
     def test_cross_bucket_z_before_x_even_against_insertion_order(self):
         # Native Z=35 picks rows 8,9 at level zero; C at (9,8) comes before B at (8,9).

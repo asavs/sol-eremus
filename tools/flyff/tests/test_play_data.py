@@ -520,7 +520,7 @@ int main(void) {
         self.assertIn("static const FfItemSpawnSpec *const ff_itemspawn_specs = (FfItemSpawnSpec *)0;", text)
         self._item_row()
         _, text = prepare_play(self.pack, self.select)
-        self.assertIn("ff_itemspawn_specs[] = {\n{.item=94001u,.count=8,.rgn_time=300,.seconds=150,.item_min=1,.item_max=2,"
+        self.assertIn("ff_itemspawn_specs[] = {\n{.item=94001u,.count=8,.rgn_time=300,.seconds=150,.item_min=1,.item_max=2,.rated=0,"
                       ".x=81.0f,.y=7.0f,.z=-83.0f,.xmin=60.0f,.zmin=-91.0f,.xmax=87.0f,.zmax=-71.0f}", text)
         self.assertIn("#define FF_ITEMSPAWN_SPEC_COUNT 1", text)
 
@@ -529,6 +529,7 @@ int main(void) {
             lambda t: t._item_row(item_max=0),
             lambda t: t._item_row(item_min=0, item_max=0),
             lambda t: t._item_row(rect=[60, 71, 270, 91]),
+            lambda t: (t._item_row(), t._item_row()),
             lambda t: (t._item_row(), t.select["gameplay"].update(items=["MI_AUTHORED"])),
             lambda t: (t._item_row(), t.select["gameplay"].update(items=["II_AUTHORED", "II_AUTHORED"])),
             lambda t: t.select["gameplay"].update(extra=[]),

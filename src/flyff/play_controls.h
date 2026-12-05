@@ -351,7 +351,7 @@ static void ff_town_client(FlyffRuntime *s) {
 // the first touching face of a static object's collision mesh; retail walks only unculled objects, nearest first
 static b32 ff_play_line_blocked(void *context, v3 from, v3 to) {
   f32 t;
-  return ff_collision_line(from, to, &t);
+  return ff_collision_line(from, to, false, &t);
 }
 
 static void ff_play_start_session(FlyffRuntime *s, b32 assist) {

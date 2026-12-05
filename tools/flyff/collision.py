@@ -7,6 +7,7 @@ here bakes nothing, and no render-mesh collider is substituted for it.
 """
 
 import struct
+from math import isfinite
 
 from .world import _float, compile_world
 
@@ -67,7 +68,7 @@ def bake_collision(pack, world):
     models, instances, verts, tris = {}, [], [], []
     bounds_by_geom, links = {}, {}
     rows = []
-    unbaked = {"null": 0, "sfx": 0, "unresolved": 0, "unbounded": 0, "reversed": 0}
+    unbaked = {"null": 0, "sfx": 0, "unresolved": 0, "unbounded": 0}
     for _, tile in sorted(world.tiles.items(), key=lambda row: row[0][::-1]):
         for p in tile.placements:
             if p.type_id != 0:
@@ -88,19 +89,13 @@ def bake_collision(pack, world):
             geom = mesh.get("geometry")
             if geom and geom not in bounds_by_geom:
                 bounds = list(map(float, pack.json(geom)["bounds"]))
-                _require(len(bounds) == 6 and sum(bounds[i] > bounds[i + 3] for i in range(3)) != 1,
-                         f"{source}: bad model bounds")
+                # kept as authored even where reversed: each build's box test reads it its own way (collision.h)
+                _require(len(bounds) == 6 and all(map(isfinite, bounds)), f"{source}: bad model bounds")
                 bounds_by_geom[geom] = bounds
             bounds = bounds_by_geom.get(geom)
             if ref is None:
                 unbaked["null"] += 1
                 # Neuz inserts this node even though the box test rejects it; WorldServer drops it before insertion.
-                links.setdefault(_link_bucket(p, bounds, world.mpu), []).append(None)
-                continue
-            if bounds and sum(bounds[i] > bounds[i + 3] for i in range(3)) >= 2:
-                # IsTouchAABB_Line's clipped faces each need the point inside the other two axes, so a box reversed on
-                # two axes meets no line: the object is linked but never blocks (xUtil3D.cpp:127-200, ModelObject.cpp:390-412)
-                unbaked["reversed"] += 1
                 links.setdefault(_link_bucket(p, bounds, world.mpu), []).append(None)
                 continue
             if ref not in models:
@@ -122,8 +117,7 @@ def bake_collision(pack, world):
     lines = [f"// {len(instances)} static placements bake their native collision mesh; "
              f"{unbaked['null']} null meshes and {unbaked['sfx']} effects do not block, "
              f"{unbaked['unresolved']} have no model record; "
-             f"{unbaked['unbounded']} models have no geometry record and take their mesh's extent as their box; "
-             f"{unbaked['reversed']} have a box reversed on two axes and do not block",
+             f"{unbaked['unbounded']} models have no geometry record and take their mesh's extent as their box",
              f"enum {{ FF_COLL_MODELS = {len(rows)}, FF_COLL_INSTANCES = {len(instances)} }};",
              "static const f32 ff_coll_verts[] = {"]
     for i in range(0, len(verts), 8):

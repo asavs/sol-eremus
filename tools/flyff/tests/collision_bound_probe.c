@@ -9,8 +9,8 @@ int main(void) {
     f32 x = xs[i], top = -65535.0f, t = 0;
     v3 slide = {0};
     b32 under = ff_collision_support((v3){x, 1, -0.5f}, false, &top, &slide);
-    b32 line = ff_collision_line((v3){x, 0.2f, 1}, (v3){x, 0.2f, -2}, &t);
-    v3 probe = {0, 0, -2}, out = ff_collision_slide((v3){x, 0.2f, 1}, probe);
+    b32 line = ff_collision_line((v3){x, 0.2f, 1}, (v3){x, 0.2f, -2}, false, &t);
+    v3 probe = {0, 0, -2}, out = ff_collision_slide((v3){x, 0.2f, 1}, probe, false);
     printf("%d %d %d ", under, line, out.x != probe.x || out.z != probe.z);
   }
   printf("\n");
