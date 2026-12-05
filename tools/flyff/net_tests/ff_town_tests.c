@@ -11929,12 +11929,15 @@ void test_ff_town_reversed_box_prediction(void) {
 #include "ff_click_wire_tests.inc"
 
 // every lane: one frame of client 0's ordered key messages (a key, | FT_UI_UP for its release; FT_UI_CHAR | cp a
-// typed character) through ff_play_frame, run until a client frame takes them, then the FfInput it wrote
+// typed character) through ff_play_frame, run until a client frame takes them, then the FfInput that frame's new
+// input tick carries
 #define FT_UI_UP 0x80000000u
 #define FT_UI_CHAR 0x40000000u
 hz_internal u32 ft_enter_frame(FtSim *sim, const u32 *msg, u32 n) {
   local_shared u32 keys;
+  local_shared NetTick tick;
   if (is_main_thread()) {
+    tick = sim->c[0].player->seen.input_tick;
     AppInputEvents *ev = &sim->c[0].frame->input_events;
     for (u32 i = 0; i < n; ++i)
       ev->events[i] = (msg[i] & FT_UI_CHAR) ? (AppInputEvent){.type = INPUT_EVENT_CHAR, .character.codepoint = msg[i] & 0xffffu}
@@ -11952,7 +11955,7 @@ hz_internal u32 ft_enter_frame(FtSim *sim, const u32 *msg, u32 n) {
     ft_run(sim, 1);
   }
   if (is_main_thread()) {
-    test_check_true(!sim->c[0].frame->input_events.len);
+    test_check_true(!sim->c[0].frame->input_events.len && sim->c[0].player->seen.input_tick != tick);
     keys = FT_CLIENT(sim, 0, FfInput)->keys;
   }
   lane_sync();
@@ -11968,7 +11971,7 @@ hz_internal u32 ft_enter_frame(FtSim *sim, const u32 *msg, u32 n) {
 void test_ff_ui_enter_wire(void) {
   FtSim *sim = ft_walk_join();
   local_shared v3 start;
-  local_shared u32 keys;
+  u32 keys;
   const u32 c_down[] = {KEY_C}, batch[] = {KEY_ENTER, KEY_ENTER | FT_UI_UP, KEY_C | FT_UI_UP, KEY_W, KEY_SPACE};
   const u32 esc[] = {KEY_ESCAPE, KEY_ESCAPE | FT_UI_UP}, release[] = {KEY_W | FT_UI_UP, KEY_SPACE | FT_UI_UP};
   const u32 typed[] = {KEY_ENTER, KEY_ENTER | FT_UI_UP, KEY_W, FT_UI_CHAR | 'w', KEY_W | FT_UI_UP};
