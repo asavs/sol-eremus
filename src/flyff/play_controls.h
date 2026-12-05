@@ -710,17 +710,28 @@ static void ff_play_present(FlyffRuntime *s) {
     b32 loop;
     f32 seek;
     CString token = ff_play_pose(p, &s->motion, s->landing > 0, &loop, &seek);
-    ff_model_set_transform(s->ecs,&s->player,actor_transform(s));
-    i32 playing = ff_model_play(s->ecs,s->assets,&s->player,token,loop,s->player_seq != p->motion_seq);
+    Transform tr = actor_transform(s);
+    // the server's PARTS_RIDE seats the rider; the predicted avatar carries its pitch, propulsion and turn
+    const FfRideDef *ride = ff_ride_def(s->client ? s->seen.said.gear.item[FF_PARTS_RIDE] : 0);
+    b32 mounted = ride && p->hp > 0;
+    if (ride) {
+      const FfBody *body = s->seen.own ? ecs_component_get(s->ecs,s->seen.own,FfBody) : NULL;
+      const FfStride *stride = s->seen.own ? ecs_component_get(s->ecs,s->seen.own,FfStride) : NULL;
+      tr.rotation = ff_ride_rotation(s->heading, body ? body->flight_pitch : 0);
+      if (mounted) token = ff_ride_pose(ride, stride && stride->flight_on, s->motion.turn), loop = true, seek = -1;
+    }
+    ff_model_set_transform(s->ecs,&s->player,tr);
+    i32 playing = ff_model_play(s->ecs,s->assets,&s->player,token,loop,!mounted && s->player_seq != p->motion_seq);
     s->player_seq = p->motion_seq;
     if (playing == 1 && seek >= 0) {
       ff_model_speed(s->ecs,&s->player,0);
       ff_model_seek(s->ecs,&s->player,seek);
     } else if (playing == 1) {
-      ff_model_speed(s->ecs,&s->player,p->player_motion ? p->motion_speed : 1);
+      ff_model_speed(s->ecs,&s->player,p->player_motion && !mounted ? p->motion_speed : 1);
     }
     ff_model_report_pose(s->ecs,s->assets,&s->player);
     ff_equipment_update(s->ecs,s->assets,&s->equipped,&s->player,p->weapon_id);
+    ff_ride_update(s->ecs,s->assets,&s->ride,&s->player,ride ? ride->item : 0);
   }
   ff_media_location(&s->media,s->focus);
 }

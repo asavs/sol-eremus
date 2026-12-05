@@ -3,7 +3,8 @@
 import math
 
 from .models import _glb
-from .play_data import _need, _one, _radius, _row, _uint, mover_drop_items
+from .guide_npcs import _symbols
+from .play_data import _motion, _need, _one, _radius, _ref, _row, _uint, mover_drop_items
 from .world import _cstring, _float
 
 
@@ -31,12 +32,7 @@ def _socket(chr_data, doc, suffix, role):
     return n["name"], local
 
 
-def prepare_equipment(pack, selection):
-    """Return private/equipment.inc and the extra typed model keys to stage."""
-    cfg = selection["gameplay"]
-    sheets = [pack.tables[origin, "propItem.txt"]["data"] for origin in ("server", "client")]
-    typ = _uint(pack.tables["server", "define.h"]["data"]["symbols"]["OT_ITEM"])
-    models = pack.catalog("models")
+def _carrier(pack, selection, models):
     owner = selection["player"]
     player = models["bindings"][owner]
     chr_src = player["chrSource"]
@@ -50,22 +46,75 @@ def prepare_equipment(pack, selection):
     part = models["bindings"][provider]["parts"][tag]
     _need(part["chrSource"] == chr_src and part["motionBinding"] == owner, "carrier is not bound to player CHR")
     carrier, _ = _glb(pack.path(part["asset"]))
+    return shard["data"], carrier
+
+
+def _item_mesh(pack, models, typ, symbol):
+    rows = [_row(pack.tables[origin, "propItem.txt"]["data"], "item", symbol) for origin in ("server", "client")]
+    ident = rows[0][2]
+    _need(rows[1][2] == ident, "client and server equipment identities differ")
+    idx = _uint(ident["id"])
+    key = f"{typ}:{idx}"
+    mesh = models["bindings"].get(key, {})
+    _need(mesh.get("index") == idx and mesh["type"] == typ and mesh["symbol"] == symbol
+          and mesh["kind"] in ("MODELTYPE_MESH", "1") and mesh["status"] == "ready"
+          and not mesh.get("ambiguous") and not mesh.get("modular") and mesh.get("asset")
+          and mesh["asset"].endswith(".glb"), f"missing rigid OT_ITEM render binding for {symbol}")
+    pack.key(mesh["asset"])
+    return key, idx, rows[0], rows[1], mesh
+
+
+def prepare_rides(pack, selection):
+    """The starter broom and board as their rider shows them: private/rides.inc, the selection with the rider's mounted
+    clips added, and the ride meshes' typed model keys. OBJMSG_MODE_FLY loads the ride's OT_ITEM model
+    (ActionMoverMsg.cpp:1090); ProcessState2 plays the item's dwUseMotion + MTA_FSTAND1, MTA_FRUNNING1, MTA_FLTURN1 and
+    MTA_FRTURN1 (ActionMoverState2.cpp:468-512); a broom (IK3_STICK) is lifted to CHR bone 0 (MoverRender.cpp:601-608)."""
+    models = pack.catalog("models")
+    typ = _uint(pack.tables["server", "define.h"]["data"]["symbols"]["OT_ITEM"])
+    symbols = _symbols(pack, "client", "defineNeuz.h")
+    player = models["bindings"][selection["player"]]
+    chr_data, carrier = _carrier(pack, selection, models)
+    skin = _one(carrier["skins"], "carrier skin")
+    root = carrier["nodes"][skin["joints"][0]]
+    _need(root.get("extras", {}).get("sourceJointName", root["name"]) == chr_data["bones"][0]["name"],
+          "broom carrier root disagrees with native CHR bone 0")
+    keys, clips, defs = set(), list(selection["motions"]), []
+    for symbol, kind in (("II_RID_RID_STI_MAGIC", "IK3_STICK"), ("II_RID_RID_BOR_HOVER", "IK3_BOARD")):
+        key, idx, (server, refs, _), (client, _, _), _ = _item_mesh(pack, models, typ, symbol)
+        base = server["dwUseMotion"]
+        _need(client["dwParts"] == server["dwParts"] == "PARTS_RIDE"
+              and client["dwItemKind3"] == server["dwItemKind3"] == kind
+              and client["dwUseMotion"] == base and isinstance(base, str) and base.startswith("MTI_FSTAND1_"),
+              f"{symbol}: inconsistent ride type or base motion")
+        first = _ref(server, refs, "dwUseMotion", "motionSlot")
+        keys.add(key)
+        poses = []
+        for action in ("FSTAND1", "FRUNNING1", "FLTURN1", "FRTURN1"):
+            token = f"MTI_{action}_{base.removeprefix('MTI_FSTAND1_')}"
+            _need(_motion(player, token) == first + _uint(symbols["MTA_" + action]),
+                  f"{symbol}: incorrect mounted motion slot for {token}")
+            poses.append(_cstring(token))
+            if token not in clips:
+                clips.append(token)
+        defs.append(f"  {{{idx}u,{int(kind == 'IK3_STICK')},{','.join(poses)}}},")
+    return ({**selection, "motions": clips},
+            "\n".join([f"static const u32 ff_ride_type = {typ}u;",
+                       f"static const CString ff_broom_root = {_cstring(root['name'])};",
+                       "static const FfRideDef ff_ride_defs[] = {", *defs, "};", ""]), keys)
+
+
+def prepare_equipment(pack, selection):
+    """Return private/equipment.inc and the extra typed model keys to stage."""
+    cfg = selection["gameplay"]
+    typ = _uint(pack.tables["server", "define.h"]["data"]["symbols"]["OT_ITEM"])
+    models = pack.catalog("models")
+    chr_data, carrier = _carrier(pack, selection, models)
     keys, weapons, tiers, ground = set(), [], [], []
 
     def item(symbol):
-        rows = [_row(sheet, "item", symbol) for sheet in sheets]
-        ident = rows[0][2]
-        _need(rows[1][2] == ident, "client and server equipment identities differ")
-        idx = _uint(ident["id"])
-        key = f"{typ}:{idx}"
-        mesh = models["bindings"][key]
-        _need(mesh["index"] == idx and mesh["type"] == typ and mesh["symbol"] == symbol
-              and mesh["kind"] in ("MODELTYPE_MESH", "1") and mesh["status"] == "ready"
-              and not mesh.get("ambiguous") and not mesh.get("modular") and mesh.get("asset")
-              and mesh["asset"].endswith(".glb"), f"missing rigid OT_ITEM render binding for {symbol}")
-        pack.key(mesh["asset"])
+        key, idx, server, client, mesh = _item_mesh(pack, models, typ, symbol)
         keys.add(key)
-        return idx, rows[0][0], rows[1][0], mesh
+        return idx, server[0], client[0], mesh
 
     for field, kind, suffix, role in (("sword", "IK3_SWD", "r hand", "rightHand"),
                                        ("knuckle", "IK3_KNUCKLEHAMMER", "r forearm", "knuckle")):
@@ -74,7 +123,7 @@ def prepare_equipment(pack, selection):
             _need(row["dwItemKind1"] == "IK1_WEAPON" and row["dwItemKind3"] == kind
                   and row["dwParts"] == "PARTS_RWEAPON" and row["bPartFile"] == 0,
                   f"not a supported native active-hand {field}")
-        joint, local = _socket(shard["data"], carrier, suffix, role)
+        joint, local = _socket(chr_data, carrier, suffix, role)
         cols = ",".join("{" + ",".join(map(_float, local[i:i+4])) + "}" for i in range(0, 16, 4))
         weapons.append(f"  {{{idx}u,{_cstring(joint)},{{.m={{{cols}}}}}}},")
     def on_ground(mesh):
