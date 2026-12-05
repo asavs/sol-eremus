@@ -752,6 +752,9 @@ static b32 ff_town_hand_id(u32 item) {
 
 static b32 ff_town_gear_hand(const FfGear *gear) { return ff_town_hand_id(gear->item[FF_PARTS_RWEAPON]); }
 
+// IsFly: RedoEquip holds OBJSTAF_FLY to a ride in PARTS_RIDE (MoverEquip.cpp:1984-1990, 2028-2034)
+static b32 ff_town_flying(const FfGear *gear) { return gear->item[FF_PARTS_RIDE] != 0; }
+
 // GetActiveHandItemProp on the server (Mover.cpp:2949-2953): the right hand's row, II_WEA_HAN_HAND's when it is empty
 static const FfItemProp *ff_town_hold(const FfGear *gear) {
   const FfItemProp *p = ff_item_prop(gear->item[FF_PARTS_RWEAPON]);
@@ -1396,6 +1399,8 @@ static b32 ff_town_chain(EcsWorld *world, FfStride *t, FfMotion *m, FfSwing *w, 
   const FfTownMobs *ms = ecs_resource_get(world, FfTownMobs);
   const FfMob *mob = ms ? ecs_component_get(world, ms->entity[t->target], FfMob) : NULL;
   if (!mob || mob->state != FF_TOWN_MOB_ALIVE || mob->serial != t->serial) return false;
+  // a rider's ATK1 ends with ResetState and chains nothing (_ProcessStateAttack2, ActionMoverState2.cpp:557-566)
+  if (ff_town_flying(gear)) return false;
   const FfJobSpec *j = &ff_job_specs[0];
   CString token = (CString)(t->combo == 0 ? j->attack2_motion : t->combo == 1 ? j->attack3_motion : j->attack4_motion);
   const FfMotionDef *clip = ff_model_motion_def(ff_player_type, ff_player_spec.id, token);
@@ -1435,8 +1440,6 @@ static void ff_town_fly(FfBody *b, FfStride *t, FfSwing *w, const FfInput *in, u
 static const FfItemProp *ff_town_ride(const FfGear *g) {
   return g->item[FF_PARTS_RIDE] ? ff_item_prop(g->item[FF_PARTS_RIDE]) : NULL;
 }
-
-static b32 ff_town_flying(const FfGear *g) { return ff_town_ride(g) != NULL; }
 
 // both sides, each tick: the avatar's mover in ff_play_step's order. The input's new destination is set (SetDestPos)
 // and a destination it dropped stops the mover (ProcessMoveArrival, MoverMove.cpp:250-254); then each 16 ms step runs
@@ -1567,9 +1570,6 @@ static b32 ff_town_can_dismount(const FfBody *body, const FfStride *stride, cons
   return character->hp > 0 && !(stride->flags & FF_STRIDE_SWING) && attr != FF_ATTR_NOFLY && attr != FF_ATTR_NOWALK && attr != FF_ATTR_NOMOVE;
 }
 
-// RedoEquip: a worn PARTS_RIDE item is flight mode, none is ground mode (MoverEquip.cpp:1984-2038)
-static b32 ff_town_flying(const FfGear *g) { return g->item[FF_PARTS_RIDE] != 0; }
-
 // UnequipRide's EquipItem(FALSE): the gates above, then the ride to the bag, a Vagrant ride removed
 // (MoverEquip.cpp:2555-2581); also the forced dismount ActionMoverCollision.cpp:94 calls at the reverted position
 static b32 ff_town_dismount(const FfBody *body, const FfStride *stride, const FfCharacter *character, FfPurse *purse,
@@ -1597,9 +1597,15 @@ static u32 ff_town_attack(FfTownCtx *x, u32 slot, u32 serial, u32 skill, u32 use
   i32 learned = job ? g->skill[skill - 1] : 0;
   // a skill at level 0 or past its ExpertMax is dropped before anything answers (DPSrvrLux.cpp:74-75)
   if (job && (!k || learned < 1 || learned > job->expert_max)) return FF_TOWN_IGNORED;
+  b32 flying = ff_town_flying(x->p.gear);
+  // DoUseSkill refuses before testing the hand, reach, FP or MP (MoverSkill.cpp:288-296).
+  if (job && flying) return FF_TOWN_IGNORED;
   const FfMob *m = ecs_component_get(x->world, x->mobs->entity[slot], FfMob);
   // DoUseSkill returns FALSE without a word for a dead caster or a target that is gone (MoverSkill.cpp:293-296, 337)
   if (!m || m->state != FF_TOWN_MOB_ALIVE || m->serial != serial) return job ? FF_TOWN_IGNORED : FF_TID_TARGET;
+  // IsAttackAble keeps the client from sending at a mob of the other mode, and GetHitType fails its hit
+  // (WndWorldControlPlayer.cpp:796; Mover.cpp:6612-6615; MoverAttack.cpp:1906-1907)
+  if (!ff_combat_air_target(flying, &ff_mob_specs[m->spec])) return FF_TOWN_IGNORED;
   // a dead mover is in an action state, which refuses OBJMSG_ATKn (ActionMoverMsg.cpp:600-601); reach is the full 3D
   // distance (Obj.cpp:794-815)
   if (c->hp <= 0) return job ? FF_TOWN_IGNORED : FF_TID_INVALID;
@@ -1681,7 +1687,8 @@ static void ff_town_next_skill(FfTownCtx *x) {
       return;
     }
     bar->action_point = left;
-    if (x->p.character->hp <= 0 || !ff_town_live(x, bar->target, bar->serial)) continue;
+    // CMD_SetUseSkill answers a rider 0, as it does a dead caster (MoverMsg.cpp:176)
+    if (ff_town_flying(x->p.gear) || x->p.character->hp <= 0 || !ff_town_live(x, bar->target, bar->serial)) continue;
     bar->approach = true;
     return;
   }
@@ -1702,7 +1709,7 @@ static void ff_town_arrive(FfTownCtx *x) {
   }
   const FfMob *m = ff_town_live(x, bar->target, bar->serial);
   const FfSkillSpec *k = ff_town_skill_spec(ff_job_skills[bar->slot[bar->queue] - 1].id);
-  if (!m || !k || x->p.character->hp <= 0) {
+  if (!m || !k || ff_town_flying(x->p.gear) || x->p.character->hp <= 0) {
     ff_town_end_queue(bar);
     return;
   }
@@ -1735,7 +1742,10 @@ static u32 ff_town_skill_bar(FfTownCtx *x, u32 packed) {
 static void ff_town_contacts(FfTownCtx *x) {
   FfStride *t = x->stride;
   for (FfAvatar *a = x->p.avatar; a->contacts != t->contacts; ++a->contacts) {
-    if (!ff_town_live(x, t->target, t->serial) || x->fight->count == FF_TOWN_FIGHT) continue;
+    // GetHitType fails a hit across the flight line (MoverAttack.cpp:1906-1907; Mover.cpp:6612-6615)
+    const FfMob *mob = ff_town_live(x, t->target, t->serial);
+    if (!mob || !ff_combat_air_target(ff_town_flying(x->p.gear), &ff_mob_specs[mob->spec]) ||
+        x->fight->count == FF_TOWN_FIGHT) continue;
     // the damage message names the caster as attacker, which cancels its cast as it would the victim's
     // (DPClient.cpp:1811-1818)
     ff_town_cast_cancel(x->p.cast);
@@ -2894,13 +2904,17 @@ ecs_system(ff_town_cast_requests, EcsIn(FfInput), EcsInOut(FfAvatar), EcsInOut(F
     if (!ff_town_requested(in, a->applied) || !ff_town_valid_payload(in)) continue;
     FfCast *c = ecs_sys_get_component_mut(FfCast, i);
     const FfItemProp *p = in->op == FF_REQ_USE ? ff_item_prop(ecs_sys_get_component(FfPurse, i)->item[in->a]) : NULL;
+    // IsUseItemReadyTime refuses a rider every item with a ready time, after a running cast's TID_PK_BLINK_LIMIT
+    // (Mover.cpp:2800-2823; SendDoUseItem, DPClient.cpp:10257). Only the client asks it, so the server holds it here
+    b32 aloft = p && p->ready_ms && ff_town_flying(ecs_sys_get_component(FfGear, i));
     u32 answer = FF_TOWN_IGNORED;
     b32 ride = p && p->parts == FF_PARTS_RIDE && p->ready_ms;
-    if (ff_town_town_wing(p) || ride) {
+    if (aloft || ff_town_town_wing(p) || ride) {
       // DoUseItem returns for a dead mover before anything else, and says nothing (MoverSkill.cpp:1275-1279)
       const FfCharacter *ch = ecs_sys_get_component(FfCharacter, i);
       if (ch->hp > 0) {
-        if (ride && !ff_town_can_mount(ecs_sys_get_component(FfBody, i), ecs_sys_get_component(FfStride, i), ch, ecs_sys_get_component(FfGear, i), p))
+        if (aloft && !c->slot) answer = FF_TID_FLIGHT_NOUSE;
+        else if (ride && !c->slot && !ff_town_can_mount(ecs_sys_get_component(FfBody, i), ecs_sys_get_component(FfStride, i), ch, ecs_sys_get_component(FfGear, i), p))
           answer = FF_TID_CANNOT_EQUIP;
         else answer = ff_town_cast_begin(c, in->a, p, tick);
       }
@@ -3133,6 +3147,13 @@ static const FfBody *ff_mob_quarry(const FfMobCtx *x, EcsEntity e) {
   return c && b && c->hp > 0 ? b : NULL;
 }
 
+// a mob and an avatar fight only in the same mode: the bFlying row against IsFly (AIMonster.cpp:1619-1629;
+// MoverAttack.cpp:1909-1922 without __JHMA_VER_8_6, VersionCommon.h)
+static b32 ff_mob_can_hit(const FfMobCtx *x, const FfMobSpec *spec, EcsEntity avatar) {
+  const FfGear *gear = ecs_component_get(x->world, avatar, FfGear);
+  return gear && ff_combat_air_target(ff_town_flying(gear), spec);
+}
+
 // DoReturnToBegin: the target let go, homeward at 2.66 and immune until within 7 m of the anchor (AIMonster.cpp:286-299)
 static void ff_mob_go_home(const FfMobCtx *x, FfMob *m, FfMobBrain *b) {
   b->returning = b->has_dest = true, b->arrived = false;
@@ -3199,7 +3220,7 @@ static void ff_mob_strike(const FfMobCtx *x, FfMob *m, FfMobBrain *b, const FfMo
   b->striking = false;
   EcsEntity e = b->strike_target;
   const FfBody *q = ff_mob_quarry(x, e);
-  if (!q) return;
+  if (!q || !ff_mob_can_hit(x, spec, e)) return;
   if (b->strike_method != 3 && !ff_combat_reach(q->pos, m->pos, 10.0f, ff_player_spec.radius, spec->radius)) return;
   b->landed_tick = x->tick, b->landed_on = e, b->landed_damage = 0, b->landed_flags = FF_AF_MISS;
   if (!b->strike_hit) return;
@@ -3245,6 +3266,8 @@ static void ff_mob_think(const FfMobCtx *x, FfMob *m, FfMobBrain *b, FfMobEnemie
       for (u32 k = 0; k < x->avatars->count; ++k) {
         const FfBody *q = ff_mob_quarry(x, x->avatars->entity[k]);
         if (!q || v3_distancesq(q->pos, m->pos) >= (f32)(spec->scan * spec->scan)) continue;
+        // ScanTarget passes over a rider for a ground mob (AIInterface.cpp:233-243)
+        if (!ff_mob_can_hit(x, spec, x->avatars->entity[k])) continue;
         ff_mob_rage(x, m, b, x->avatars->entity[k]);
         return;
       }
@@ -3277,7 +3300,8 @@ static void ff_mob_think(const FfMobCtx *x, FfMob *m, FfMobBrain *b, FfMobEnemie
     ff_mob_idle(x, m, b);
     return;
   }
-  if (ff_town_safe(quarry->pos)) {
+  // A target taking off breaks a ground mob's chase, even at the same height (AIMonster.cpp:1609-1629).
+  if (ff_town_safe(quarry->pos) || !ff_mob_can_hit(x, spec, b->target)) {
     ff_mob_go_home(x, m, b);
     return;
   }

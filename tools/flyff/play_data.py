@@ -27,7 +27,7 @@ SCHEMA = {
         "const char *": "model_key name attack3_motion",
         "int": "level hp str sta dex hr er armor atk_min atk_max atk3_min atk3_max reattack_ms xp scan "
         "npc_atk_bp pc_def_bp pc_atk_bp npc_def_bp gold_min gold_max max_item random_opts correction unowned "
-        "kind_once fly_by_attack near_split gold_row berserk_hp",
+        "kind_once fly_by_attack near_split gold_row berserk_hp flying",
         "float": "speed radius scale attack_range berserk_mul",
     },
     "Spawn": {"int": "spec count rgn_time seconds attack_count", "float": "x y z xmin zmin xmax zmax angle"},
@@ -698,6 +698,7 @@ def prepare_play(pack, selection):
                 "radius": _radius(pack, models, [binding], scale),
                 "scale": scale,
                 "attack_range": 2.0,
+                "flying": m["bFlying"],
                 "npc_atk_bp": npc,
                 "pc_def_bp": npc,
                 "pc_atk_bp": pc,

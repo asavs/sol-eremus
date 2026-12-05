@@ -116,6 +116,7 @@ static CString ff_town_tid_text(u32 tid) {
                  : tid == FF_TID_LIMITMP       ? (CString)ff_limit_mp_text
                  : tid == FF_TID_LIMITFP       ? (CString)ff_limit_fp_text
                  : tid == FF_TID_WRONGITEM     ? (CString)ff_skill_wrongitem_text
+                 : tid == FF_TID_FLIGHT_NOUSE  ? (CString)ff_flight_nouse_text
                                                : ff_party_refused_text(tid);
 }
 

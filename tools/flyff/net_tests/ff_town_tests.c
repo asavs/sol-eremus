@@ -10359,6 +10359,7 @@ void test_ff_town_tutorial_06_short(void) {
 }
 
 #include "ff_stride_tests.inc"
+#include "ff_flight_action_tests.inc"
 
 // ---------- ASA-29: the level-15 Mercenary job change (call path 06) ----------
 

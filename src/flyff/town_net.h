@@ -142,6 +142,7 @@ enum {
   FF_TID_PARTY_NOTMEMBER,   // TID_GAME_PARTYNOTEXMEMBER
   FF_TID_PARTY_NONE,        // TID_GAME_NOPARTY
   FF_TID_WRONGITEM,         // TID_GAME_WRONGITEM: the held item is not the hold the skill asks for
+  FF_TID_FLIGHT_NOUSE,      // TID_PK_FLIGHT_NOUSE: an item with a ready time, used while riding
 };
 
 // a connection before it plays: it names its key, the server binds it to a character or says why not
