@@ -124,10 +124,13 @@ void test_app_register(void) {
   REGISTER_TEST_MULTICORE(test_ff_party_exp);
   REGISTER_TEST_MULTICORE(test_ff_party_exp_range);
   REGISTER_TEST_MULTICORE(test_ff_party_exp_anchor);
+  REGISTER_TEST_MULTICORE(test_ff_party_exp_anchor_hits);
   REGISTER_TEST_MULTICORE(test_ff_party_level);
+  REGISTER_TEST_MULTICORE(test_ff_party_level_deaths);
   REGISTER_TEST_MULTICORE(test_ff_party_offline);
   REGISTER_TEST_MULTICORE(test_ff_party_leader_offline);
   REGISTER_TEST_MULTICORE(test_ff_party_timeout);
+  REGISTER_TEST_MULTICORE(test_ff_party_timeout_aligned);
   REGISTER_TEST_MULTICORE(test_ff_party_all_offline);
   REGISTER_TEST_MULTICORE(test_ff_party_loot_window);
   REGISTER_TEST_MULTICORE(test_ff_party_gold);
@@ -142,6 +145,7 @@ void test_app_register(void) {
   REGISTER_TEST_MULTICORE(test_ff_party_invite_swing);
   REGISTER_TEST_MULTICORE(test_ff_party_confirm_recovers);
   REGISTER_TEST_MULTICORE(test_ff_party_chain_battle);
+  REGISTER_TEST_MULTICORE(test_ff_party_session);
   REGISTER_TEST_MULTICORE(test_ff_stride_nowalk_correction);
   REGISTER_TEST_MULTICORE(test_ff_stride_nomove_correction);
   REGISTER_TEST_MULTICORE(test_ff_stride_deck_correction);
@@ -154,7 +158,10 @@ void test_app_register(void) {
   REGISTER_TEST_MULTICORE(test_ff_town_dorivinig);
   REGISTER_TEST_MULTICORE(test_ff_town_world_quest_items);
   REGISTER_TEST_MULTICORE(test_ff_town_item_row_rates);
+  REGISTER_TEST_MULTICORE(test_ff_town_item_rest_heights);
   REGISTER_TEST_MULTICORE(test_ff_town_reversed_box_prediction);
+  REGISTER_TEST_MULTICORE(test_ff_town_bank_event_npc);
+  REGISTER_TEST_MULTICORE(test_ff_town_client_expiry_wrap);
   REGISTER_TEST(test_ff_world_message_order);
   REGISTER_TEST(test_ff_camera_rmb_repress);
   REGISTER_TEST(test_ff_ui_chat_motion);

@@ -158,6 +158,16 @@ def prepare_npcs(pack, selection, textures):
                     f"{_cstring(character)},{_cstring(name)},{portrait},{pw},{ph},{first}u,{len(menus) - first}u,"
                     f"{int(block is not None)},{sid},{quests.get(character, 0)}u}},")
     _need(npcs, "no character movers on the prepared tiles")
+    # every character.inc character, menus or none (Project.cpp:2903-2927): CNpcChecker::AddNpc files any NPC mover the
+    # world adds, a spawned one too (World.cpp:1443), under its character's m_abMoverMenu (npchecker.cpp:18-34)
+    characters, character_menus = [], []
+    for key, block in sorted(server.items()):
+        rows = [r["fields"] for r in block["records"] if r["op"] == "AddMenu" or
+                (r["op"] == "AddMenuLang" and _language(pack, r["fields"]) == running_language(pack))]
+        ids = sorted({_integer(neuz[f["menu"]], 0, neuz["MAX_MOVER_MENU"] - 1, "MMI id") for f in rows})
+        characters.append(f"{{{_cstring(key)},{len(character_menus)}u,{len(ids)}u}},")
+        character_menus.extend(f"{i}u," for i in ids)
+    _need(characters, "no NPC characters")
 
     win = _lookup(layout["windows"], "APP_DIALOG_EX", "dialog window")
     _need(win["id"] == 696 and win["parentId"] is None, "APP_DIALOG_EX is not the native root window")
@@ -188,7 +198,8 @@ def prepare_npcs(pack, selection, textures):
     title_strings = ui["stringTables"][layout["stringTable"]]["values"]
     rect = lambda s: "{" + ",".join(map(str, rects[s])) + "}"
     out = [
-        f"enum {{ FF_NPC_COUNT = {len(npcs)}, FF_NPC_MENU_RANGE = 20, FF_NPC_LINE_COUNT = {len(lines)} }};",
+        f"enum {{ FF_NPC_COUNT = {len(npcs)}, FF_NPC_MENU_RANGE = 20, FF_NPC_LINE_COUNT = {len(lines)}, "
+        f"FF_NPC_CHARACTER_COUNT = {len(characters)} }};",
         f"#define FF_MMI_DIALOG {neuz['MMI_DIALOG']}u",
         f"#define FF_MMI_BANKING {neuz['MMI_BANKING']}u",
         f"#define FF_MMI_TRADE {neuz['MMI_TRADE']}u",
@@ -196,6 +207,8 @@ def prepare_npcs(pack, selection, textures):
         f"#define FF_MMI_ARENA_ENTER {neuz['MMI_ARENA_ENTER']}u",
         "static const FfNpc ff_npcs[] = {", *npcs, "};",
         "static const FfNpcMenu ff_npc_menus[] = {", *(menus or ["{NULL,0u,NULL},"]), "};",
+        "static const FfNpcCharacter ff_npc_characters[] = {", *characters, "};",
+        "static const u32 ff_npc_character_menus[] = {", *(character_menus or ["0u,"]), "};",
         "static const FfNpcScript ff_npc_scripts[] = {",
         *[f"{{{_cstring(n)},{s}u,{c}u}}," for n, (_, s, c) in sorted(scripts.items(), key=lambda kv: kv[1][0])],
         "};" if scripts else "{NULL,0u,0u}};",
