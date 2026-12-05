@@ -11978,6 +11978,7 @@ void test_ff_town_reversed_box_prediction(void) {
 }
 
 #include "ff_click_wire_tests.inc"
+#include "ff_flight_input_tests.inc"
 
 // every lane: one frame of client 0's ordered key messages (a key, | FT_UI_UP for its release; FT_UI_CHAR | cp a
 // typed character) through ff_play_frame, run until a client frame takes them, then the FfInput that frame's new

@@ -3,7 +3,6 @@
 // the staged rides: each is a PARTS_RIDE item with a drawable OT_ITEM mesh, and the four clips its dwUseMotion picks at
 // MTA_FSTAND1, MTA_FRUNNING1, MTA_FLTURN1 and MTA_FRTURN1 are the rider's own (ActionMoverState2.cpp:468-512)
 void test_ff_ride_rows(void) {
-  if (!is_main_thread()) return;
   static const u32 mta[4] = {0, 7, 3, 5};
   u32 sticks = 0, first[2] = {0};
   test_check_true(ARRAY_SIZE(ff_ride_defs) == 2);
