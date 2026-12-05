@@ -95,9 +95,17 @@ def prepare_equipment(pack, selection):
         scale, radius = on_ground(mesh)
         tiers.append(f"  {{{idx}u,{upper}u,{_float(scale)},{_float(radius)}}},")
     # every item a selected mover can drop lies on the ground as its OT_ITEM mesh (CItem, ADDOBJ in Mover.cpp:7827, 7503)
-    for ident, symbol in mover_drop_items(pack, cfg["movers"]):
+    drops = mover_drop_items(pack, cfg["movers"])
+    for ident, symbol in drops:
         idx, _server, _client, mesh = item(symbol)
         _need(idx == ident, f"drop table id disagrees with propItem for {symbol}")
+        scale, radius = on_ground(mesh)
+        ground.append(f"  {{{idx}u,{_float(scale)},{_float(radius)}}},")
+    # and every item the region respawner lays down (Respawn.cpp:512-528)
+    for symbol in cfg.get("items", []):
+        idx, _server, _client, mesh = item(symbol)
+        if any(idx == ident for ident, _ in drops):
+            continue
         scale, radius = on_ground(mesh)
         ground.append(f"  {{{idx}u,{_float(scale)},{_float(radius)}}},")
     return "\n".join([f"static const u32 ff_equipment_type = {typ}u;",

@@ -11,6 +11,10 @@
 // 785-795, 859-865, 1282-1297)
 typedef struct { u32 vert_first, vert_count, tri_first, tri_count; v3 lo, hi, bound_lo, bound_hi; } FfCollModel;
 typedef struct { u32 model; Transform transform; } FfCollInstance;
+// a query's side: the movement it replays (link nodes, __SLIDE_060502) and, apart, the model box test it runs. The
+// predicting client replays WorldServer's movement through Neuz's box test
+enum { FF_COLL_CLIENT = 0u, FF_COLL_SERVER_MOVES = 1u, FF_COLL_SERVER_BOX = 2u, FF_COLL_SERVER = 3u };
+enum { FF_COLL_PREDICT = FF_COLL_SERVER_MOVES };
 typedef struct { i32 level, z, x; u32 first, count; b32 client_has_head; } FfCollBucket;
 
 #include "private/collision.inc"
@@ -55,17 +59,60 @@ static b32 ff_coll_ray_tri(v3 v0, v3 v1, v3 v2, v3 orig, v3 dir, f32 *t) {
   return true;
 }
 
-// CModelObject::TestIntersectionOBB_Line (ModelObject.cpp:390-412): IsTouchOBB_Line against the model's m_vMin/m_vMax
-// under the instance's world matrix, not the collision mesh's extent
-static b32 ff_coll_box_meets(u32 i, v3 from, v3 to) {
+// CalcOutCode's Cohen-Sutherland bits (xUtil3D.cpp:80-115), two an axis, the low one past the maximum
+static u32 ff_coll_outcode(v3 lo, v3 hi, v3 v) {
+  u32 c = v.x > hi.x ? 1u : v.x < lo.x ? 2u : 0u;
+  c |= v.y > hi.y ? 4u : v.y < lo.y ? 8u : 0u;
+  return c | (v.z > hi.z ? 16u : v.z < lo.z ? 32u : 0u);
+}
+
+// IsTouchAABB_Line (xUtil3D.cpp:127-202) as written: an endpoint inside, else the first endpoint's clipped faces each
+// tested for the crossing inside the other two axes. A box reversed on an axis holds no point on it
+static b32 ff_coll_aabb_line(v3 lo, v3 hi, v3 a, v3 b) {
+  u32 c1 = ff_coll_outcode(lo, hi, a);
+  if (!c1) return true;
+  u32 c2 = ff_coll_outcode(lo, hi, b);
+  if (!c2 || (c1 & c2)) return !c2;
+  for (u32 axis = 0; axis < 3; ++axis) {
+    u32 bits = c1 >> (2 * axis) & 3u;
+    if (!bits) continue;
+    f32 span = V3_IDX(b, axis) - V3_IDX(a, axis);
+    f32 run = (bits & 1u ? V3_IDX(hi, axis) : V3_IDX(lo, axis)) - V3_IDX(a, axis);
+    b32 inside = true;
+    for (u32 o = 0; o < 3; ++o) {
+      if (o == axis) continue;
+      f32 c = V3_IDX(a, o) + run * (V3_IDX(b, o) - V3_IDX(a, o)) / span;
+      inside = inside && c <= V3_IDX(hi, o) && c >= V3_IDX(lo, o);
+    }
+    if (inside) return true;
+  }
+  return false;
+}
+
+// CModelObject::TestIntersectionOBB_Line (ModelObject.cpp:390-412) against the model's m_vMin/m_vMax under the
+// instance's world matrix, not the collision mesh's extent. WORLDSERVER builds __CPU_UTILDOWN_060502
+// (WORLDSERVER/VersionCommon.h:22-26): IntrSegment3Box3_Test over half-extents it takes absolutely (Obj.cpp:152;
+// xUtil3D.cpp:305-398), so a reversed box is its sorted one there; Neuz runs IsTouchOBB_Line, which no reversed box meets
+// on more than its own faces. An ordered box gives both the same slab test
+static b32 ff_coll_box_meets(u32 i, v3 from, v3 to, u32 side) {
   const Transform *tr = &ff_coll_instances[i].transform;
   const FfCollModel *m = ff_coll_models + ff_coll_instances[i].model;
   quat inv = quat_conjugate(tr->rotation);
   v3 lp = quat_rotate(inv, v3_sub(from, tr->position)), ld = quat_rotate(inv, v3_sub(to, from));
+  b32 reversed = m->bound_lo.x > m->bound_hi.x || m->bound_lo.y > m->bound_hi.y || m->bound_lo.z > m->bound_hi.z;
+  if (reversed && !(side & FF_COLL_SERVER_BOX)) {
+    // CalcOutCode tests > max before < min, which a reversed interval does not mirror: run it in the native frame,
+    // where Z is negated and the header's Z min and max are the port's negated max and min (whole_models.py)
+    v3 lo = {m->bound_lo.x, m->bound_lo.y, -m->bound_hi.z}, hi = {m->bound_hi.x, m->bound_hi.y, -m->bound_lo.z};
+    v3 a = {lp.x / tr->scale.x, lp.y / tr->scale.y, -lp.z / tr->scale.z};
+    v3 d = {ld.x / tr->scale.x, ld.y / tr->scale.y, -ld.z / tr->scale.z};
+    return ff_coll_aabb_line(lo, hi, a, v3_add(a, d));
+  }
   f32 enter = 0, leave = 1;
   for (u32 axis = 0; axis < 3; ++axis) {
     f32 s = V3_IDX(tr->scale, axis), p = V3_IDX(lp, axis) / s, d = V3_IDX(ld, axis) / s;
-    f32 lo = V3_IDX(m->bound_lo, axis), hi = V3_IDX(m->bound_hi, axis);
+    f32 lo = m_minf(V3_IDX(m->bound_lo, axis), V3_IDX(m->bound_hi, axis));
+    f32 hi = m_maxf(V3_IDX(m->bound_lo, axis), V3_IDX(m->bound_hi, axis));
     if (d == 0) {
       if (p < lo || p > hi) return false;
       continue;
@@ -113,7 +160,7 @@ static b32 ff_coll_slide_object(const FfCollInstance *inst, v3 pos, v3 end, v3 *
   return false;
 }
 
-static i32 ff_collision_process(v3 *out, v3 pos, v3 dir, i32 count) {
+static i32 ff_collision_process(v3 *out, v3 pos, v3 dir, i32 count, u32 side) {
   *out = dir;
   v3 end = v3_add(pos, dir);
   v3 lo = {m_minf(pos.x, end.x), m_minf(pos.y, end.y), m_minf(pos.z, end.z)};
@@ -121,12 +168,12 @@ static i32 ff_collision_process(v3 *out, v3 pos, v3 dir, i32 count) {
   for (u32 i = 0; i < FF_COLL_INSTANCES; ++i) {
     v3 bl = ff_coll_box_lo[i], bh = ff_coll_box_hi[i];
     if (hi.x < bl.x || lo.x > bh.x || hi.y < bl.y || lo.y > bh.y || hi.z < bl.z || lo.z > bh.z) continue;
-    if (!ff_coll_box_meets(i, pos, end)) continue;
+    if (!ff_coll_box_meets(i, pos, end, side)) continue;
     v3 slide;
     if (!ff_coll_slide_object(ff_coll_instances + i, pos, end, &slide)) continue;
     *out = slide;
     // a slide that hits again stops the actor (two hits: no forward motion)
-    if (++count <= 1 && ff_collision_process(out, pos, slide, count)) *out = (v3){0};
+    if (++count <= 1 && ff_collision_process(out, pos, slide, count, side)) *out = (v3){0};
     return 2;
   }
   return 0;
@@ -164,7 +211,7 @@ static b32 ff_coll_mesh_line(u32 i, v3 from, v3 to, f32 *t, v3 *local_normal) {
 // and a nearer hit be missed: two narrow objects at t .8 and .1, the far one listed first, give retail .8. This keeps
 // the nearest hit on the original segment over every object instead, .1 there. Retail also skips translucent models;
 // the prepared data carries no translucency flag.
-static b32 ff_collision_line(v3 from, v3 to, f32 *t) {
+static b32 ff_collision_line(v3 from, v3 to, u32 side, f32 *t) {
   if (!ff_coll_ready) ff_collision_init();
   v3 lo = {m_minf(from.x, to.x), m_minf(from.y, to.y), m_minf(from.z, to.z)};
   v3 hi = {m_maxf(from.x, to.x), m_maxf(from.y, to.y), m_maxf(from.z, to.z)};
@@ -173,7 +220,7 @@ static b32 ff_collision_line(v3 from, v3 to, f32 *t) {
     v3 bl = ff_coll_box_lo[i], bh = ff_coll_box_hi[i];
     if (hi.x < bl.x || lo.x > bh.x || hi.y < bl.y || lo.y > bh.y || hi.z < bl.z || lo.z > bh.z) continue;
     f32 u;
-    if (!ff_coll_box_meets(i, from, to) || !ff_coll_mesh_line(i, from, to, &u, NULL)) continue;
+    if (!ff_coll_box_meets(i, from, to, side) || !ff_coll_mesh_line(i, from, to, &u, NULL)) continue;
     if (!hit || u < *t) *t = u;
     hit = true;
   }
@@ -221,34 +268,53 @@ static b32 ff_coll_next(FfCollLinks *it, u32 *instance) {
 // object whose box the 1 m segment meets without holding its start, else the last whose box holds it; only that
 // object's mesh is tested, so a miss there means no ceiling even when another object's mesh is crossed. The
 // prepared link buckets preserve the native candidate order.
-static b32 ff_collision_over(v3 from, b32 server, f32 *t) {
+static b32 ff_collision_over(v3 from, u32 side, f32 *t) {
   if (!ff_coll_ready) ff_collision_init();
   *t = 0;
   v3 to = {from.x, from.y + 1, from.z};
   i32 pick = -1;
-  FfCollLinks links = {.at = from, .server = server};
+  FfCollLinks links = {.at = from, .server = (side & FF_COLL_SERVER_MOVES) != 0};
   u32 i;
   while (ff_coll_next(&links, &i)) {
-    if (!ff_coll_box_meets(i, from, to)) continue;
+    if (!ff_coll_box_meets(i, from, to, side)) continue;
     pick = (i32)i;
-    if (!ff_coll_box_meets(i, from, from)) break;
+    if (!ff_coll_box_meets(i, from, from, side)) break;
   }
   return pick >= 0 && ff_coll_mesh_line((u32)pick, from, to, t, NULL);
 }
 
-// 937ca24: WORLDSERVER/VersionCommon.h:26 enables __SLIDE_060502; Neuz/VersionCommon.h:255-262,400-405,465 does not on main.
-static b32 ff_collision_support(v3 from, b32 server, f32 *top, v3 *slide) {
+// CWorld::GetUnderHeight's object half (WorldIntersect.cpp:283-320): the first static object in link order whose box
+// the 1000 m drop meets is the only one whose mesh is tested; false when it has no face there or none is met, which
+// leaves the land height to the caller
+static b32 ff_collision_under(v3 from, u32 side, f32 *y) {
   if (!ff_coll_ready) ff_collision_init();
+  v3 to = {from.x, from.y - 1000.0f, from.z};
+  FfCollLinks links = {.at = from, .server = (side & FF_COLL_SERVER_MOVES) != 0};
+  u32 i;
+  while (ff_coll_next(&links, &i)) {
+    if (!ff_coll_box_meets(i, from, to, side)) continue;
+    f32 t;
+    if (!ff_coll_mesh_line(i, from, to, &t, NULL)) return false;
+    *y = from.y - 1000.0f * t;
+    return true;
+  }
+  return false;
+}
+
+// 937ca24: WORLDSERVER/VersionCommon.h:26 enables __SLIDE_060502; Neuz/VersionCommon.h:255-262,400-405,465 does not on main.
+static b32 ff_collision_support(v3 from, u32 side, f32 *top, v3 *slide) {
+  if (!ff_coll_ready) ff_collision_init();
+  b32 server = (side & FF_COLL_SERVER_MOVES) != 0;
   v3 to = {from.x, from.y - 1.5f, from.z}, last = {0}, winner = {0};
   f32 highest = -65535.0f;
-  FfCollLinks links = {.at = from, .server = server};
+  FfCollLinks links = {.at = from, .server = (side & FF_COLL_SERVER_MOVES) != 0};
   u32 i;
   while (ff_coll_next(&links, &i)) {
     v3 bl = ff_coll_box_lo[i], bh = ff_coll_box_hi[i];
     if (from.x < bl.x || from.x > bh.x || from.z < bl.z || from.z > bh.z || from.y < bl.y || to.y > bh.y) continue;
     f32 t;
     v3 n;
-    if (!ff_coll_box_meets(i, from, to) || !ff_coll_mesh_line(i, from, to, &t, &n)) continue;
+    if (!ff_coll_box_meets(i, from, to, side) || !ff_coll_mesh_line(i, from, to, &t, &n)) continue;
     const Transform *tr = &ff_coll_instances[i].transform;
     f32 y = from.y - 1.5f * t;
     // Object3D.cpp:1926-1939 vs 2001-2021: server projects locally then transforms; client transforms the normal first.
@@ -279,12 +345,12 @@ static b32 ff_collision_support(v3 from, b32 server, f32 *top, v3 *slide) {
 
 // the horizontal probe from knee height after colliding with static objects; the caller stretches the
 // frame's step by the retail COLL_TEST_DIR 6.5 and divides it back (ActionMoverCollision.cpp:146, 165, 218)
-static v3 ff_collision_slide(v3 knee, v3 probe) {
+static v3 ff_collision_slide(v3 knee, v3 probe, u32 side) {
   if (!ff_coll_ready) ff_collision_init();
   v3 out;
   probe.y = 0;
   if (probe.x == 0 && probe.z == 0) return probe;
-  if (!ff_collision_process(&out, knee, probe, 0)) return probe;
+  if (!ff_collision_process(&out, knee, probe, 0, side)) return probe;
   return (v3){out.x, 0, out.z};
 }
 

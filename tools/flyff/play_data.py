@@ -31,6 +31,8 @@ SCHEMA = {
         "float": "speed radius scale attack_range berserk_mul",
     },
     "Spawn": {"int": "spec count rgn_time seconds attack_count", "float": "x y z xmin zmin xmax zmax angle"},
+    "ItemSpawn": {"unsigned": "item", "int": "count rgn_time seconds item_min item_max rated",
+                  "float": "x y z xmin zmin xmax zmax"},
     "Job": {
         "unsigned": "id item_id",
         "const char *": "symbol name attack_motion attack2_motion attack3_motion attack4_motion",
@@ -343,7 +345,7 @@ def _regions(pack, selection, ot_region, begin, revival, safety):
         "start/revival outside prepared terrain",
     )
 
-    def group(key):
+    def group(key, item=False):
         candidates = []
         for r in rows:
             if r["kind"] != "respawn" or r["modelKey"] != key:
@@ -377,11 +379,22 @@ def _regions(pack, selection, ot_region, begin, revival, safety):
         _need(candidates, f"no complete ordinary ground spawn group for {key} in prepared tiles")
         _, _, r, p, rect = min(candidates)
         count = _integer(r["count"], 1, 4096, "spawn count")
+        if item:
+            _need(len(candidates) == 1, f"{key} has more than one region row in the prepared tiles")
+            # m_nItemMin + xRandom(m_nItemMax - m_nItemMin + 1) of the item each spawn (Respawn.cpp:516)
+            low = _integer(r["item_min"], 1, 32767, "item spawn minimum")
+            # m_nGMIndex is the row's place in the region vector (CRespawner::Add, Respawn.cpp:237-244), and only index 0
+            # takes Madrigal's rates (:452-475); rows CWorld::ReadRespawn drops before Add (WorldFile.cpp:609-626,
+            # 758-769) would only move a later row nearer 0, so any earlier row in the file keeps it unrated unless all of
+            # them are dropped
+            first = next(x for x in rows if x["kind"] == "respawn") is r
+            extra = dict(item_min=low, item_max=_integer(r["item_max"], low, 32767, "item spawn maximum"), rated=int(first))
+        else:
+            extra = dict(attack_count=_integer(r["attack_count"], 0, count, "active allocation"), angle=_num(r["angle"]))
         return dict(
             count=count,
             rgn_time=_integer(r["time"], 1, 32767, "raw RGN interval"),
-            attack_count=_integer(r["attack_count"], 0, count, "active allocation"),
-            angle=_num(r["angle"]),
+            **extra,
             **dict(zip(("x", "y", "z"), p)),
             **dict(zip(("xmin", "zmin", "xmax", "zmax"), rect)),
         )
@@ -437,8 +450,16 @@ def prepare_play(pack, selection):
     result = deepcopy(selection)
     cfg = result["gameplay"]
     _need(
-        isinstance(cfg, dict) and set(cfg) == {"movers", "sword", "knuckle"},
-        "gameplay expects movers, sword and knuckle",
+        isinstance(cfg, dict) and set(cfg) - {"items"} == {"movers", "sword", "knuckle"},
+        "gameplay expects movers, sword and knuckle, and optional items",
+    )
+    ground_items = cfg.get("items", [])
+    _need(
+        isinstance(ground_items, list)
+        and len(ground_items) <= 16
+        and all(isinstance(s, str) and re.fullmatch(r"II_[A-Z0-9_]+", s) for s in ground_items)
+        and len(set(ground_items)) == len(ground_items),
+        "select up to 16 distinct native item symbols",
     )
     symbols = cfg["movers"]
     _need(
@@ -698,6 +719,14 @@ def prepare_play(pack, selection):
             }
         )
         add_clips(key, (*MOB_MOTIONS, attack3_motion))
+
+    # an OT_ITEM respawn row of the region file is a CItem the respawner lays on the ground (Respawn.cpp:512-528); a
+    # region row's m_uTime is halved on load (CRespawner::Add, Respawn.cpp:241), and only a mover's is also scaled
+    # (WorldFile.cpp:609-643)
+    for symbol in ground_items:
+        _, _, ident = _row(item_sheet, "item", symbol)
+        spawn = group(f"{defs['OT_ITEM']}:{_uint(ident['id'])}", item=True)
+        rows["ItemSpawn"].append(dict(item=_uint(ident["id"]), seconds=spawn["rgn_time"] // 2, **spawn))
 
     add_clips(player_key, PLAYER_MOTIONS)
     # one melee skill of a job: its propSkill row, its rank rows and its use motion (MoverAttack.cpp:1459-1539)

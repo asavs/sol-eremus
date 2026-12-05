@@ -7,6 +7,7 @@ here bakes nothing, and no render-mesh collider is substituted for it.
 """
 
 import struct
+from math import isfinite
 
 from .world import _float, compile_world
 
@@ -88,8 +89,8 @@ def bake_collision(pack, world):
             geom = mesh.get("geometry")
             if geom and geom not in bounds_by_geom:
                 bounds = list(map(float, pack.json(geom)["bounds"]))
-                _require(len(bounds) == 6 and all(bounds[i] <= bounds[i + 3] for i in range(3)),
-                         f"{source}: bad model bounds")
+                # kept as authored even where reversed: each build's box test reads it its own way (collision.h)
+                _require(len(bounds) == 6 and all(map(isfinite, bounds)), f"{source}: bad model bounds")
                 bounds_by_geom[geom] = bounds
             bounds = bounds_by_geom.get(geom)
             if ref is None:

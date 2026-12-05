@@ -865,6 +865,22 @@ typedef struct FfTownMobs {
   u64 rng;         // the spawn rolls, seeded from the OS at boot; each spawn draws its mob's own dice from it
 } FfTownMobs;
 
+#define FF_TOWN_RESPOINTS 100 // MAX_RESPOINT_PER_REGION (Respawn.h:11)
+
+// server: the region file's OT_ITEM respawn rows (CRespawner, Respawn.cpp:375-660), each slot the ground entry its
+// CItem lies in; rows is ff_itemspawn_specs unless a test hands its own
+ECS_COMPONENT_TYPEDEF(FfTownItems);
+typedef struct FfTownItems {
+  const FfItemSpawnSpec *rows;
+  u32 row_count, population;
+  u32 *serial, *at; // the ground serial and registry index of the slot's CItem, serial 0 while it is empty
+  i32 *point;       // m_aResPoint: each row's FF_TOWN_RESPOINTS native x, z pairs
+  b32 *loaded;      // GenResPoint found its points; a row that did not is never added (WorldFile.cpp:758-769)
+  i32 *countdown;   // m_cbTime
+  b32 *half;        // m_bHalf
+  u64 rng;
+} FfTownItems;
+
 // server only: CAIMonster's members that decide what a mob does; times are ms on the sim clock (AIMonster.cpp:93-132)
 ECS_COMPONENT_TYPEDEF(FfMobBrain);
 typedef struct FfMobBrain {
@@ -1066,7 +1082,7 @@ static void ff_town_ground_add(EcsWorld *w, FfTownGround *ground, u32 slot, FfGr
 // a CItem added to the world (ADDOBJ) for every viewer: Penya scattered up to a metre on x and z as DropItem places it
 // (xRandomF(2.0f) - 1.0f, Mover.cpp:7912-7914), a quest item at its holder's feet (:7505); gone after MIN(3)
 // (CItem::Process, Item.cpp:553). v15 keeps any number on the ground, and so does this: a free slot or a new one
-static u32 ff_town_drop(FfTownCtx *x, FfGround g, b32 scatter) {
+static u32 ff_town_drop_at(FfTownCtx *x, FfGround g, b32 scatter, u32 *at) {
   u32 slot = x->ground->entity.len;
   for (u32 i = 0; i < x->ground->entity.len && slot == x->ground->entity.len; ++i) slot = x->ground->entity.items[i] ? slot : i;
   g.serial = ++x->ground->next_serial ? x->ground->next_serial : ++x->ground->next_serial;
@@ -1079,8 +1095,11 @@ static u32 ff_town_drop(FfTownCtx *x, FfGround g, b32 scatter) {
   }
   g.drop_tick = (u32)x->tick, g.expires = x->now + FF_TOWN_DROP_SECONDS;
   ff_town_ground_add(x->world, x->ground, slot, g);
+  if (at) *at = slot;
   return g.serial;
 }
+
+static u32 ff_town_drop(FfTownCtx *x, FfGround g, b32 scatter) { return ff_town_drop_at(x, g, scatter, NULL); }
 
 static i32 ff_town_qh_level(void *c) { return ((FfTownCtx *)c)->p.character->level; }
 static i32 ff_town_qh_job(void *c) { return ((FfTownCtx *)c)->p.character->job; }
@@ -1388,9 +1407,11 @@ ecs_system(ff_town_stride, EcsIn(FfInput), EcsInOut(FfBody), EcsInOut(FfStride),
            ecs_deps(EcsExternIn(FfMob), EcsExternIn(FfTownMobs))) {
   NetTick tick = net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step);
   u32 steps = ff_town_steps(tick);
-  FfMotionWorld movement = ff_motion_server_world();
+  FfMotionWorld authority = ff_motion_server_world(), prediction = ff_motion_predict_world();
   for (i32 i = 0; i < it->count; i++) {
-    if (!net_predicted_simulate(ecs_sys_get_component_optional(NetPredicted, i), tick)) continue;
+    const NetPredicted *predicted = ecs_sys_get_component_optional(NetPredicted, i);
+    if (!net_predicted_simulate(predicted, tick)) continue;
+    const FfMotionWorld *movement = predicted ? &prediction : &authority;
     const FfInput *in = ecs_sys_get_component(FfInput, i);
     FfBody *b = ecs_sys_get_component_mut(FfBody, i);
     FfStride *t = ecs_sys_get_component_mut(FfStride, i);
@@ -1418,7 +1439,7 @@ ecs_system(ff_town_stride, EcsIn(FfInput), EcsInOut(FfBody), EcsInOut(FfStride),
       w.step = ff_swing_rate(ff_motion_defs[t->clip - 1].rate, ff_combat_attack_speed(&f));
     }
     for (u32 s = 0; s < steps; ++s) {
-      ff_motion_process(&m, speed, &movement);
+      ff_motion_process(&m, speed, movement);
       m.died = m.blocked = false;
       if (s == 0 && ff_swing_step(&w, ff_town_contact, t) == FF_SWING_RELEASED) {
         ++t->releases;
@@ -1495,7 +1516,7 @@ static u32 ff_town_attack(FfTownCtx *x, u32 slot, u32 serial, u32 skill, u32 use
     v3 from = {at.x, at.y + .5f, at.z}, to = m->pos;
     to.y += .5f;
     f32 f;
-    if (ff_collision_line(from, to, &f)) return FF_TID_RANGE;
+    if (ff_collision_line(from, to, FF_COLL_SERVER, &f)) return FF_TID_RANGE;
   }
   const FfMotionDef *clip =
       ff_model_motion_def(ff_player_type, ff_player_spec.id, k ? (CString)k->motion : (CString)ff_job_specs[0].attack_motion);
@@ -1583,7 +1604,7 @@ static void ff_town_arrive(FfTownCtx *x) {
   bar->approach = false;
   v3 from = {at.x, at.y + .5f, at.z}, to = {m->pos.x, m->pos.y + .5f, m->pos.z};
   f32 f;
-  u32 refused = ff_collision_line(from, to, &f) ? FF_TID_BLOCKTARGETING
+  u32 refused = ff_collision_line(from, to, FF_COLL_SERVER, &f) ? FF_TID_BLOCKTARGETING
                                                 : ff_town_attack(x, bar->target, bar->serial, bar->slot[bar->queue],
                                                                  FF_SKILL_USE_QUEUEING);
   if (!refused) return;
@@ -2570,6 +2591,86 @@ ecs_system(ff_town_ground, EcsResInOut(FfTownGround), EcsResIn(NetSimTime), ecs_
 }
 
 
+// GenResPoint at load (Respawn.cpp:92-120, 123-151): FF_TOWN_RESPOINTS integer points of the row's rect, left/top
+// inclusive and each span at least one, skipping any whose cell is outside the world, NOWALK or NOMOVE; past
+// MAX_FAIL_TO_RESPAWN 10000 misses the row is refused
+static b32 ff_town_item_points(const FfItemSpawnSpec *g, u64 *rng, i32 *out) {
+  i32 left = (i32)g->xmin, top = (i32)-g->zmax;
+  i32 width = MAX(1, (i32)g->xmax - left), height = MAX(1, (i32)-g->zmin - top);
+  for (u32 n = 0, fail = 0; n < FF_TOWN_RESPOINTS;) {
+    i32 x = left + (i32)ff_town_roll(rng, (u32)width), z = top + (i32)ff_town_roll(rng, (u32)height);
+    u32 attr = flyff_world_attribute((f32)x, -(f32)z);
+    if (attr == FF_ATTR_NOWALK || attr == FF_ATTR_NOMOVE) {
+      if (++fail > 10000) return false;
+      continue;
+    }
+    out[2 * n] = x, out[2 * n + 1] = z, ++n;
+  }
+  return true;
+}
+
+// where a respawned item rests: GetPos's cached point at the row's Y (Respawn.cpp:123-135) raised a metre and dropped
+// by GetUnderHeight, the first linked static object's mesh else the land (:597-604; WorldIntersect.cpp:283-320), then
+// AddObj lifts a dynamic object to the bilinear land height (World.cpp:418-421, 1028-1042)
+static v3 ff_town_item_rest(const FfItemSpawnSpec *g, const i32 *point) {
+  v3 at = {(f32)point[0], g->y + 1.0f, -(f32)point[1]};
+  f32 y, land;
+  b32 on_land = flyff_world_land_height(at.x, at.z, &land);
+  if (!ff_collision_under(at, FF_COLL_SERVER, &y)) y = on_land ? land : at.y;
+  if (on_land && y < land) y = land;
+  return (v3){at.x, y, at.z};
+}
+
+// server, after the ground expires: once a second each loaded row counts m_cbTime down and below zero rolls the next
+// wait, m_uTime * xRandom(50,150) / 100. Only region index 0 takes Madrigal's rebirth and respawn rates; every row
+// fills the missing count, or on every other fire max / 2 - (max - missing) (Respawn.cpp:425-486). A CItem freed by a
+// pickup or by MIN(3) on the ground gives its slot back (~CItem's m_respawner.Increment, Item.cpp:485-494). A spawn is
+// unheld, unowned and no death's (CItem::CItem, Item.cpp:459-475), m_nItemMin + xRandom(m_nItemMax - m_nItemMin + 1)
+// at most dwPackMax, at a cached point picked by xRandom(0, 100) (Respawn.cpp:512-528, 554-556). The port holds a row's
+// unscaled count of slots, so a rate above one cannot raise it past them
+ecs_system(ff_town_items, EcsResInOut(FfTownItems), EcsResInOut(FfTownGround), EcsResIn(FfRates), EcsResIn(NetSimTime),
+           ecs_deps(EcsExternIn(FfGround))) {
+  FfTownItems *ts = ecs_sys_get_resource_mut(FfTownItems);
+  NetTick tick = net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step);
+  if (tick % 60) return;
+  const FfRates *rates = ecs_sys_get_resource(FfRates);
+  FfTownCtx x = {.world = it->world, .ground = ecs_sys_get_resource_mut(FfTownGround), .now = (f32)tick / 60.0f, .tick = tick};
+  u32 base = 0;
+  for (u32 k = 0; k < ts->row_count; base += (u32)ts->rows[k].count, k++) {
+    const FfItemSpawnSpec *g = &ts->rows[k];
+    if (!ts->loaded[k] || --ts->countdown[k] >= 0) continue;
+    i32 live = 0;
+    for (i32 j = 0; j < g->count; j++) {
+      u32 s = base + (u32)j;
+      EcsEntity e = ts->serial[s] && ts->at[s] < x.ground->entity.len ? x.ground->entity.items[ts->at[s]] : 0;
+      const FfGround *on = e ? ecs_component_get(it->world, e, FfGround) : NULL;
+      if (!on || on->serial != ts->serial[s]) ts->serial[s] = 0;
+      live += ts->serial[s] != 0;
+    }
+    i16 time = (i16)(g->seconds * (50 + (i32)ff_town_roll(&ts->rng, 100)) / 100);
+    i32 cb = 0;
+    if (g->rated) {
+      ts->countdown[k] = (i16)(time * rates->rebirth);
+      f32 want = (f32)g->count * rates->respawn - (f32)live;
+      if (want > 0) cb = (i16)want;
+    } else {
+      ts->countdown[k] = time;
+      if (g->count - live > 0) cb = g->count - live;
+    }
+    if (ts->half[k]) cb = g->count / 2 - (g->count - cb);
+    ts->half[k] = !ts->half[k];
+    const FfItemProp *prop = ff_item_prop(g->item);
+    for (i32 j = 0; j < g->count && cb > 0 && prop; j++) {
+      u32 s = base + (u32)j;
+      if (ts->serial[s]) continue;
+      i32 amount = MIN(g->item_min + (i32)ff_town_roll(&ts->rng, (u32)(g->item_max - g->item_min + 1)), (i32)prop->pack_max);
+      v3 pos = ff_town_item_rest(g, ts->point + 2 * (k * FF_TOWN_RESPOINTS + ff_town_roll(&ts->rng, FF_TOWN_RESPOINTS)));
+      ts->serial[s] = ff_town_drop_at(&x, (FfGround){.item = g->item, .amount = amount, .pos = pos}, false, &ts->at[s]);
+      --cb;
+    }
+  }
+}
+
 static void ff_town_ack(FfAvatar *a, FfFeed *feed, const FfInput *in, u32 refused) {
   if (refused == FF_TOWN_IGNORED) {
     a->applied = feed->ack = in->seq;
@@ -3478,6 +3579,7 @@ static void ff_town_schedule(EcsWorld *w, b32 server) {
     ecs_schedule_single(w, ff_town_claim);  // claim each saved character once
     ecs_schedule_single(w, ff_town_mobs);   // advance the shared spawn waves
     ecs_schedule_single(w, ff_town_ground); // expire the ground registry before pickups
+    ecs_schedule_single(w, ff_town_items);  // refill the region's item rows into the freed ground
     ecs_schedule(w, ff_town_buffs);         // ProcessBuff before the mover and the swing clock (Mover.cpp:3786-3807)
   }
   ecs_schedule(w, ff_town_stride);
@@ -3551,6 +3653,20 @@ static b32 ff_town_server_init_rows(EcsWorld *w, Allocator *al, CString roster_p
   ecs_resource_set(w, FfTownMobs, {.entity = entity, .rows = rows, .row_count = row_count, .population = population,
                                    .countdown = ALLOC_ARRAY(al, i32, MAX(1u, row_count)),
                                    .half = ALLOC_ARRAY(al, b32, MAX(1u, row_count)), .rng = seed});
+  u32 items = 0, item_rows = FF_ITEMSPAWN_SPEC_COUNT;
+  for (u32 k = 0; k < item_rows; ++k) items += (u32)MAX(0, ff_itemspawn_specs[k].count);
+  u64 item_seed = 0x6974656dull;
+  os_random_bytes(&item_seed, sizeof item_seed);
+  FfTownItems ts = {.rows = ff_itemspawn_specs, .row_count = item_rows, .population = items,
+                    .serial = ALLOC_ARRAY(al, u32, MAX(1u, items)), .at = ALLOC_ARRAY(al, u32, MAX(1u, items)),
+                    .point = ALLOC_ARRAY(al, i32, 2 * FF_TOWN_RESPOINTS * MAX(1u, item_rows)),
+                    .loaded = ALLOC_ARRAY(al, b32, MAX(1u, item_rows)), .countdown = ALLOC_ARRAY(al, i32, MAX(1u, item_rows)),
+                    .half = ALLOC_ARRAY(al, b32, MAX(1u, item_rows)), .rng = item_seed};
+  for (u32 k = 0; k < item_rows; ++k) {
+    ts.loaded[k] = ff_town_item_points(&ts.rows[k], &ts.rng, ts.point + 2 * FF_TOWN_RESPOINTS * k);
+    if (!ts.loaded[k]) log_warn("Flaris: item row % found no respawn points", fmt_u32(k));
+  }
+  ecs_resource_set(w, FfTownItems, ts);
   // the world server never calls srand, so rand() starts from the C library's seed of 1
   ecs_resource_set(w, FfTownGround, {.entity = dyn_arr_new_alloc(al, EcsEntity, 64), .crt = 1});
   FfParties parties = {.avatar = ALLOC_ARRAY(al, EcsEntity, FF_TOWN_ROSTER)};

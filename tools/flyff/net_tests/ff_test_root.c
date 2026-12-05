@@ -140,4 +140,7 @@ void test_app_register(void) {
   REGISTER_TEST_MULTICORE(test_ff_town_assist_job);
   REGISTER_TEST_MULTICORE(test_ff_town_office_quests);
   REGISTER_TEST_MULTICORE(test_ff_town_dorivinig);
+  REGISTER_TEST_MULTICORE(test_ff_town_world_quest_items);
+  REGISTER_TEST_MULTICORE(test_ff_town_item_row_rates);
+  REGISTER_TEST_MULTICORE(test_ff_town_reversed_box_prediction);
 }
