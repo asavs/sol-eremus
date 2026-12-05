@@ -61,6 +61,7 @@ static void ft_walk_observe(FtSim *sim, u32 count, NetTick after) {
 static void ft_walk_script(FtSim *sim) {
   FtClient *c = &sim->c[0];
   local_shared NetTick lost;
+  local_shared NetPredictStats before;
   if (is_main_thread())
     ft_walk_events(c,(AppInputEvent[]){ft_x_down,ft_x_up},2,FF_STEP_SECONDS);
   lane_sync();
@@ -68,6 +69,7 @@ static void ft_walk_script(FtSim *sim) {
   if (is_main_thread()) {
     ft_walk_observe(sim,18,0);
     sim->drop_inputs = sim->drop_snapshots = true;
+    before = netcode_client_predict_stats(c->cl);
     lost = fm_tick(sim);
     ft_walk_events(c,(AppInputEvent[]){ft_x_down,ft_left_down,ft_x_up,ft_left_up},4,0);
   }
@@ -83,6 +85,8 @@ static void ft_walk_script(FtSim *sim) {
   ft_run(sim,48);
   if (is_main_thread()) {
     ft_walk_observe(sim,19,lost);
+    NetPredictStats after = netcode_client_predict_stats(c->cl);
+    test_check_true(after.rollbacks > before.rollbacks && after.resim_ticks > before.resim_ticks);
     ft_walk_events(c,(AppInputEvent[]){ft_x_down,ft_left_down,ft_left_up,ft_left_down,ft_left_up},5,2*FF_STEP_SECONDS);
   }
   lane_sync();
@@ -95,7 +99,13 @@ static void ft_walk_script(FtSim *sim) {
   }
   lane_sync();
   ft_run(sim,32);
-  if (is_main_thread()) ft_walk_observe(sim,22,lost);
+  if (is_main_thread()) {
+    ft_walk_observe(sim,22,lost);
+    ft_walk_events(c,&ft_x_down,1,FF_STEP_SECONDS);
+  }
+  lane_sync();
+  ft_run(sim,28);
+  if (is_main_thread()) ft_walk_observe(sim,23,lost);
   lane_sync();
 }
 
@@ -105,3 +115,107 @@ void test_ff_click_wire_walk(void) {
   if (is_main_thread()) ft_destroy(sim);
   lane_sync();
 }
+
+#ifndef HZ_TEST_LOGIC_ONLY
+static b32 ft_walk_draw(FlyffRuntime *s, v3 at, FfModelInstance *model) {
+  static const aabb box = {.min={-2,.5f,-2},.max={2,1.5f,2}};
+  local_shared b32 ready, stop;
+  if (is_main_thread()) {
+    Transform tr = {.position=at,.scale=V3_ONE,.rotation=quat_identity()};
+    ready = false;
+    stop = !ff_model_spawn_asset(s->ecs,s->assets,"flyff-test/click-face.gltf",tr,model);
+    model->pick_box = &box;
+  }
+  lane_sync();
+  u64 begin = os_time_now();
+  while (!stop) {
+    if (is_main_thread()) {
+      ecs_transform_schedule(s->ecs);
+      ecs_renderer_schedule(s->ecs);
+    }
+    lane_sync();
+    test_ecs_flush(s->ecs,FF_STEP_SECONDS);
+    if (is_main_thread()) {
+      FfPickInstance draw;
+      ready = ff_draw_pick_instance(s->ecs,s->renderer,model->draws->entity,&draw);
+      stop = ready || asset_get_state(s->assets,HANDLE_CAST(AssetHandle,model->draws->model)) == ASSET_STATE_FAILED ||
+             os_ticks_to_ms(os_time_diff(os_time_now(),begin)) > 10000;
+    }
+    lane_sync();
+  }
+  if (is_main_thread()) test_check_true(ready);
+  lane_sync();
+  return ready;
+}
+
+void test_ff_cooked_click_wire_walk(void) {
+  FtSim *sim = ft_walk_join();
+  FtClient *c = &sim->c[0];
+  FlyffRuntime *s = c->player;
+  local_shared u32 serial;
+  if (is_main_thread()) {
+    ft_walk_events(c,(AppInputEvent[]){ft_x_down,ft_x_up},2,FF_STEP_SECONDS);
+    fm_face(sim,0);
+  }
+  lane_sync();
+  ft_run(sim,30);
+  if (is_main_thread()) {
+    ft_walk_observe(sim,18,0);
+    c->frame->dt = 0;
+    s->play.count = 1;
+    s->play.mobs = ALLOC(&sim->a,FfPlayMob);
+    s->play.mobs[0] = (FfPlayMob){.spec=&ff_mob_specs[0],.name=(CString)ff_mob_specs[0].name};
+    serial = ft_drop(sim,(FfGround){.amount=3,.pos=v3_add(s->focus,(v3){0,0,5})});
+    ecs_resource_set_ref(c->w,AppMemory,c->frame);
+    ecs_assets_init(c->w,NULL);
+    ecs_transform_init(c->w,NULL);
+    ecs_renderer_init(c->w,&(RendererInitDesc){.sample_count=1,.pool_growth_mode=1,.output_target=test_ctx()->gfx.rt,
+                      .output_width=test_ctx()->gfx.width,.output_height=test_ctx()->gfx.height});
+    s->assets = ecs_resource_get_mut(c->w,AssetSystem);
+    s->renderer = ecs_resource_get_mut(c->w,RendererState);
+  }
+  lane_sync();
+  ft_run(sim,24);
+  FfPlayCoin *coin = s->play.coins;
+  while (coin && coin->serial != serial) coin = coin->next;
+  FfPlayMob *mob = &s->play.mobs[0];
+  if (is_main_thread()) test_check_true(coin && serial && mob->hp > 0 && mob->serial);
+  lane_sync();
+  for (u32 i = 0; i < 2 && coin; ++i) {
+    v3 at = i ? mob->pos : coin->pos;
+    FfModelInstance *model = i ? &mob->model : &coin->model;
+    if (!ft_walk_draw(s,at,model)) break;
+    if (is_main_thread()) {
+      v3 center = v3_add(at,V3_UP), target = ff_camera_target(s->focus);
+      s->camera.pos = v3_add(center,v3_scale(v3_normalize(v3_sub(center,target)),8));
+      sim->drop_inputs = sim->drop_snapshots = true;
+      ft_walk_events(c,(AppInputEvent[]){ft_x_down,ft_left_down,ft_x_up,ft_left_up},4,0);
+    }
+    lane_sync();
+    ft_run(sim,20);
+    NetTick before = fm_tick(sim);
+    if (is_main_thread()) {
+      if (!i) test_check_true(s->interact.mode == FF_INTERACT_LOOT && s->interact.coin == serial);
+      else test_check_true(s->interact.mode == FF_INTERACT_PRESSED && s->play.target == 0 && s->interact.mob_serial == mob->serial);
+      ft_walk_mode(FT_CLIENT(sim,0,FfStride),19+i);
+      ft_walk_mode(FT_SERVER(sim,0,FfStride),18+i);
+      sim->drop_inputs = sim->drop_snapshots = false;
+      ff_model_release(c->w,s->assets,model);
+      ft_walk_events(c,(AppInputEvent[]){ft_left_down,ft_left_up},2,0);
+    }
+    lane_sync();
+    ft_run(sim,32);
+    if (is_main_thread()) ft_walk_observe(sim,19+i,before);
+    lane_sync();
+  }
+  lane_sync();
+  if (is_main_thread()) {
+    RendererState *renderer = s->renderer;
+    AssetSystem *assets = s->assets;
+    ft_destroy(sim);
+    renderer_destroy(renderer);
+    asset_system_destroy(assets);
+  }
+  lane_sync();
+}
+#endif
