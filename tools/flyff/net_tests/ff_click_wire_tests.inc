@@ -116,6 +116,91 @@ void test_ff_click_wire_walk(void) {
   lane_sync();
 }
 
+typedef struct {
+  NetTick tick;
+  v3 pos;
+  u32 count;
+} FtWalkPose;
+
+static FtWalkPose ft_walk_prediction[64];
+
+ecs_system(ft_walk_record, EcsIn(FfBody), EcsIn(FfStride), EcsIn(NetPredicted), EcsResIn(NetSimTime)) {
+  NetTick tick = net_sim_tick(ecs_sys_get_resource(NetSimTime),it->step);
+  for (i32 i=0; i<it->count; ++i)
+    if (net_predicted_simulate(ecs_sys_get_component(NetPredicted,i),tick))
+      ft_walk_prediction[tick % ARRAY_SIZE(ft_walk_prediction)] =
+          (FtWalkPose){tick,ecs_sys_get_component(FfBody,i)->pos,ecs_sys_get_component(FfStride,i)->walk_count};
+}
+
+static void ft_walk_record_schedule(EcsWorld *w) { ecs_schedule(w,ft_walk_record); }
+
+static void ft_walk_distance(FtWalkPose previous, FtWalkPose current, NetTick tick, u32 count, f32 expected) {
+  test_check_true(previous.tick == tick - 1 && current.tick == tick && current.count == count);
+  test_check_true(m_absf(fm_xz(current.pos,previous.pos) - expected) < .001f);
+}
+
+static void ft_walk_phase(b32 click, b32 double_step) {
+  FtSim *s = ft_walk_join();
+  FtClient *c = &s->c[0];
+  if (is_main_thread()) {
+    mem_zero(ft_walk_prediction,sizeof ft_walk_prediction);
+    s->observe_prediction = ft_walk_record_schedule;
+    ft_walk_events(c,(AppInputEvent[]){{.type=INPUT_EVENT_KEYDOWN,.key={KEY_W}}},1,FF_STEP_SECONDS);
+  }
+  lane_sync();
+  ft_run(s,16);
+  if (double_step) {
+    local_shared b32 due;
+    for (u32 k=0; k<48; ++k) {
+      if (is_main_thread()) due = c->player->seen.input_tick % 24 == 23;
+      lane_sync();
+      if (due) break;
+      fm_step(s);
+    }
+  }
+  if (is_main_thread()) {
+    test_check_true(FT_CLIENT(s,0,FfStride)->move == FF_MOVE_FORWARD && FT_SERVER(s,0,FfStride)->move == FF_MOVE_FORWARD);
+    s->drop_snapshots = true;
+    if (click) ft_walk_events(c,(AppInputEvent[]){ft_x_down,ft_left_down,ft_x_up,ft_left_up},4,FF_STEP_SECONDS);
+    else ft_walk_events(c,&ft_x_down,1,FF_STEP_SECONDS);
+  }
+  lane_sync();
+  FtWalkPose server[18];
+  u32 edge = 0;
+  for (u32 t = 0; t < ARRAY_SIZE(server); ++t) {
+    if (is_main_thread()) {
+      server[t] = (FtWalkPose){fm_tick(s),FT_SERVER(s,0,FfBody)->pos,FT_SERVER(s,0,FfStride)->walk_count};
+      if (t && server[t-1].count == 18 && server[t].count == 19) edge = t;
+    }
+    lane_sync();
+    fm_step(s);
+  }
+  if (is_main_thread()) {
+    test_check_true(edge >= 2 && edge + 1 < ARRAY_SIZE(server));
+    if (edge >= 2 && edge + 1 < ARRAY_SIZE(server)) {
+      test_check_true((server[edge].tick % 24 == 0) == double_step);
+      for (u32 i = edge-1; i <= edge+1; ++i) {
+        NetTick tick = server[i].tick;
+        u32 steps = tick % 24 == 0 ? 2 : 1;
+        f32 run = ff_player_spec.speed, walk = run/4;
+        f32 distance = i < edge ? run * steps : walk * steps + (i == edge && !click ? run-walk : 0);
+        u32 count = i < edge ? 18 : 19;
+        ft_walk_distance(server[i-1],server[i],tick,count,distance);
+        ft_walk_distance(ft_walk_prediction[(tick-1) % ARRAY_SIZE(ft_walk_prediction)],
+                         ft_walk_prediction[tick % ARRAY_SIZE(ft_walk_prediction)],tick,count,distance);
+      }
+    }
+    ft_destroy(s);
+  }
+  lane_sync();
+}
+
+void test_ff_walk_movement_phase(void) {
+  ft_walk_phase(false,false);
+  ft_walk_phase(false,true);
+  ft_walk_phase(true,true);
+}
+
 #ifndef HZ_TEST_LOGIC_ONLY
 static b32 ft_walk_draw(FlyffRuntime *s, v3 at, FfModelInstance *model) {
   static const aabb box = {.min={-2,.5f,-2},.max={2,1.5f,2}};

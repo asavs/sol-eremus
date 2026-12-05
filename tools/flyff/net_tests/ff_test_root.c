@@ -157,4 +157,5 @@ void test_app_register(void) {
   REGISTER_TEST_MULTICORE(test_ff_move_key_keeps_next_target);
   REGISTER_TEST_MULTICORE(test_ff_frame_move_keeps_next_target);
   REGISTER_TEST_MULTICORE(test_ff_click_wire_walk);
+  REGISTER_TEST_MULTICORE(test_ff_walk_movement_phase);
 }

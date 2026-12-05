@@ -253,7 +253,7 @@ static void ff_town_client(FlyffRuntime *s) {
     // a returning character stands where it left, facing the way it faced, the camera behind it
     s->seen.joined = true;
     s->seen.walk_count = s->seen.said.stride.walk_count;
-    s->seen.walk_key = false;
+    s->seen.walk_key = s->seen.walk_poll = false;
     s->focus = s->play.position = body->pos;
     s->seen.feed_seq = feed->seq;
     s->seen.swings_seen = s->seen.said.stride.swings;
@@ -640,6 +640,7 @@ static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_ov
     }
   }
   b32 wasd = w || back || left || right, dragging = s->keys.down[MOUSE_RIGHT];
+  u32 walks_before_poll = s->motion.walk_count;
   for (u32 ticks = ff_motion_ticks(&s->motion_clock, memory->dt); ticks; --ticks) {
     ff_camera_recentre(&s->cam, s->motion.angle, dragging, wasd);
     input.clear = s->queued.clear;
@@ -668,7 +669,10 @@ static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_ov
       s->seen.dest = s->motion.dest;
     }
     s->seen.walk_key = s->motion.walk_key;
-    if (p->hp > 0) s->seen.walk_count = s->motion.walk_count;
+    if (p->hp > 0 && s->seen.walk_count != s->motion.walk_count) {
+      s->seen.walk_poll = walks_before_poll != s->motion.walk_count;
+      s->seen.walk_count = s->motion.walk_count;
+    }
     s->seen.keys = (w ? FF_KEY_AHEAD : 0) | (back ? FF_KEY_BACK : 0) | (left ? FF_KEY_LEFT : 0) |
                    (right ? FF_KEY_RIGHT : 0) | (input.jump ? FF_KEY_JUMP : 0) |
                    (s->hud.confirm_reset ? FF_KEY_LOCKED : 0) | (p->chain && p->next_action < 0 ? FF_KEY_CHAIN : 0) |

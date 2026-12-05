@@ -208,12 +208,14 @@ typedef struct FtSim {
   u64 now, next_server, next_client, server_ticks;
   u32 latency_us, jitter_us, loss_ppm;
   b32 drop_snapshots, drop_inputs;
+  void (*observe_prediction)(EcsWorld *w);
   NetTick tick;
 } FtSim;
 
 hz_internal void ft_client_schedule(void *user, EcsWorld *w) {
-  UNUSED(user);
+  FtSim *s = user;
   ff_town_schedule(w, false);
+  if (s->observe_prediction) s->observe_prediction(w);
 }
 
 // a client of a profile (its guest key) on a ticket (its client id)

@@ -639,7 +639,7 @@ typedef struct FfTownSeen {
   EcsEntity own;     // the avatar this client predicts, 0 before it plays
   u32 keys, click;   // the movement FfInput carries: FF_KEY_* levels and the destinations set so far
   u32 walk_count;
-  b32 walk_key;
+  b32 walk_key, walk_poll;
   v3 dest;
   b32 jump, clear;   // a Space press or a ClearDest since the last input tick
   u32 attack_request, swings_seen, contacts_seen;
@@ -1425,9 +1425,11 @@ ecs_system(ff_town_stride, EcsIn(FfInput), EcsInOut(FfBody), EcsInOut(FfStride),
     b32 alive = ecs_sys_get_component(FfCharacter, i)->hp > 0;
     u32 held = alive ? in->keys : 0;
     u32 walks = in->walk_count - m.walk_count;
+    b32 walk_poll = false;
     if (walks && walks < 0x80000000u) {
       m.walk_count = in->walk_count;
-      if (alive && (walks & 1u)) m.walk = !m.walk;
+      walk_poll = (held & FF_KEY_WALK_POLL) != 0;
+      if (alive && ((walks - walk_poll) & 1u)) m.walk = !m.walk;
     }
     if (!(held & FF_KEY_DEST)) {
       if (m.has_dest && m.jump == FF_JUMP_NONE) m.move = FF_MOVE_STAND;
@@ -1459,6 +1461,7 @@ ecs_system(ff_town_stride, EcsIn(FfInput), EcsInOut(FfBody), EcsInOut(FfStride),
           ff_swing_hit(&w, ff_town_contact, t);
       }
       keys.locked = (held & FF_KEY_LOCKED) || w.active;
+      if (!s && walk_poll) m.walk = !m.walk;
       ff_motion_command(&m, keys);
       keys.clear = false;
     }
