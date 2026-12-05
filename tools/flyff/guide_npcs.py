@@ -12,7 +12,7 @@ from .play_data import _one, _uint
 from .tutorial_data import GUIDE, _steps, _strings
 import math
 
-from .world import CELLS, _cstring, _float, _integer, compile_world
+from .world import CELLS, _cstring, _float, compile_world, selected_tile
 
 
 STORE_WINDOW = "APP_VENDOR_REVISION"
@@ -125,8 +125,6 @@ def window_movers(pack, selection):
     """
     mover = _uint(_symbols(pack, "server", "define.h")["OT_MOVER"])
     world = compile_world(pack, selection)
-    center = tuple(_integer(n, 0, 1023, "tile") for n in selection["tile"])
-    radius = _integer(selection["tile_radius"], 0, 4, "tile_radius")
     span = CELLS * world.mpu
     rows = {(p["modelKey"], tuple(p["position_gltf"])): p for p in pack.json(_sidecar(pack, selection))
             if p.get("mover")}
@@ -134,8 +132,7 @@ def window_movers(pack, selection):
     for tile in world.tiles.values():
         for placement in tile.placements:
             owner = (math.floor(placement.position[0] / span), math.floor(-placement.position[2] / span))
-            if (placement.type_id == mover and owner == tuple(tile.coord)
-                    and max(abs(owner[0] - center[0]), abs(owner[1] - center[1])) <= radius):
+            if placement.type_id == mover and owner == tuple(tile.coord) and selected_tile(selection, owner):
                 found.append((placement, rows.get((placement.model_key, tuple(placement.position)))))
     return world, mover, found
 

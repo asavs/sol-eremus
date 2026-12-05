@@ -66,7 +66,7 @@ def dependencies(pack, ref):
 
 def write_project(pack, selection, project):
     if not isinstance(selection, dict) or selection.keys() - {
-        "world_id", "world_key", "tile", "tile_radius", "focus_gltf", "player", "parts",
+        "world_id", "world_key", "tile", "tile_radius", "extra_tiles", "focus_gltf", "player", "parts",
         "motions", "model_motions", "idle_motion", "walk_motion", "media", "gameplay",
         "guide", "applets"
     }:

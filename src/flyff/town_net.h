@@ -19,7 +19,7 @@
 #define FF_TOWN_SWINGS 4 // ATK1 through ATK4 before another attack request
 #define FF_TOWN_GROUND 64 // things on the ground at once across the town
 #define FF_TOWN_SKILLS 4    // job skills a FF_REQ_SKILLS carries
-#define FF_TOWN_MOBS 128    // mob ghosts the spawn regions hold at most
+#define FF_TOWN_MOBS 160    // mob ghosts the spawn regions hold at most
 #define FF_TOWN_BUFFS 28    // MAX_SKILLBUFF_COUNT (SkillInfluence.h:11)
 #define FF_TOWN_ACTION_SLOTS 5 // MAX_SLOT_QUEUE (ProjectCmn.h:902)
 

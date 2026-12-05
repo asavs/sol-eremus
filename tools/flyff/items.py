@@ -54,6 +54,8 @@ def prepare_items(pack):
         ready = 0 if ready in (-1, 0xFFFFFFFF) else ready
         speed = f.get("dwAttackSpeed")
         speed = float(speed) if isinstance(speed, (int, float)) else 0.0
+        # a named Blinkwing's destination: x, y, z and angle (DoUseItemBlinkWing, MoverSkill.cpp:1836-1845)
+        order = [s(v(f, f"dwItemAtkOrder{i}")) for i in (1, 2, 3, 4)]
         lines.append(
             f"  {{{ident}u,{_cstring(symbol)},{v(f, 'dwItemKind1')}u,{v(f, 'dwItemKind2')}u,{v(f, 'dwItemKind3')}u,"
             f"{job},{v(f, 'dwParts', -1)},{v(f, 'dwItemSex', -1)},{v(f, 'dwItemLV')},{v(f, 'dwCost')}u,{pack_max}u,"
@@ -61,12 +63,16 @@ def prepare_items(pack):
             f"{v(f, 'dwSkillReady')}u,{s(v(f, 'dwHanded', -1))},{s(v(f, 'dwLimitLevel1', -1))},"
             f"{s(v(f, 'dwAbilityMin'))},{s(v(f, 'dwAbilityMax'))},{s(v(f, 'dwExclusive', -1))},"
             f"{s(v(f, 'dwCircleTime', -1))},{1 if v(f, 'bPermanence') == 1 else 0},{ready}u,"
-            f"{s(v(f, 'dwWeaponType'))},{s(v(f, 'dwAddSkillMin'))},{s(v(f, 'dwAddSkillMax'))},{speed!r}f}},")
+            f"{s(v(f, 'dwWeaponType'))},{s(v(f, 'dwAddSkillMin'))},{s(v(f, 'dwAddSkillMax'))},{speed!r}f,"
+            f"{{{','.join(map(str, order))}}}}},")
     lines.append("};")
     # GetActiveHandItemProp's empty hand (Mover.cpp:2930-2954)
     hand = [ident for ident, symbol, _ in item_rows(pack) if symbol == "II_WEA_HAN_HAND"]
     _need(len(hand) == 1, "propItem has no II_WEA_HAN_HAND")
     lines.append(f"#define FF_II_WEA_HAN_HAND {hand[0]}u")
+    # a named wing's dwWeaponType names its world; the server hosts Madrigal alone
+    _need("WI_WORLD_MADRIGAL" in symbols, "defineWorld.h has no WI_WORLD_MADRIGAL")
+    lines.append(f"#define FF_WI_WORLD_MADRIGAL {_value(symbols, 'WI_WORLD_MADRIGAL')}")
     kinds = [k for k in symbols if k.startswith(("IK1_", "IK2_", "IK3_", "DST_", "PARTS_", "SEX_", "JOB_", "HD_"))]
     lines += [f"#define FF_{k} {_value(symbols, k)}" for k in sorted(kinds)
               if k.replace("_", "").isalnum()]
