@@ -10946,6 +10946,52 @@ void test_ff_town_assist_job(void) {
 
 // ---------- ASA-30: Mikyel's Quest Office (2000, 2003-2007) and Ssotta's Doridori Sushi (128) ----------
 
+void test_ff_town_uphill_drop(void) {
+  local_shared FtSim *s;
+  local_shared u32 low, high, item;
+  if (is_main_thread()) {
+    s = ft_create(NULL);
+    ft_client_open(s, 0, 3501u, 0x3501ull);
+    item = ff_item_id("II_GEN_GEM_GEM_POPORAM");
+    test_check_true(item != 0);
+  }
+  lane_sync();
+  ft_run(s, 60);
+  if (is_main_thread()) {
+    FfTownCtx x = {.world = s->sw, .ground = ecs_resource_get_mut(s->sw, FfTownGround), .now = (f32)ft_server_now(s), .tick = fm_tick(s)};
+    x.ground->next_serial = 299;
+    FfGround drop = {.item = item, .amount = 1, .owner = ft_avatar(s, 0), .mob = true, .pos = {6784, 100, -3700.77f}};
+    low = ff_town_drop(&x, drop, true);
+    v3 at = ft_ground(s->sw, low)->pos;
+    f32 land = 0;
+    test_check_true(flyff_world_land_height(at.x, at.z, &land) && land > drop.pos.y + 2 && at.y == land);
+    fm_place(s, 0, at);
+    drop.pos = (v3){at.x, 110, at.z};
+    high = ff_town_drop(&x, drop, false);
+  }
+  lane_sync();
+  ft_run(s, 30);
+  if (is_main_thread()) {
+    const FfGround *seen = ft_ground(s->c[0].w, low), *raised = ft_ground(s->c[0].w, high);
+    test_check_true(seen && seen->pos.y == ft_ground(s->sw, low)->pos.y);
+    test_check_true(raised && raised->pos.y == 110 && ft_ground(s->sw, high)->pos.y == 110);
+  }
+  lane_sync();
+  ft_ask(s, 0, FF_REQ_PICKUP, high, 0, 0, 0);
+  if (is_main_thread()) {
+    test_check_true(ft_ground(s->sw, high) && ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_RANGE);
+    test_check_true(ft_bag_count(FT_SERVER(s, 0, FfPurse), item) == 0);
+  }
+  lane_sync();
+  ft_ask(s, 0, FF_REQ_PICKUP, low, 0, 0, 0);
+  if (is_main_thread()) {
+    test_check_true(!ft_ground(s->sw, low) && !ft_ground(s->c[0].w, low));
+    test_check_true(ft_bag_count(FT_SERVER(s, 0, FfPurse), item) == 1 && ft_bag_count(FT_CLIENT(s, 0, FfPurse), item) == 1);
+    ft_destroy(s);
+  }
+  lane_sync();
+}
+
 // main lane: the serial of a drop of the item lying in the world, client k's own if mine, else anyone's; 0 when none
 hz_internal u32 fo_ground_of(FtSim *s, u32 k, u32 item, b32 mine) {
   u32 serial = 0;
