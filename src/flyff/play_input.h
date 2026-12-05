@@ -17,7 +17,7 @@ typedef enum { FF_KEY_WORLD, FF_KEY_CHAT, FF_KEY_EDITOR, FF_KEY_MODAL, FF_KEY_CH
 typedef struct {
   b32 down[KEY_MAX], pressed[KEY_MAX], released[KEY_MAX];
   b32 held[KEY_MAX]; // every key's level whoever owned its messages: a down message for a held key is a repeat
-  b32 focus_lost, rmb_held_during;
+  b32 focus_lost, rmb_held_during, mmb_held_during;
 } FfKeys;
 
 static b32 ff_pointer_key(u32 key) {
@@ -40,7 +40,7 @@ static void ff_keys_capture(FfKeys *k, FfKeyOwner owner) {
   }
   for (u32 key = 0; key < KEY_MAX; ++key)
     if (!ff_world_key(owner, key)) k->down[key] = false;
-  if (owner == FF_KEY_MODAL) k->rmb_held_during = false;
+  if (owner == FF_KEY_MODAL) k->rmb_held_during = k->mmb_held_during = false;
 }
 
 static void ff_keys_begin(FfKeys *k, const AppInputEvents *events) {
@@ -50,6 +50,7 @@ static void ff_keys_begin(FfKeys *k, const AppInputEvents *events) {
     k->pressed[key] = k->released[key] = false;
   }
   k->rmb_held_during = k->down[MOUSE_RIGHT];
+  k->mmb_held_during = k->down[MOUSE_MIDDLE];
 }
 
 static void ff_keys_message(FfKeys *k, const AppInputEvent *e, b32 world_owns) {
@@ -64,6 +65,7 @@ static void ff_keys_message(FfKeys *k, const AppInputEvent *e, b32 world_owns) {
     k->pressed[key] |= !k->down[key];
     k->down[key] = true;
     if (key == MOUSE_RIGHT) k->rmb_held_during = true;
+    if (key == MOUSE_MIDDLE) k->mmb_held_during = true;
   }
 }
 
@@ -87,12 +89,16 @@ static b32 ff_camera_dragged(const InputSystem *in, const FfKeys *keys) {
 }
 
 // Clamp each wheel message separately (WndWorld.cpp:7346-7387); recenter uses the final RMB level (8003-8009).
-static b32 ff_camera_messages(FfCamera *cam, const InputSystem *in, const AppInputEvents *events, const FfKeys *keys) {
-  if (ff_camera_dragged(in, keys)) ff_camera_drag(cam, in->mouse_delta.x, in->mouse_delta.y);
+static void ff_camera_wheel_messages(FfCamera *cam, const AppInputEvents *events) {
   for (u32 i = 0; i < events->len; ++i) {
     const AppInputEvent *e = &events->events[i];
     if (e->type == INPUT_EVENT_SCROLL && e->scroll.delta_y != 0) ff_camera_wheel(cam, e->scroll.delta_y > 0 ? 1 : -1);
   }
+}
+
+static b32 ff_camera_messages(FfCamera *cam, const InputSystem *in, const AppInputEvents *events, const FfKeys *keys) {
+  if (ff_camera_dragged(in, keys)) ff_camera_drag(cam, in->mouse_delta.x, in->mouse_delta.y);
+  ff_camera_wheel_messages(cam, events);
   return keys->down[MOUSE_RIGHT];
 }
 #endif

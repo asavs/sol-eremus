@@ -639,6 +639,7 @@ typedef struct FfTownSeen {
   b32 session_shown; // why the server refused the session is on the HUD
   EcsEntity own;     // the avatar this client predicts, 0 before it plays
   u32 keys, click;   // the movement FfInput carries: FF_KEY_* levels and the destinations set so far
+  u32 flight_count, flight_mouse_x, flight_mouse_y;
   u32 walk_count;
   b32 walk_key, walk_poll;
   v3 dest;
