@@ -112,6 +112,33 @@ static void ft_click_cases(FfPickScene scene, FfModelInstance *models, b32 culle
   tctx_temp_allocator_end(temp);
 }
 
+static FfPickScene ft_pick_scene_open(AppMemory *memory) {
+  FfPickScene scene = {.ecs=ecs_world_create()};
+  ecs_resource_set_ref(scene.ecs,AppMemory,memory);
+  ecs_assets_init(scene.ecs,NULL);
+  ecs_transform_init(scene.ecs,NULL);
+  ecs_renderer_init(scene.ecs,&(RendererInitDesc){.sample_count=1,.pool_growth_mode=1,
+      .output_target=test_ctx()->gfx.rt,.output_width=memory->canvas_width,.output_height=memory->canvas_height});
+  scene.assets = ecs_resource_get_mut(scene.ecs,AssetSystem);
+  scene.renderer = ecs_resource_get_mut(scene.ecs,RendererState);
+  return scene;
+}
+
+static void ft_pick_scene_close(FfPickScene scene) {
+  ecs_world_destroy(scene.ecs);
+  renderer_destroy(scene.renderer);
+  asset_system_destroy(scene.assets);
+}
+
+static void ft_pick_scene_load(FfPickScene scene) {
+  if (is_main_thread()) {
+    ecs_transform_schedule(scene.ecs);
+    ecs_renderer_schedule(scene.ecs);
+  }
+  lane_sync();
+  test_ecs_flush(scene.ecs,1.f/60);
+}
+
 void test_ff_ground_cooked_dispatch(void) {
   local_shared FfPickScene scene;
   local_shared FfModelInstance *models;
@@ -119,14 +146,7 @@ void test_ff_ground_cooked_dispatch(void) {
   const aabb face_box = {.min={-2,.5f,-2}, .max={2,1.5f,2}};
   AppMemory memory = {.canvas_width=test_ctx()->gfx.width,.canvas_height=test_ctx()->gfx.height};
   if (is_main_thread()) {
-    scene.ecs = ecs_world_create();
-    ecs_resource_set_ref(scene.ecs,AppMemory,&memory);
-    ecs_assets_init(scene.ecs,NULL);
-    ecs_transform_init(scene.ecs,NULL);
-    ecs_renderer_init(scene.ecs,&(RendererInitDesc){.sample_count=1,.pool_growth_mode=1,
-        .output_target=test_ctx()->gfx.rt,.output_width=memory.canvas_width,.output_height=memory.canvas_height});
-    scene.assets = ecs_resource_get_mut(scene.ecs,AssetSystem);
-    scene.renderer = ecs_resource_get_mut(scene.ecs,RendererState);
+    scene = ft_pick_scene_open(&memory);
     models = ALLOC_ARRAY(&scene.assets->allocator,FfModelInstance,FT_PICK_COUNT);
     ready = stop = false;
     for (u32 i=0; i<FT_PICK_COUNT; ++i) {
@@ -141,12 +161,7 @@ void test_ff_ground_cooked_dispatch(void) {
   lane_sync();
   u64 start = os_time_now();
   while (!stop) {
-    if (is_main_thread()) {
-      ecs_transform_schedule(scene.ecs);
-      ecs_renderer_schedule(scene.ecs);
-    }
-    lane_sync();
-    test_ecs_flush(scene.ecs,1.f/60);
+    ft_pick_scene_load(scene);
     if (is_main_thread()) {
       ready = true;
       for (u32 i=0; i<FT_PICK_COUNT; ++i) {
@@ -194,10 +209,9 @@ void test_ff_ground_cooked_dispatch(void) {
   if (is_main_thread()) {
     for (u32 i=0; i<FT_PICK_COUNT; ++i) ff_model_release(scene.ecs,scene.assets,&models[i]);
     ALLOC_FREE(&scene.assets->allocator,models);
-    ecs_world_destroy(scene.ecs);
-    renderer_destroy(scene.renderer);
-    asset_system_destroy(scene.assets);
+    ft_pick_scene_close(scene);
   }
   lane_sync();
 }
+#include "ff_stage_mover_test.inc"
 #endif
