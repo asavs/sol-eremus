@@ -11,7 +11,7 @@ DEFINES = {"JOB_VAGRANT": 0, "JOB_ASSIST": 3, "IK1_WEAPON": 1, "IK1_ARMOR": 2, "
            "IK2_POTION": 12, "IK2_REFRESHER": 11, "IK2_SKILL": 31, "IK3_ARROW": 60, "IK3_BOW": 12, "IK3_SHIELD": 16,
            "IK3_PILL": 59, "IK3_EVENTMAIN": 42, "IK3_QUEST": 43, "IK3_LINK": 104, "IK3_BCHARM": 55, "IK3_RCHARM": 56, "DST_HP": 38, "DST_STR": 1, "DST_DEX": 2, "DST_INT": 3, "DST_STA": 4, "DST_ADJDEF": 26, "IK2_ARMOR": 7, "IK2_ARMORETC": 8,
            "DST_MP": 39, "DST_FP": 40, "PARTS_RIDE": 13, "HD_ONE": 1, "HD_TWO": 2, "SEX_MALE": 0, "SEX_FEMALE": 1,
-           "II_WEA_HAN_HAND": 11}
+           "II_WEA_HAN_HAND": 11, "WI_WORLD_MADRIGAL": 1}
 
 # id, symbol, kind1, kind2, kind3, job, parts, sex, item level, cost, pack, endurance, dst, adj, cool, handed,
 # limit level, ability min, ability max, exclusive[, circle time, permanence]
@@ -49,10 +49,10 @@ def items_inc(rows=ROWS, rides=RIDES):
         circle, permanent = timed or (-1, 0)
         out.append((ident, f'  {{{ident}u,"{symbol}",{k1}u,{k2}u,{k3}u,{job},{parts},{sex},{level},{cost}u,{pack}u,'
                            f"{endurance}u,{{{dst},-1,-1}},{{{adj},0,0}},{cool}u,{handed},{limit},{amin},{amax},{excl},"
-                           f"{circle},{permanent},0u,0,0,0,0.f,0.f,0.f,0.f,-1}},"))
+                           f"{circle},{permanent},0u,0,0,0,0.f,0.f,0.f,0.f,-1,{{0,0,0,0}}}},"))
     for ident, symbol, job, ready, flight in rides:
         out.append((ident, f'  {{{ident}u,"{symbol}",0u,0u,0u,{job},13,-1,1,3000u,1u,0u,{{-1,-1,-1}},{{0,0,0}},0u,-1,-1,'
-                           f"0,0,-1,-1,0,{ready}u,0,0,0,0.f,0.0023f,0.7f,1.2f,{flight}}},"))
+                           f"0,0,-1,-1,0,{ready}u,0,0,0,0.f,0.0023f,0.7f,1.2f,{flight},{{0,0,0,0}}}},"))
     lines += [line for _ident, line in sorted(out)]
     lines.append("};")
     lines += [f"#define FF_{k} {v}" for k, v in DEFINES.items()]
@@ -79,3 +79,31 @@ class ItemContainerTests(unittest.TestCase):
                             str(Path(__file__).with_name("items_probe.c")), "-lm", "-o", str(root / "probe")],
                            check=True)
             subprocess.run([root / "probe"], check=True)
+
+
+class _Pack:
+    def __init__(self, rows, symbols):
+        columns = ["dwItemKind1", "dwItemKind2", "dwItemKind3", "dwSkillReadyType", "dwWeaponType", "dwItemAtkOrder1",
+                   "dwItemAtkOrder2", "dwItemAtkOrder3", "dwItemAtkOrder4"]
+        records = [{"key": {"domain": "item", "id": i, "symbol": sym}, "values": [f.get(c) for c in columns]}
+                   for i, sym, f in rows]
+        self.tables = {("server", "propItem.txt"): {"data": {"columns": columns, "records": records}},
+                       ("server", "define.h"): {"category": "definitions", "status": "parsed", "data": {"symbols": symbols}}}
+
+
+class NamedWingRowTests(unittest.TestCase):
+    def test_named_wing_destination_and_world(self):
+        from tools.flyff.items import prepare_items
+        # propItem.txt:2519: II_SYS_BLI_BLI_SAINTMORNING to WI_WORLD_MADRIGAL 8321, 100, 3720, angle 207
+        wing = {"dwItemKind1": "IK1_SYSTEM", "dwItemKind2": "IK2_BLINKWING", "dwItemKind3": "IK3_BLINKWING",
+                "dwSkillReadyType": 10000, "dwWeaponType": "WI_WORLD_MADRIGAL", "dwItemAtkOrder1": 8321,
+                "dwItemAtkOrder2": 100, "dwItemAtkOrder3": 3720, "dwItemAtkOrder4": 207}
+        symbols = {"IK1_SYSTEM": 5, "IK2_BLINKWING": 22, "IK3_BLINKWING": 45, "WI_WORLD_MADRIGAL": 1}
+        inc = prepare_items(_Pack([(11, "II_WEA_HAN_HAND", {}), (4804, "II_SYS_BLI_BLI_SAINTMORNING", wing)], symbols))
+        row = next(line for line in inc.splitlines() if "II_SYS_BLI_BLI_SAINTMORNING" in line)
+        self.assertTrue(row.endswith(",10000u,1,0,0,0.0f,0.0f,0.0f,0.0f,-1,{8321,100,3720,207}},"), row)
+        self.assertIn("#define FF_WI_WORLD_MADRIGAL 1", inc)
+        self.assertIn(",0.0f,0.0f,0.0f,0.0f,-1,{0,0,0,0}},", next(line for line in inc.splitlines() if "II_WEA_HAN_HAND" in line))
+        del symbols["WI_WORLD_MADRIGAL"]
+        with self.assertRaisesRegex(ValueError, "WI_WORLD_MADRIGAL"):
+            prepare_items(_Pack([(11, "II_WEA_HAN_HAND", {})], symbols))

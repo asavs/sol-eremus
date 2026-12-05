@@ -116,6 +116,16 @@ void CNpcScript::mafl_hyuit_9()
         self.assertEqual(doc["scripts"]["mafl_hyuit"]["8"]["needs"],
                          ["ChangeJob", "Exit", "GetPlayerJob", "GetPlayerLvl", "GetQuestState", "InitStat"])
 
+    def test_committed_table_has_every_first_job_change(self):
+        doc = json.loads(Path(npc_scripts.__file__).with_name("npc_scripts.json").read_text(encoding="utf-8"))
+        changes = {c["script"]: (c["quest"], c["job"], c["level"], c["to"]) for c in doc["job_changes"]}
+        # NpcScript.cpp L7218-7231, L8125-8137, L11784-11796, L4733-4746
+        self.assertEqual(changes, {"mafl_hyuit": ("QUEST_VOCMER_TRN3", 0, 15, 1),
+                                   "mafl_kidmen": ("QUEST_VOCASS_TRN3", 0, 15, 3),
+                                   "masa_lopaze": ("QUEST_VOCMAG_TRN3", 0, 15, 4),
+                                   "mada_tailer": ("QUEST_VOCACR_TRN3", 0, 15, 2)})
+        self.assertTrue(all(c["key"] == 8 for c in doc["job_changes"]))
+
     def test_committed_table_is_well_formed(self):
         doc = json.loads(Path(npc_scripts.__file__).with_name("npc_scripts.json").read_text(encoding="utf-8"))
         self.assertEqual(doc["source"], npc_scripts.SOURCE)

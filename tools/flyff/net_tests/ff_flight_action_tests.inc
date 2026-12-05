@@ -74,7 +74,7 @@ void test_ff_flight_actions(void) {
     const FfItemProp *b = ff_item_prop(board), *f = ff_item_prop(bread), *w = ff_item_prop(wing), *n = ff_item_prop(named);
     test_check_true(b && b->parts == FF_PARTS_RIDE && b->ready_ms);
     test_check_true(f && f->parts < 0 && !f->ready_ms && f->dst[0] == FF_DST_HP && f->adj[0] > 0);
-    test_check_true(w && ff_town_town_wing(w) && n && n->kind2 == FF_IK2_BLINKWING && n->ready_ms && !ff_town_town_wing(n));
+    test_check_true(w && ff_town_wing(w) && n && n->kind2 == FF_IK2_BLINKWING && n->ready_ms);
     test_check_true(!ff_mob_specs[ft_mob_get(s->sw, mob)->spec].flying);
     test_check_true(!ff_combat_air_target(true, &ff_mob_specs[ft_mob_get(s->sw, mob)->spec]) &&
                     ff_combat_air_target(false, &ff_mob_specs[ft_mob_get(s->sw, mob)->spec]));

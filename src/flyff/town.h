@@ -1560,9 +1560,12 @@ static const FfSkillSpec *ff_town_skill_spec(u32 id) {
 // STATE_BASEMOTION_MODE ends: no cast runs (SetStateNotMode, m_nReadyTime = 0, m_dwUseItemId = 0)
 static void ff_town_cast_cancel(FfCast *c) { *c = (FfCast){0}; }
 
-// DoUseItemBlinkWing (MoverSkill.cpp:1511-1512, 1790-1837).
-static b32 ff_town_town_wing(const FfItemProp *p) {
-  return p && p->parts < 0 && p->kind2 == FF_IK2_BLINKWING && p->kind3 == FF_IK3_TOWNBLINKWING && p->ready_ms;
+// the casts this server completes: a Town Blinkwing's and a named Blinkwing's whose dwWeaponType is Madrigal, the
+// one world it hosts (DoUseItemBlinkWing, MoverSkill.cpp:1511-1512, 1790-1845); a board or a wing to another world
+// keeps the earlier refusal until its own effect is ported
+static b32 ff_town_wing(const FfItemProp *p) {
+  return p && p->parts < 0 && p->kind2 == FF_IK2_BLINKWING && p->ready_ms &&
+         (p->kind3 == FF_IK3_TOWNBLINKWING || (p->kind3 == FF_IK3_BLINKWING && p->weapon_type == FF_WI_WORLD_MADRIGAL));
 }
 
 // IsUseItemReadyTime and IsEquipAble both check the ride (Mover.cpp:2772-2819; MoverEquip.cpp:1490-1543); Neuz asks
@@ -2410,6 +2413,27 @@ static b32 ff_town_safe(v3 at) {
   return false;
 }
 
+// where a completed wing REPLACEs its user: a Town Blinkwing to the revival place, a named one to (dwItemAtkOrder1,
+// 2, 3) (MoverSkill.cpp:1790-1845); the glTF z is v15's negated. False for a wing this server does not complete or a
+// place on no prepared tile, which keeps the unported wing's refusal rather than saving a position over the void
+static b32 ff_town_wing_to(const FfItemProp *p, v3 at, v3 *to) {
+  if (!ff_town_wing(p)) return false;
+  *to = p->kind3 == FF_IK3_TOWNBLINKWING ? ff_town_revival_at(at)
+                                          : (v3){(f32)p->order[0], (f32)p->order[1], -(f32)p->order[2]};
+  f32 ground;
+  return flyff_world_height(to->x, to->z, &ground);
+}
+
+// a completed wing puts its user at the place ff_town_wing_to found, a named one facing SetAngle(dwItemAtkOrder4)
+// (MoverSkill.cpp:1871)
+static void ff_town_wing_land(const FfItemProp *p, v3 to, FfBody *b, FfStride *t) {
+  ff_town_stand(t);
+  b->pos = to;
+  if (p->kind3 == FF_IK3_TOWNBLINKWING) return;
+  t->angle = ff_motion_angle((f32)p->order[3]);
+  b->yaw = t->angle * (M_PI / 180.0f);
+}
+
 static u32 ff_town_revive(FfTownCtx *x) {
   FfCharacter *c = x->p.character;
   FfProgress *g = x->p.progress;
@@ -2543,7 +2567,8 @@ static u32 ff_town_request(FfTownCtx *x, const FfInput *in) {
     const FfItemProp *p = ff_item_prop(item);
     // DoUseItem returns for a dead mover before anything else, and says nothing (MoverSkill.cpp:1275-1279)
     if (x->p.character->hp <= 0) return FF_TOWN_IGNORED;
-    // Supported timed uses are handled by ff_town_cast_requests, not immediate use.
+    // timed uses (a ride, a wing this server completes) are cast in ff_town_cast_requests; another world's wing's or a
+    // firework's own cast is not ported: refused, nothing taken or worn
     if (!p || p->ready_ms) return FF_TID_CANNOT_EQUIP;
     if (p->parts == FF_PARTS_RIDE && !ff_town_can_mount(x->p.body, x->stride, x->p.character, x->p.gear, p))
       return FF_TID_CANNOT_EQUIP;
@@ -2921,7 +2946,8 @@ ecs_system(ff_town_cast_requests, EcsIn(FfInput), EcsInOut(FfAvatar), EcsInOut(F
     b32 aloft = p && p->ready_ms && ff_town_flying(ecs_sys_get_component(FfGear, i));
     u32 answer = FF_TOWN_IGNORED;
     b32 ride = p && p->parts == FF_PARTS_RIDE && p->ready_ms;
-    if (aloft || ff_town_town_wing(p) || ride) {
+    v3 to;
+    if (aloft || ride || ff_town_wing_to(p, ecs_sys_get_component(FfBody, i)->pos, &to)) {
       // DoUseItem returns for a dead mover before anything else, and says nothing (MoverSkill.cpp:1275-1279)
       const FfCharacter *ch = ecs_sys_get_component(FfCharacter, i);
       if (ch->hp > 0) {
@@ -3442,8 +3468,8 @@ ecs_system(ff_town_struck, EcsInOut(FfCharacter), EcsInOut(FfFeed), EcsInOut(FfA
 // server: each running item cast. Death ends it (DoDie, Mover.cpp:5184-5190), and so does a move, a jump or a
 // destination, which the client cancels on (ControlPlayer's fCastCancel, WndWorldControlPlayer.cpp:330-341, 421-560;
 // and a cast begun on the move, DPClient.cpp:12343-12354). Otherwise CUser::Process completes it at the first process
-// past m_nReadyTime and DoUseItem runs again on the same item: a Town Blinkwing is spent and REPLACEs the user to the
-// world's revival place (User.cpp:382-411; DoUseItemBlinkWing, MoverSkill.cpp:1732-1830)
+// past m_nReadyTime and DoUseItem runs again on the same item: a wing is spent and REPLACEs the user to the world's
+// revival place or the named wing's own (User.cpp:382-411; DoUseItemBlinkWing, MoverSkill.cpp:1732-1875)
 ecs_system(ff_town_casts, EcsInOut(FfCast), EcsInOut(FfPurse), EcsInOut(FfBody), EcsInOut(FfStride), EcsInOut(FfFeed),
            EcsInOut(FfAvatar), EcsInOut(FfCharacter), EcsInOut(FfGear), EcsIn(FfProgress), EcsIn(FfBuffs), EcsResIn(NetSimTime)) {
   NetTick tick = net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step);
@@ -3466,6 +3492,7 @@ ecs_system(ff_town_casts, EcsInOut(FfCast), EcsInOut(FfPurse), EcsInOut(FfBody),
     u32 slot = c->slot - 1, item = c->item;
     ff_town_cast_cancel(c);
     const FfItemProp *p = ff_item_prop(item);
+    v3 to;
     if (slot >= FF_TOWN_BAG || u->item[slot] != item || u->count[slot] < 1 || !p) {
       ff_town_feed(feed, FF_FEED_REFUSED, FF_TID_BLINK_LIMIT, FF_REQ_USE);
       continue;
@@ -3480,12 +3507,20 @@ ecs_system(ff_town_casts, EcsInOut(FfCast), EcsInOut(FfPurse), EcsInOut(FfBody),
       }
       ff_town_max_hp(ch, ecs_sys_get_component(FfProgress, i), gear, ecs_sys_get_component(FfBuffs, i));
       ff_town_feed(feed, FF_FEED_EQUIP, item, FF_PARTS_RIDE);
-    } else if (ff_town_town_wing(p)) {
+    } else {
+      if (!ff_town_wing_to(p, b->pos, &to)) {
+        ff_town_feed(feed, FF_FEED_REFUSED, FF_TID_BLINK_LIMIT, FF_REQ_USE);
+        continue;
+      }
+      // dwLimitLevel1 above the level: TID_GAME_USINGNOTLEVEL and nothing spent (MoverSkill.cpp:1783-1788)
+      if (p->limit_level >= 0 && ecs_sys_get_component(FfCharacter, i)->level < p->limit_level) {
+        ff_town_feed(feed, FF_FEED_REFUSED, FF_TID_USINGNOTLEVEL, FF_REQ_USE);
+        continue;
+      }
       ff_slots_take(ff_town_bag(u), slot, 1);
-      b->pos = ff_town_revival_at(b->pos);
-      ff_town_stand(t);
+      ff_town_wing_land(p, to, b, t);
       ff_town_feed(feed, FF_FEED_USED, item, -1);
-    } else continue;
+    }
     ecs_sys_get_component_mut(FfAvatar, i)->save_dirty = true;
   }
 }

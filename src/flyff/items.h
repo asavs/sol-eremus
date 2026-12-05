@@ -29,6 +29,7 @@ typedef struct {
   f32 attack_speed;                              // fAttackSpeed
   f32 flight_speed, flight_lr_angle, flight_tb_angle;
   i32 flight_limit;
+  i32 order[4]; // dwItemAtkOrder1-4: a named Blinkwing's x, y, z and angle
 } FfItemProp;
 
 // one CMover::m_ShopInventory row: a vendor's tab entry and the stack it sells (Mover.cpp:4591)

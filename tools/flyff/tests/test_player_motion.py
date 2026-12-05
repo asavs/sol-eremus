@@ -659,7 +659,7 @@ class PreparedDataTests(unittest.TestCase):
     def test_jobs_melee_with_the_zero_arrival_range(self):
         _, text = prepare_play(Authored(), Authored().selection)
         jobs = re.search(r"ff_job_specs\[\] = \{(.*?)\};", text, re.S).group(1)
-        self.assertEqual(re.findall(r"\.reach=([^,]+)", jobs), ["0.0f", "0.0f", "0.0f"])
+        self.assertEqual(re.findall(r"\.reach=([^,]+)", jobs), ["0.0f"] * 5)
 
     def test_attribute_layer_is_emitted_beside_heights(self):
         with tempfile.TemporaryDirectory() as folder:
