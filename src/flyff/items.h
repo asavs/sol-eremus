@@ -27,6 +27,8 @@ typedef struct {
   u32 ready_ms; // dwSkillReadyType: the cast before the item is used, 0 for none
   i32 weapon_type, add_skill_min, add_skill_max; // dwWeaponType, nAddSkillMin, nAddSkillMax
   f32 attack_speed;                              // fAttackSpeed
+  f32 flight_speed, flight_lr_angle, flight_tb_angle;
+  i32 flight_limit;
   i32 order[4]; // dwItemAtkOrder1-4: a named Blinkwing's x, y, z and angle
 } FfItemProp;
 
@@ -242,9 +244,14 @@ static i32 ff_items_used(const FfItemContainer *c) {
 // second-job and master clauses have no character to apply to in this build
 static b32 ff_items_job_fits(i32 need, i32 job) { return need < 0 || need == FF_JOB_VAGRANT || need == job; }
 
-// CMover::IsEquipAble (MoverEquip.cpp:1478) for ground equipment: sex, job, limit level
+// CMover::IsEquipAble (MoverEquip.cpp:1478): sex, job, limit level
 // (CItemElem::IsLimitLevel, Item.cpp:678) and the arrow-needs-a-bow rule
 static b32 ff_item_fits(u32 weapon, const FfItemProp *p, FfItemsWearer w) {
+  if (p->parts == FF_PARTS_RIDE) {
+    // Mover.h:538; MoverEquip.cpp:1492-1506 (__NOLIMIT_RIDE_ITEM, Neuz/VersionCommon.h:82).
+    i32 limit = p->flight_limit < 0 ? 1 : p->flight_limit;
+    if (!cstr_equal(p->symbol, "II_RID_RID_STI_MAGIC01") && (w.level >= 20) < limit) return false;
+  }
   if (p->sex >= 0 && p->sex != w.sex) return false;
   if (!ff_items_job_fits(p->job, w.job)) return false;
   if (p->limit_level >= 0 && w.level < p->limit_level) return false;
@@ -261,9 +268,11 @@ static b32 ff_slots_unequip(FfItemSlots bag, FfItemSlots gear, i32 part) {
   if (part < 0 || (u32)part >= gear.size) return false;
   FfItemElem e = ff_slot_get(gear, (u32)part);
   if (!e.item) return true;
+  const FfItemProp *ride = part == FF_PARTS_RIDE ? ff_item_prop(e.item) : NULL;
   for (u32 i = 0; i < bag.size; ++i) {
     if (ff_slot_get(bag, i).item) continue;
-    ff_slot_set(bag, i, e);
+    // EquipItem removes a temporary Vagrant ride only after a successful dismount (MoverEquip.cpp:2562-2568).
+    if (!ride || ride->job != FF_JOB_VAGRANT) ff_slot_set(bag, i, e);
     ff_slot_set(gear, (u32)part, (FfItemElem){0});
     return true;
   }
@@ -282,6 +291,7 @@ static b32 ff_slots_equip(FfItemSlots bag, FfItemSlots gear, u32 slot, FfItemsWe
   const FfItemProp *p = ff_item_prop(wear.item);
   u32 weapon = ff_slot_get(gear, FF_PARTS_RWEAPON).item;
   if (!p || p->parts < 0 || (u32)p->parts >= gear.size || !ff_item_fits(weapon, p, w)) return false;
+  if (p->parts == FF_PARTS_RIDE && ff_slot_get(gear, FF_PARTS_RIDE).item) return false;
   const FfItemProp *hand = ff_item_prop(weapon);
   u32 displaced = 1u << p->parts;
   if (p->kind3 == FF_IK3_SHIELD && hand && hand->handed == FF_HD_TWO) displaced |= 1u << FF_PARTS_RWEAPON;

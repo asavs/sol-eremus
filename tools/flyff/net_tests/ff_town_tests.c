@@ -20,6 +20,7 @@
 #include "flyff/surface_pick.h"
 #include "flyff/click_dispatch.h"
 #include "flyff/town_play.h"
+#include "flyff/play_ride.h"
 #include "flyff/media.h"
 #include "flyff/play_hud.h"
 #include "flyff/play_input.h"
@@ -10789,6 +10790,10 @@ void test_ff_town_tutorial_06_short(void) {
 }
 
 #include "ff_stride_tests.inc"
+#include "ff_flight_equip_tests.inc"
+#include "ff_flight_motion_tests.inc"
+#include "ff_flight_action_tests.inc"
+#include "ff_ride_tests.inc"
 
 // ---------- ASA-29: the level-15 Mercenary job change (call path 06) ----------
 
@@ -12535,6 +12540,7 @@ void test_ff_town_client_expiry_wrap(void) {
 }
 
 #include "ff_click_wire_tests.inc"
+#include "ff_flight_input_tests.inc"
 
 // ---------- ASA-39: Saint Morning's Blinkwing, Lodestar and town, and the Magician and Acrobat job changes ----------
 

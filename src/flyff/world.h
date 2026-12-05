@@ -17,6 +17,7 @@ typedef struct FlyffTile {
   const FlyffPlacement *placements;
   u32 count;
   const u8 *flags;
+  const u8 *water_texture;
 } FlyffTile;
 
 #include "private/world.inc"
@@ -110,6 +111,14 @@ static const FlyffTile *flyff_world_land(i32 gx, i32 gz) {
     if (i >= 0 && i < 128 && j >= 0 && j < 128) return tile;
   }
   return NULL;
+}
+
+// GetWaterHeight(vPos) over the integer position (World.h:466; World.cpp:1763-1775; lod.cpp:1652-1655): the land's
+// byWaterTexture for its 8-cell patch is WTYPE_CLOUD (landscape.h:41)
+static b32 flyff_world_cloud(f32 x, f32 z) {
+  i32 gx = (i32)x / (i32)ff_world_mpu, gz = (i32)-z / (i32)ff_world_mpu;
+  const FlyffTile *tile = flyff_world_land(gx, gz);
+  return tile && tile->water_texture && tile->water_texture[(gz % 128 / 8) * 16 + gx % 128 / 8] == 1;
 }
 
 static v3 flyff_tile_vertex(const FlyffTile *land, i32 i, i32 j) {

@@ -78,6 +78,7 @@ static b32 ff_town_read_avatar(NetcodeClient *cl, u32 id, FfTownSeen *view) {
          netcode_client_snapshot_component(cl, id, &FfQuestLog_net_desc, &view->said.quests, &at) &&
          netcode_client_snapshot_component(cl, id, &FfFeed_net_desc, &view->said.feed, &at) &&
          netcode_client_snapshot_component(cl, id, &FfStride_net_desc, &view->said.stride, &at) &&
+         netcode_client_snapshot_component(cl, id, &FfFlight_net_desc, &view->said.flight, &at) &&
          netcode_client_snapshot_component(cl, id, &FfBuffs_net_desc, &view->said.buffs, &at) &&
          netcode_client_snapshot_component(cl, id, &FfSkillBar_net_desc, &view->said.skill_bar, &at) &&
          netcode_client_snapshot_component(cl, id, &FfParty_net_desc, &view->said.party, &at);
@@ -91,6 +92,9 @@ static void ff_town_client_input(FfTownSeen *view, FfTownAsks *asks, FfInput *in
   in->dest = view->dest;
   in->click = view->click;
   in->walk_count = view->walk_count;
+  in->flight_count = view->flight_count;
+  in->flight_mouse_x = view->flight_mouse_x;
+  in->flight_mouse_y = view->flight_mouse_y;
   view->jump = view->clear = view->walk_poll = false;
   ff_town_ask_send(asks, in, view->said.feed.ack);
 }

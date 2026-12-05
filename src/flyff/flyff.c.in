@@ -506,6 +506,7 @@ void app_shutdown(AppMemory *memory) {
   if (s->net) ecs_netcode_destroy(s->ecs);
   if (s->server && s->server != s->ecs) ecs_world_destroy(s->server);
   ff_equipment_release(s->ecs, s->assets, &s->equipped);
+  ff_ride_release(s->ecs, s->assets, &s->ride);
   ff_play_destroy(&s->play, s->ecs, s->assets);
 #endif
   ff_model_release(s->ecs, s->assets, &s->player);
