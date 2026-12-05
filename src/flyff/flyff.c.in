@@ -16,108 +16,9 @@ HZ_APP_API void app_init(AppMemory *memory) {
 HZ_APP_API void app_update_and_render(AppMemory *memory) { UNUSED(memory); }
 HZ_APP_API size_t app_state_size(void) { return 1; }
 #else
-#include "private/ready.h"
-#include "assets/assets.h"
-#include "ecs/ecs.h"
-#include "ecs/ecs_assets/ecs_assets.h"
-#include "ecs/renderer/ecs_renderer.h"
-#include "ecs/transform/ecs_transform.h"
-#include "input.h"
-#include "lib/allocator_tlsf.h"
-#include "lib/hzmath.h"
-#include "rendering/camera.h"
-#include "rendering/renderer.h"
-#include "ui/ui.h"
-#include "models.h"
-#include "world.h"
-#include "media.h"
-#include "browser_ready.h"
-#if FF_PLAYABLE
-#include "town.h"
-#include "navigation.h"
-#include "collision.h"
-#include "player_motion.h"
-#include "motion_world.h"
-#include "effects.h"
-#include "play_equipment.h"
-#include "play_sim.h"
-#include "play_interact.h"
-#include "surface_pick.h"
-#include "click_dispatch.h"
-#include "play_hud.h"
-#include "play_input.h"
-#include "guide.h"
-#include <string.h>
-#include "guide_applets.h"
-#include "guide_npcs.h"
-#include "tutorial.h"
-#include "npcs.h"
-#include "items.h"
-#include "play_items.h"
-#include "play_party.h"
-#include "build_ui.h"
-#endif
+#include "runtime.h"
 
 const HzAppConfig hz_app_config = {.window_title = "FlyFF local preview", .window_width = 1024, .window_height = 768};
-
-typedef struct {
-  EcsWorld *ecs;
-  AssetSystem *assets;
-  RendererState *renderer;
-  UISystem *ui;
-  TLSFAllocator *heap;
-  Allocator allocator;
-  InputSystem input;
-  FlyffWorldState field;
-  FfMedia media;
-  FfModelInstance player;
-  u32 inspector;
-  b32 player_live, music_reported, world_reported, browser_ready_sent;
-  u32 tut_report;
-  HzHandleT(UIFontFamily) font_family;
-  b32 font_reported;
-  Camera camera;
-  v3 focus;
-  f32 heading, yaw, pitch, distance, jump_y;
-#if FF_PLAYABLE
-  FfPlay play;
-  FfInteraction interact;
-  FfTutorial tutorial;
-  FfGuide guide;
-  FfApplets applets;
-  FfNpcs town;
-  FfQuests quests;
-  u32 quest_rng;
-  i64 quest_exp;
-  FfPlayHud hud;
-  FfEquipment equipped;
-  FfItemUi items;
-  FfPartyUi party;
-  // a click or ClearDest waiting for the next step's ControlGround
-  FfMotionInput queued;
-  b32 navigating;
-  FfMotion motion;
-  FfCamera cam;
-  FfKeys keys;
-  v3 eye;
-  f32 motion_clock;
-  u32 player_seq;
-  i32 landing;
-  f32 report_clock, parity_clock;
-  v3 parity_last;
-  FfEffects effects;
-  FfBuild build;
-  EcsWorld *server; // the authoritative world: a host's second one, a dedicated server's own
-  b32 dedicated;    // --server: no player in this process
-  Netcode *net;
-  OsStoreOp *guest_op; // reading or writing this machine's guest key
-  u64 guest;           // the key, once read or made
-  b32 guest_ready;     // the key is read, or made and kept
-  b32 guest_failed;    // the store or the random source failed: no key this run
-  FfTownAsks asks;
-  FfTownSeen seen;
-#endif
-} FlyffRuntime;
 
 static Transform actor_transform(const FlyffRuntime *s) {
   return (Transform){.position = s->focus,
@@ -173,6 +74,7 @@ static FfAppletView ff_applet_view(FlyffRuntime *s) {
                         .attack_max = p->attack_max, .defense = p->defense, .penya = s->items.items.penya,
                         .xp = p->xp, .next_xp = p->next_xp};
 }
+#include "ui_key_messages.h"
 #include "play_controls.h"
 #include "parity.h"
 #endif
@@ -235,6 +137,7 @@ HZ_APP_API void app_init(AppMemory *memory) {
                                                                .replication = {.max_connections = FF_TOWN_PLAYERS, .play_space = FF_TOWN_SPACE}},
                                                     .client = {.ticket = args.ticket, .ticket_len = args.ticket_len},
                                                     .dev = args.dev, .alloc = &s->allocator});
+    if (s->net) s->client = netcode_client(s->net);
     if (s->net && s->server) ecs_resource_get_mut(s->server, FfTownSide)->srv = netcode_server(s->net);
   }
   s->camera.fov = FF_CAMERA_FOV;
@@ -250,21 +153,10 @@ HZ_APP_API void app_init(AppMemory *memory) {
   log_info("FlyFF local: prepared scene loaded; requesting selected world assets");
 }
 
-static void scene_step(FlyffRuntime *s, AppMemory *memory) {
+#if FF_PLAYABLE
+void ff_play_frame(FlyffRuntime *s, AppMemory *memory) {
   InputSystem *in = &s->input;
   input_update(in, &memory->input_events, memory->total_time);
-#if FF_PLAYABLE
-  ff_keys_update(&s->keys, &memory->input_events);
-  ff_camera_messages(&s->cam, in, &memory->input_events, &s->keys);
-#else
-  if (in->buttons[MOUSE_RIGHT].is_pressed) {
-    s->yaw -= in->mouse_delta.x * 0.005f;
-    s->pitch = m_clampf(s->pitch + in->mouse_delta.y * 0.004f, -0.2f, 1.25f);
-  }
-  s->distance = m_clampf(s->distance - in->scroll_delta.y +
-                         0.6f * ((f32)in->buttons[KEY_PAGE_DOWN].is_pressed - (f32)in->buttons[KEY_PAGE_UP].is_pressed), 2, 45);
-#endif
-#if FF_PLAYABLE
   f32 cw = (f32)memory->canvas_width, ch = (f32)memory->canvas_height;
   s->hud.hidden = (ff_applet_find_open(&s->applets, 577, NULL) < 0 ? 1u : 0u) |
                   (ff_applet_find_open(&s->applets, 1000, NULL) < 0 ? 4u : 0u);
@@ -274,22 +166,11 @@ static void scene_step(FlyffRuntime *s, AppMemory *memory) {
   b32 tutorial_over = ff_tutorial_input(&s->tutorial, s->ui, in, cw, ch, memory->dt, play_blocked);
   b32 npc_over = !play_blocked && ff_npcs_over(&s->town, in);
   if (!play_blocked) ff_npcs_input(&s->town, &s->applets, in, cw, ch, memory->dt);
-  b32 over_hud = funds_box || party_box || tutorial_over || npc_over || ff_applets_over(&s->applets, in, cw, ch);
   ++s->tut_report;
-  __typeof__(in->buttons) typed_keys;
   b32 item_keys = ff_item_ui_holds_keys(&s->items, &s->applets); // before ff_town_client can close an editor
-  // whatever holds the keyboard (chat, an amount, a PIN form) holds it from the game's shortcuts too
-  b32 typing = funds_box || party_box || s->applets.typing || item_keys;
-  if (typing) {
-    memcpy(typed_keys, in->buttons, sizeof typed_keys);
-    memset(in->buttons, 0, sizeof in->buttons);
-    if (!funds_box && !party_box) {
-      in->buttons[MOUSE_LEFT] = typed_keys[MOUSE_LEFT];
-      in->buttons[MOUSE_RIGHT] = typed_keys[MOUSE_RIGHT];
-    }
-  }
-  ff_play_controls(s, memory, over_hud);
-  if (typing) memcpy(in->buttons, typed_keys, sizeof typed_keys);
+  __typeof__(in->buttons) host_buttons;
+  memcpy(host_buttons, in->buttons, sizeof host_buttons);
+  ff_play_controls(s, memory, tutorial_over || npc_over);
   ff_town_client(s);
   if (s->town.open_window) {
     ff_applets_open(&s->applets, s->town.open_window);
@@ -302,7 +183,7 @@ static void scene_step(FlyffRuntime *s, AppMemory *memory) {
   }
   if (s->town.buff_request) {
     const FfNpc *buffer = &ff_npcs[s->town.buff_request - 1];
-    if (s->net) ff_town_ask(&s->asks, FF_REQ_NPC_BUFF, s->town.buff_request - 1, 0, 0, 0);
+    if (s->client) ff_town_ask(&s->asks, FF_REQ_NPC_BUFF, s->town.buff_request - 1, 0, 0, 0);
     else ff_buffs_npc(&s->build.buffs, &s->play, buffer->key, buffer->position, s->focus);
     s->town.buff_request = 0;
   }
@@ -316,7 +197,7 @@ static void scene_step(FlyffRuntime *s, AppMemory *memory) {
              fmt_u32(s->play.kills), fmt_i32(s->play.target), fmt_i32(s->items.items.penya), fmt_u32(s->applets.open),
              fmt_u32(s->media.unlocked ? 1 : 0));
     if (in->buttons[KEY_W].is_pressed || in->buttons[KEY_S].is_pressed)
-      log_info("Flaris: move keys held typing % locked % reset % navigating % dt %", fmt_u32(typing ? 1 : 0),
+      log_info("Flaris: move keys held typing % locked % reset % navigating % dt %", fmt_u32(s->applets.typing ? 1 : 0),
                fmt_u32(ff_play_movement_locked(&s->play) ? 1 : 0), fmt_u32(s->hud.confirm_reset ? 1 : 0),
                fmt_u32(s->navigating ? 1 : 0), fmt_f32(memory->dt));
     i32 mob = -1;
@@ -383,13 +264,19 @@ static void scene_step(FlyffRuntime *s, AppMemory *memory) {
     ff_parity_report(s, cw, ch);
   }
   FfAppletView view = ff_applet_view(s);
+  memcpy(in->buttons, host_buttons, sizeof host_buttons);
+  u32 host_chars = in->chars_len;
+  ff_ui_pointer_only(in);
+  u32 presses = ff_ui_remaining_pointer(&s->items,in,&memory->input_events);
   ff_build_input(&s->build, &s->applets, &s->play, in, memory->dt, !play_blocked && !tutorial_over);
   if (s->build.place) ff_hud_place(&s->hud, &s->play, ff_town_slot_of_job(s->build.place));
   s->build.place = 0;
   ff_party_ui_input(&s->party, &s->applets, &s->seen.said.party, in, &s->asks, cw, ch, party_box);
   ff_item_ui_frame(&s->items, &s->applets, &s->play, &s->hud, &view, in, cw, ch, memory->dt,
-                   ff_item_ui_presses(&memory->input_events), !play_blocked || funds_box, play_blocked, tutorial_over,
+                   presses, !play_blocked || funds_box, play_blocked, tutorial_over,
                    item_keys || party_box);
+  memcpy(in->buttons, host_buttons, sizeof host_buttons);
+  in->chars_len = host_chars;
   const FfGuideStep *gstep = ff_tut_step(&s->tutorial);
   v3 juria_at;
   if (gstep && gstep->condition == 7 && gstep->input == (i32)ff_guide_bank.window && s->tut_report % 5 == 0 &&
@@ -418,7 +305,22 @@ static void scene_step(FlyffRuntime *s, AppMemory *memory) {
 
   ff_tutorial_finish_frame(&s->tutorial);
   if (ff_tutorial_take_cue(&s->tutorial)) ff_media_play(&s->media, 12, false, false);
+}
+#endif
+
+static void scene_step(FlyffRuntime *s, AppMemory *memory) {
+  InputSystem *in = &s->input;
+#if FF_PLAYABLE
+  ff_play_frame(s, memory);
+  ff_play_present(s);
 #else
+  input_update(in, &memory->input_events, memory->total_time);
+  if (in->buttons[MOUSE_RIGHT].is_pressed) {
+    s->yaw -= in->mouse_delta.x * 0.005f;
+    s->pitch = m_clampf(s->pitch + in->mouse_delta.y * 0.004f, -0.2f, 1.25f);
+  }
+  s->distance = m_clampf(s->distance - in->scroll_delta.y +
+                         0.6f * ((f32)in->buttons[KEY_PAGE_DOWN].is_pressed - (f32)in->buttons[KEY_PAGE_UP].is_pressed), 2, 45);
   f32 advance = in->buttons[KEY_W].is_pressed - in->buttons[KEY_S].is_pressed;
   f32 across = in->buttons[KEY_D].is_pressed - in->buttons[KEY_A].is_pressed;
   f32 dx = m_sinf(s->yaw)*advance - m_cosf(s->yaw)*across;

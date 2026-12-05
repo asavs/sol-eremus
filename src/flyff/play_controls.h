@@ -141,9 +141,9 @@ static void ff_town_character(FlyffRuntime *s, const FfCharacter *c, const FfPro
 
 // what the buff window shows: the server's rows at its tick in network play, the solo list otherwise
 static FfTownBuffView ff_town_buffs_shown(FlyffRuntime *s) {
-  if (!s->net) return ff_build_buff_view(&s->build.buffs);
+  if (!s->client) return ff_build_buff_view(&s->build.buffs);
   f32 fraction;
-  return ff_town_buff_view(&s->seen.said.buffs, netcode_client_server_tick(netcode_client(s->net), &fraction));
+  return ff_town_buff_view(&s->seen.said.buffs, netcode_client_server_tick(s->client, &fraction));
 }
 
 // main lane: this machine's guest key from its store (IndexedDB in a browser). A missing one is made from the OS's
@@ -210,7 +210,7 @@ static b32 ff_town_predicted(FlyffRuntime *s, FfMotion *m) {
 
 // main lane, before the netcode samples input: the owned avatar's input, then what the server says it holds
 static void ff_town_client(FlyffRuntime *s) {
-  if (!s->net) return;
+  if (!s->client) return;
   for (u32 i = 0; i < s->play.picked_count; ++i) {
     u32 request = ff_town_ask(&s->asks, FF_REQ_PICKUP, s->play.picked[i], 0, 0, 0);
     for (FfPlayCoin *c = s->play.coins; c; c = c->next)
@@ -231,7 +231,8 @@ static void ff_town_client(FlyffRuntime *s) {
       }
   }
   FfSession session;
-  if (!own && ff_town_read_session(s->ecs, waiting, netcode_client(s->net), &session)) ff_town_waiting(s, waiting, &session);
+  if (!own && ff_town_read_session(s->ecs, waiting, s->client, &session)) ff_town_waiting(s, waiting, &session);
+  if (s->seen.own != own) s->seen.joined = false;
   s->seen.own = own;
   if (!own) return;
   FfInput *in = ecs_component_get_mut(s->ecs, own, FfInput);
@@ -240,7 +241,7 @@ static void ff_town_client(FlyffRuntime *s) {
   if (!in || !body || !ghost) return;
   // what the server holds of the avatar comes from its newest snapshot, which the predicted entity takes only when a
   // rollback restores it
-  if (!ff_town_read_avatar(netcode_client(s->net), ghost->id, &s->seen)) return;
+  if (!ff_town_read_avatar(s->client, ghost->id, &s->seen)) return;
   const FfPurse *purse = &s->seen.said.purse;
   const FfBank *bank = &s->seen.said.bank;
   const FfGear *gear = &s->seen.said.gear;
@@ -251,6 +252,8 @@ static void ff_town_client(FlyffRuntime *s) {
   if (!s->seen.joined) {
     // a returning character stands where it left, facing the way it faced, the camera behind it
     s->seen.joined = true;
+    s->seen.walk_count = s->seen.said.stride.walk_count;
+    s->seen.walk_key = s->seen.walk_poll = false;
     s->focus = s->play.position = body->pos;
     s->seen.feed_seq = feed->seq;
     s->seen.swings_seen = s->seen.said.stride.swings;
@@ -266,9 +269,9 @@ static void ff_town_client(FlyffRuntime *s) {
   ff_town_client_combat(&s->seen, &s->asks, &s->play, &s->interact);
   if (ff_town_client_bank(&s->seen, &s->asks, body->pos, s->items.bank_closing)) ff_item_ui_moved(&s->items, &s->applets);
   s->items.bank_closing = false;
-  ff_town_client_input(&s->seen, &s->asks, in, netcode_client_input_tick(netcode_client(s->net)));
+  ff_town_client_input(&s->seen, &s->asks, in, netcode_client_input_tick(s->client));
   f32 fraction = 0;
-  s->play.server_tick = (u32)netcode_client_server_tick(netcode_client(s->net), &fraction);
+  s->play.server_tick = (u32)netcode_client_server_tick(s->client, &fraction);
   s->play.server_time = (f32)s->play.server_tick / 60.0f;
   // the server's item cast as its gauge fills: the time since it began over dwSkillReadyType (MoverRender.cpp:1997-2003)
   const FfCast *cast = &s->seen.said.cast;
@@ -366,7 +369,7 @@ static void ff_play_start_session(FlyffRuntime *s, b32 assist) {
   s->play.sex = FF_SEX_MALE;
   s->play.on_cue = ff_game_cue;
   s->play.cue_context = s;
-  s->play.remote = s->net != NULL;
+  s->play.remote = s->client != NULL;
   s->play.line_blocked = ff_play_line_blocked;
   s->play.pose_at = ff_model_seek;
   s->focus = ff_play_start;
@@ -383,7 +386,7 @@ static void ff_play_start_session(FlyffRuntime *s, b32 assist) {
   s->asks = (FfTownAsks){0};
   s->seen = (FfTownSeen){0};
   ff_item_ui_start(&s->items, &s->asks);
-  ff_party_ui_start(&s->party, &s->allocator, s->net != NULL);
+  ff_party_ui_start(&s->party, &s->allocator, s->client != NULL);
   s->town.asks = &s->asks;
   s->build = (FfBuild){.asks = &s->asks};
   ff_quests_init(&s->quests, (FfQuestHost){s, ff_qh_level, ff_qh_job, ff_qh_sex, ff_qh_gold, ff_qh_exp_percent, ff_qh_item_count,
@@ -446,42 +449,43 @@ static i32 ff_play_next_target(FlyffRuntime *s) {
   return next >= 0 ? next : first;
 }
 
-static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_over) {
-  InputSystem *in = &s->input;
+typedef struct {
+  FlyffRuntime *s;
+  AppMemory *memory;
+  b32 over_ui;
+} FfWorldFrame;
+
+static b32 ff_world_route(void *ctx, const AppInputEvent *e) {
+  FfWorldFrame *f = ctx;
+  FlyffRuntime *s = f->s;
+  ff_keys_capture(&s->keys,ff_ui_key_owner(s));
+  b32 owned = ff_ui_key_message(s,e,(f32)f->memory->canvas_width,(f32)f->memory->canvas_height,!f->over_ui);
+  ff_keys_capture(&s->keys,ff_ui_key_owner(s));
+  if (e->type == INPUT_EVENT_KEYDOWN && ff_pointer_key(e->key.type) &&
+      (f->over_ui || ff_play_hud_over(&s->input,f->memory->canvas_width,f->memory->canvas_height,s->hud.hidden)))
+    return false;
+  return owned;
+}
+
+static void ff_world_press(void *ctx, u32 key) {
+  FfWorldFrame *f = ctx;
+  FlyffRuntime *s = f->s;
   FfPlay *p = &s->play;
-  // network play: the frame's clicks and steps start from the mover the netcode predicts, and what they set becomes
-  // the input
-  FfMotion predicted;
-  b32 net_motion = s->net && ff_town_predicted(s, &predicted);
-  if (net_motion) {
-    s->motion = predicted;
-    s->focus = predicted.pos;
-  }
-  for (u32 i=0; i<KEY_MAX; i++) {
-    if (in->buttons[i].pressed_this_frame) { ff_media_audio_gesture(&s->media); break; }
-  }
-  // OnKeyDown runs m_SkillTimer's pacing and OnKeyUp stops it; the frame's last key message decides
-  // (WndWorld.cpp:7734, 7756)
-  for (u32 i = 0; i < memory->input_events.len; ++i) {
-    const AppInputEvent *e = &memory->input_events.events[i];
-    if (e->type != INPUT_EVENT_KEYDOWN && e->type != INPUT_EVENT_KEYUP) continue;
-    if (e->key.type == MOUSE_LEFT || e->key.type == MOUSE_RIGHT || e->key.type == MOUSE_MIDDLE ||
-        e->key.type == MOUSE_4 || e->key.type == MOUSE_5) continue;
-    p->skill_timer_stop = e->type == INPUT_EVENT_KEYUP;
-  }
+  InputSystem *in = &s->input;
+  AppMemory *memory = f->memory;
   // the training class switch is local play only: the server owns a network character's job
-  if (in->buttons[KEY_F10].pressed_this_frame && !s->net) s->hud.confirm_reset = !s->hud.confirm_reset;
-  if (in->buttons[KEY_ESCAPE].pressed_this_frame) {
+  if (key == KEY_F10 && !s->client) s->hud.confirm_reset = !s->hud.confirm_reset;
+  if (key == KEY_ESCAPE) {
     s->hud.confirm_reset = false;
     ff_play_escape(p, &s->interact, &s->motion);
   }
-  if (in->buttons[KEY_ENTER].pressed_this_frame) {
+  if (key == KEY_ENTER) {
     if (s->hud.confirm_reset) {
       b32 assist = !p->assist;
       ff_equipment_release(s->ecs,s->assets,&s->equipped);
       ff_play_destroy(p,s->ecs,s->assets);
       ff_play_start_session(s,assist);
-    } else if (p->hp <= 0 && !s->net) {
+    } else if (p->hp <= 0 && !s->client) {
       ff_play_revive(p);
       s->focus = ff_play_revival;
       flyff_world_height(s->focus.x,s->focus.z,&s->focus.y);
@@ -489,14 +493,106 @@ static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_ov
       s->motion = ff_motion_start(s->focus, s->heading);
     }
   }
-  if (in->buttons[KEY_TAB].pressed_this_frame && p->hp > 0) {
+  if (key == KEY_TAB && p->hp > 0) {
     p->target = ff_play_next_target(s);
     ff_interact_cancel(&s->interact);
     s->queued.clear = true;
     if (p->target >= 0)
       log_info("Flaris: targeting % (level %)", fmt_cstr(p->mobs[p->target].name),fmt_i32(p->mobs[p->target].level));
   }
-  if ((in->buttons[MOUSE_RIGHT].is_pressed && (in->mouse_delta.x || in->mouse_delta.y)) ||
+  if (key != MOUSE_LEFT || s->hud.confirm_reset || p->hp <= 0) return;
+  ff_play_hud_interrupt(&s->hud);
+  FfMotionInput keys = ff_world_motion_keys(&s->keys,false);
+  v3 origin = s->camera.pos;
+  v3 dir = ff_camera_pick_ray(origin, ff_camera_target(s->focus), (f32)memory->canvas_width,
+                           (f32)memory->canvas_height, in->mouse_pos.x, in->mouse_pos.y);
+  // the retail far plane, not the render camera's longer draw distance (World3D.cpp:106)
+  FfPickScene scene = {s->ecs,s->assets,s->renderer,&s->camera};
+  FfClickResult click = ff_dispatch_click(p,&s->interact,&s->motion,keys,&s->field,&scene,origin,dir,FF_CAMERA_FAR);
+  if (click.kind == FF_CLICK_NPC) {
+    i32 npc = click.npc;
+    FfAppletRect bound = ff_npc_screen_bounds(s->ecs,s->renderer,ff_npc_instance(&s->field,&ff_npcs[npc]),&s->camera,
+                                              (f32)memory->canvas_width,(f32)memory->canvas_height);
+    // in range ShowMoverMenu calls ClearDest; out of range SetDestObj walks to the NPC
+    b32 walk_to = !ff_npc_click(&s->town,&s->applets,s->ui,npc,s->focus,ff_play_base_job(p),bound);
+    if (walk_to) ff_play_ground_click(p,&s->interact,&s->motion,keys,ff_npcs[npc].position);
+    s->queued.clear = !walk_to;
+    if (walk_to) {
+      log_info("Flaris: npc click -> walk to %", fmt_cstr(ff_npcs[npc].key));
+    }
+    return;
+  }
+  b32 walk_to = click.kind == FF_CLICK_WALK;
+  if (walk_to) s->queued.clear = false;
+  if (s->interact.mode == FF_INTERACT_LOOT) {
+    log_info("Flaris: coin click -> collect");
+  } else if (s->interact.mode == FF_INTERACT_AUTO) {
+    log_info("Flaris: monster click -> auto attack %", fmt_cstr(p->mobs[s->interact.mob].name));
+  } else if (s->interact.mode == FF_INTERACT_PRESSED) {
+    log_info("Flaris: monster click -> % (level %) at % m", fmt_cstr(p->mobs[s->interact.mob].name),
+             fmt_i32(p->mobs[s->interact.mob].level),
+             fmt_i32((i32)v3_length(v3_sub(p->mobs[s->interact.mob].pos,s->focus))));
+  } else if (walk_to) {
+    ff_tutorial_event(&s->tutorial, 5, 0, NULL);
+    log_info("Flaris: land click -> walk to %,%", fmt_i32((i32)click.point.x), fmt_i32((i32)click.point.z));
+    ff_effects_move_mark(&s->effects, s->ecs, s->renderer, click.point, click.normal);
+  } else {
+    log_info("Flaris: click missed terrain");
+  }
+}
+
+void ff_world_frame_inputs(FlyffRuntime *s, AppMemory *memory, b32 over_ui) {
+  FfWorldFrame frame = {s,memory,over_ui};
+  AppInputEvents messages = memory->input_events;
+  for (u32 n=0; n<messages.len; ++n) {
+    AppInputEvent *e = &messages.events[n];
+    if (e->type == INPUT_EVENT_TOUCH_START && s->input.mouse_touch_bridged &&
+        e->touch.id == s->input.mouse_touch_id && s->input.buttons[MOUSE_LEFT].pressed_this_frame) {
+      s->world_touch = true;
+      s->world_touch_id = e->touch.id;
+      *e = (AppInputEvent){.type=INPUT_EVENT_KEYDOWN,.key.type=MOUSE_LEFT};
+    } else if (e->type == INPUT_EVENT_TOUCH_END && s->world_touch && e->touch.id == s->world_touch_id) {
+      s->world_touch = false;
+      *e = (AppInputEvent){.type=INPUT_EVENT_KEYUP,.key.type=MOUSE_LEFT};
+    }
+  }
+  if (s->world_touch && (!s->input.mouse_touch_bridged || messages.focus_lost)) {
+    s->world_touch = false;
+    s->keys.down[MOUSE_LEFT] = false;
+  }
+  ff_keys_capture(&s->keys,ff_ui_key_owner(s));
+  if (messages.focus_lost) s->hud.down = s->hud.drag = 0;
+  ff_ui_pointer_begin(&s->items,messages.focus_lost);
+  ff_play_world_messages(&s->keys,&s->play,&s->interact,&messages,&frame,ff_world_route,ff_world_press);
+  ff_ui_applet_shortcuts(s);
+  ff_keys_capture(&s->keys,ff_ui_key_owner(s));
+  ff_taskbar_poll(&s->items,&s->hud,&s->play,s->keys.down);
+  ff_keys_project(&s->keys,&s->input);
+  ff_camera_messages(&s->cam,&s->input,&memory->input_events,&s->keys);
+}
+
+static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_over) {
+  InputSystem *in = &s->input;
+  FfPlay *p = &s->play;
+  // network play: the frame's clicks and steps start from the mover the netcode predicts, and what they set becomes
+  // the input
+  FfMotion predicted;
+  b32 net_motion = s->client && s->seen.joined && ff_town_predicted(s, &predicted);
+  if (net_motion) {
+    s->motion = predicted;
+    u32 pending = s->seen.walk_count - predicted.walk_count;
+    s->motion.walk ^= pending & 1u;
+    if (pending && !(s->seen.keys & FF_KEY_DEST)) s->motion.has_dest = false;
+    s->motion.walk_count = s->seen.walk_count;
+    s->motion.walk_key = s->seen.walk_key;
+    s->focus = predicted.pos;
+  }
+  for (u32 i=0; i<KEY_MAX; i++) {
+    if (in->buttons[i].pressed_this_frame) { ff_media_audio_gesture(&s->media); break; }
+  }
+  AppButton hud_left = in->buttons[MOUSE_LEFT], hud_right = in->buttons[MOUSE_RIGHT];
+  ff_world_frame_inputs(s,memory,tutorial_over);
+  if (ff_camera_dragged(in,&s->keys) ||
       in->buttons[KEY_LEFT].is_pressed || in->buttons[KEY_RIGHT].is_pressed)
     ff_tutorial_event(&s->tutorial, 1, 0, NULL);
   if (in->scroll_delta.y || in->buttons[KEY_PAGE_UP].is_pressed || in->buttons[KEY_PAGE_DOWN].is_pressed)
@@ -504,67 +600,12 @@ static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_ov
   if (in->buttons[KEY_SPACE].pressed_this_frame) ff_tutorial_event(&s->tutorial, 3, 32, NULL);
   if (in->buttons[KEY_W].is_pressed || in->buttons[KEY_S].is_pressed)
     ff_tutorial_event(&s->tutorial, 6, 0, NULL);
-  if (in->buttons[MOUSE_LEFT].pressed_this_frame && !tutorial_over && !s->hud.confirm_reset && p->hp > 0 &&
-      !ff_play_hud_over(in,memory->canvas_width,memory->canvas_height,s->hud.hidden)) {
-    ff_play_hud_interrupt(&s->hud);
-    v3 origin, dir;
-    // ControlPlayer during this message reads each key as the messages before it left it
-    const AppInputEvents *events = &memory->input_events;
-    u32 at = ff_key_down_message(events, MOUSE_LEFT);
-    FfMotionInput keys = ff_motion_keys(ff_key_at(&s->keys, events, KEY_W, at), ff_key_at(&s->keys, events, KEY_S, at),
-                                        ff_key_at(&s->keys, events, KEY_A, at), ff_key_at(&s->keys, events, KEY_D, at),
-                                        ff_key_at(&s->keys, events, KEY_X, at),
-                                        ff_key_at(&s->keys, events, KEY_SPACE, at));
-    origin = s->camera.pos;
-    dir = ff_camera_pick_ray(origin, ff_camera_target(s->focus), (f32)memory->canvas_width,
-                             (f32)memory->canvas_height, in->mouse_pos.x, in->mouse_pos.y);
-    // the retail far plane, not the render camera's longer draw distance (World3D.cpp:106)
-    FfPickScene scene = {s->ecs,s->assets,s->renderer,&s->camera};
-    FfClickResult click = ff_dispatch_click(p,&s->interact,&s->motion,keys,&s->field,&scene,origin,dir,FF_CAMERA_FAR);
-    if (click.kind == FF_CLICK_NPC) {
-      i32 npc = click.npc;
-      FfAppletRect bound = ff_npc_screen_bounds(s->ecs,s->renderer,ff_npc_instance(&s->field,&ff_npcs[npc]),&s->camera,
-                                                (f32)memory->canvas_width,(f32)memory->canvas_height);
-      // in range ShowMoverMenu calls ClearDest; out of range SetDestObj walks to the NPC
-      b32 walk_to = !ff_npc_click(&s->town,&s->applets,s->ui,npc,s->focus,ff_play_base_job(p),bound);
-      if (walk_to) ff_play_ground_click(p,&s->interact,&s->motion,keys,ff_npcs[npc].position);
-      s->queued.clear = !walk_to;
-      if (walk_to) {
-        log_info("Flaris: npc click -> walk to %", fmt_cstr(ff_npcs[npc].key));
-      }
-      goto clicked;
-    }
-    b32 walk_to = click.kind == FF_CLICK_WALK;
-    if (walk_to) s->queued.clear = false;
-    if (s->interact.mode == FF_INTERACT_LOOT) {
-      log_info("Flaris: coin click -> collect");
-    } else if (s->interact.mode == FF_INTERACT_AUTO) {
-      log_info("Flaris: monster click -> auto attack %", fmt_cstr(p->mobs[s->interact.mob].name));
-    } else if (s->interact.mode == FF_INTERACT_PRESSED) {
-      log_info("Flaris: monster click -> % (level %) at % m", fmt_cstr(p->mobs[s->interact.mob].name),
-               fmt_i32(p->mobs[s->interact.mob].level),
-               fmt_i32((i32)v3_length(v3_sub(p->mobs[s->interact.mob].pos,s->focus))));
-    } else if (walk_to) {
-      ff_tutorial_event(&s->tutorial, 5, 0, NULL);
-      log_info("Flaris: land click -> walk to %,%", fmt_i32((i32)click.point.x), fmt_i32((i32)click.point.z));
-      ff_effects_move_mark(&s->effects, s->ecs, s->renderer, click.point, click.normal);
-    } else {
-      log_info("Flaris: click missed terrain");
-    }
-  }
-clicked:
-  // a move key's press only turns auto-attack off; held move keys and Space clear the command in the step's
-  // ControlPlayer (WndWorld.cpp:7736-7740; WndWorldControlPlayer.cpp:383-402)
-  if (in->buttons[KEY_W].pressed_this_frame || in->buttons[KEY_S].pressed_this_frame ||
-      in->buttons[KEY_A].pressed_this_frame || in->buttons[KEY_D].pressed_this_frame)
-    ff_interact_move_key(&s->interact);
   // the steps after this frame's messages read each key as its last message left it
   b32 w = s->keys.down[KEY_W], back = s->keys.down[KEY_S];
   b32 left = s->keys.down[KEY_A], right = s->keys.down[KEY_D];
   // A is LTURN (+4 degrees a frame) and D is RTURN; there is no strafe without __Y_INTERFACE_VER3
   // X is read as a level by ControlGround itself, so a tap between two passes is never seen
-  FfMotionInput input = ff_motion_keys(w, back, left, right, s->keys.down[KEY_X] && !s->hud.confirm_reset,
-                                       s->keys.down[KEY_SPACE]);
+  FfMotionInput input = ff_world_motion_keys(&s->keys,s->hud.confirm_reset);
   if (net_motion) {
     s->seen.jump = s->seen.jump || in->buttons[KEY_SPACE].pressed_this_frame;
     s->seen.clear = s->seen.clear || s->queued.clear;
@@ -580,6 +621,14 @@ clicked:
   input.locked = s->hud.confirm_reset;
   // shortcuts only command or reserve here; whatever they start starts inside a step
   if (!s->hud.confirm_reset) {
+    i32 top = ff_applet_top(&s->applets,in->mouse_pos.x,in->mouse_pos.y);
+    if (!tutorial_over && ff_ui_key_owner(s) != FF_KEY_MODAL &&
+        (!ff_applets_over(&s->applets,in,memory->canvas_width,memory->canvas_height) ||
+         (top >= 0 && ff_applet_windows[top].owned))) {
+      in->buttons[MOUSE_LEFT] = hud_left;
+      in->buttons[MOUSE_RIGHT] = hud_right;
+      ff_ui_remaining_pointer(&s->items,in,&memory->input_events);
+    }
     ff_play_hud_input(&s->hud,p,in,memory->canvas_width,memory->canvas_height);
     if (s->hud.approach) {
       s->hud.approach = false;
@@ -588,17 +637,18 @@ clicked:
     // the revival window's Lodestar button: PACKETTYPE_REVIVAL_TO_LODESTAR (WndField.cpp:12268-12270)
     if (s->hud.revive) {
       s->hud.revive = false;
-      if (s->net && p->hp <= 0) ff_town_ask(&s->asks, FF_REQ_REVIVE, 0, 0, 0, 0);
+      if (s->client && p->hp <= 0) ff_town_ask(&s->asks, FF_REQ_REVIVE, 0, 0, 0, 0);
     }
   }
   b32 wasd = w || back || left || right, dragging = s->keys.down[MOUSE_RIGHT];
+  u32 walks_before_poll = s->motion.walk_count;
   for (u32 ticks = ff_motion_ticks(&s->motion_clock, memory->dt); ticks; --ticks) {
     ff_camera_recentre(&s->cam, s->motion.angle, dragging, wasd);
     input.clear = s->queued.clear;
     s->queued.clear = false;
     // with no server a skill request is accepted before the next step, the earliest OnUseSkill could land; with one,
     // when the server starts its swing (ff_town_client)
-    if (!s->net) ff_interact_accept(&s->interact, p);
+    if (!s->client) ff_interact_accept(&s->interact, p);
     ff_play_hud_step(&s->hud, p);
     if (ff_play_step(p, &s->interact, &s->motion, input, s->keys.down[MOUSE_LEFT], ff_player_spec.speed,
                      &ff_motion_world, s->ecs, s->assets))
@@ -619,8 +669,13 @@ clicked:
       ++s->seen.click;
       s->seen.dest = s->motion.dest;
     }
+    s->seen.walk_key = s->motion.walk_key;
+    if (p->hp > 0 && s->seen.walk_count != s->motion.walk_count) {
+      s->seen.walk_poll = walks_before_poll != s->motion.walk_count;
+      s->seen.walk_count = s->motion.walk_count;
+    }
     s->seen.keys = (w ? FF_KEY_AHEAD : 0) | (back ? FF_KEY_BACK : 0) | (left ? FF_KEY_LEFT : 0) |
-                   (right ? FF_KEY_RIGHT : 0) | (input.walk ? FF_KEY_WALK : 0) | (input.jump ? FF_KEY_JUMP : 0) |
+                   (right ? FF_KEY_RIGHT : 0) | (input.jump ? FF_KEY_JUMP : 0) |
                    (s->hud.confirm_reset ? FF_KEY_LOCKED : 0) | (p->chain && p->next_action < 0 ? FF_KEY_CHAIN : 0) |
                    (s->motion.has_dest ? FF_KEY_DEST : 0);
     s->motion = predicted;
@@ -630,8 +685,6 @@ clicked:
   if (was_walk != s->motion.walk) log_info("Flaris: %", fmt_cstr(s->motion.walk ? "walk" : "run"));
   s->heading = ff_motion_heading(&s->motion);
   s->navigating = s->motion.has_dest;
-  flyff_world_update(s->ecs,s->assets,&s->field,s->focus);
-  report_first_window(s);
   if (before_kills != p->kills)
     log_info("Flaris: kills %, earned XP %, player HP %/%",fmt_u32(p->kills),fmt_i64(p->earned_xp),
              fmt_i32(p->hp),fmt_i32(p->max_hp));
@@ -639,11 +692,17 @@ clicked:
     b32 shift = in->buttons[KEY_LEFT_SHIFT].is_pressed || in->buttons[KEY_RIGHT_SHIFT].is_pressed;
     for (i32 i=0; i<4; i++) {
       if (!shift || !in->buttons[KEY_1+i].pressed_this_frame) continue;
-      if (s->net && p->hp > 0 && p->stat_points > 0)
+      if (s->client && p->hp > 0 && p->stat_points > 0)
         ff_town_ask(&s->asks, FF_REQ_STATS, i == 0, i == 1, i == 2, i == 3);
-      else if (!s->net) ff_play_allocate(p,i);
+      else if (!s->client) ff_play_allocate(p,i);
     }
   }
+}
+
+static void ff_play_present(FlyffRuntime *s) {
+  FfPlay *p = &s->play;
+  flyff_world_update(s->ecs,s->assets,&s->field,s->focus);
+  report_first_window(s);
   if (!s->player_live)
     s->player_live = ff_model_spawn_player(s->ecs,s->assets,actor_transform(s),&s->player);
   if (s->player_live) {

@@ -72,6 +72,26 @@ static void ff_build_center(FfApplets *a, i32 id) {
 
 static b32 ff_build_hit(FfAppletRect r, f32 x, f32 y) { return r.w > 0 && ff_applet_inside(r, x, y); }
 
+static void ff_build_answer(FfBuild *b, FfApplets *a, FfPlay *p, i32 slot, b32 yes) {
+  const FfAppletWindow *win = &ff_applet_windows[slot];
+  b32 stats = !ff_applet_strcmp(win->symbol, "APP_STATE_CONFIRM");
+  b32 tree = !stats && b->skills.close_tree;
+  b32 ok;
+  if (b->asks && stats) {
+    i32 add[FF_STAT_COUNT] = {0};
+    ok = ff_stats_take(&b->stats, yes, add);
+    if (ok) ff_town_ask(b->asks, FF_REQ_STATS, (u32)add[0], (u32)add[1], (u32)add[2], (u32)add[3]);
+  } else if (b->asks) {
+    u32 level[FF_TOWN_SKILLS] = {0};
+    ok = ff_skills_take(&b->skills, yes);
+    for (i32 i = 0; i < FF_JOB_SKILL_COUNT; ++i) level[i] = (u32)b->skills.staged[i];
+    if (ok) ff_town_ask(b->asks, FF_REQ_SKILLS, level[0], level[1], level[2], level[3]);
+  } else ok = stats ? ff_stats_confirm(&b->stats, p, yes) : ff_skills_confirm(&b->skills, p, yes);
+  log_info("Flaris: % % %", fmt_cstr(win->symbol), fmt_cstr(yes ? "yes" : "no"), fmt_cstr(ok ? "applied" : "not applied"));
+  ff_applets_close(a, win->id);
+  if (tree) ff_applets_close(a, ff_build_window("APP_SKILL3"));
+}
+
 // one left press over the top window; true when a build control took it
 static b32 ff_build_click(FfBuild *b, FfApplets *a, FfPlay *p, f32 x, f32 y) {
   i32 slot = ff_applet_top(a, x, y);
@@ -102,22 +122,7 @@ static b32 ff_build_click(FfBuild *b, FfApplets *a, FfPlay *p, f32 x, f32 y) {
     b32 yes = ff_build_hit(ff_build_control(f, id, stats ? "WIDC_YES" : "WIDC_BTN_YES"), x, y);
     b32 no = ff_build_hit(ff_build_control(f, id, stats ? "WIDC_NO" : "WIDC_BTN_NO"), x, y);
     if (!yes && !no) return false;
-    b32 tree = !stats && b->skills.close_tree;
-    b32 ok;
-    if (b->asks && stats) {
-      i32 add[FF_STAT_COUNT] = {0};
-      ok = ff_stats_take(&b->stats, yes, add);
-      if (ok) ff_town_ask(b->asks, FF_REQ_STATS, (u32)add[0], (u32)add[1], (u32)add[2], (u32)add[3]);
-    } else if (b->asks) {
-      u32 level[FF_TOWN_SKILLS] = {0};
-      ok = ff_skills_take(&b->skills, yes);
-      for (i32 i = 0; i < FF_JOB_SKILL_COUNT; ++i) level[i] = (u32)b->skills.staged[i];
-      if (ok) ff_town_ask(b->asks, FF_REQ_SKILLS, level[0], level[1], level[2], level[3]);
-    } else ok = stats ? ff_stats_confirm(&b->stats, p, yes) : ff_skills_confirm(&b->skills, p, yes);
-    log_info("Flaris: % % %", fmt_cstr(sym), fmt_cstr(yes ? "yes" : "no"), fmt_cstr(ok ? "applied" : "not applied"));
-    ff_applets_close(a, id);
-    // CWndReSkillWarning::OnDestroy closes APP_SKILL3 when the close box opened it (WndField.cpp:13631)
-    if (tree) ff_applets_close(a, ff_build_window("APP_SKILL3"));
+    ff_build_answer(b, a, p, slot, yes);
     return true;
   }
   if (ff_applet_strcmp(sym, "APP_SKILL3")) return false;

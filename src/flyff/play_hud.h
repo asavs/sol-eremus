@@ -25,7 +25,7 @@ typedef struct {
 typedef struct {
   i32 page, zoom, drag, queue[5], count, next, target;
   u32 serial;
-  b32 running, hide_mobs, confirm_reset, start_menu;
+  b32 running, hide_mobs, confirm_reset;
   i32 applet_created;
   u32 applet_serial;
   const char *player_name;
@@ -41,7 +41,7 @@ typedef struct {
   FfHudNotice notices[FF_HUD_NOTICES];
   u32 notice_seq;
   String (*said)(Allocator *a, u32 kind, u32 skill, i32 row); // the game's words for an NPC buff refusal
-  u32 item_slots;
+  u32 taskbar[8][9];
   b32 revive, revival_down; // the Lodestar button was clicked since the runtime last asked; pressed on it
   f32 cast;                    // network play: how much of the server's item cast has run, 0 when none runs
   b32 cast_shown;              // the avatar is on screen: the gauge stands over the top of its bounds at cast_x, cast_y
@@ -74,8 +74,18 @@ static i32 ff_hud_slot_hit(const InputSystem *in, f32 w, f32 h, i32 row) {
   return -1;
 }
 
+static i32 ff_hud_button_at(const FfPlayHud *hud, const InputSystem *in, f32 w, f32 h) {
+  for (u32 i=0; i<ARRAY_SIZE(ff_hud_buttons); ++i)
+    if (!(hud->hidden & (i < 3 ? 2u : 4u)) && ff_hud_hit(ff_hud_buttons[i].rect,in,w,h)) return (i32)i+1;
+  return 0;
+}
+
+static b32 ff_hud_default_action(const FfPlayHud *hud, const FfPlay *play, i32 slot) {
+  return hud->page == 0 && (slot == 0 || (slot == 1 && !play->assist) || (slot == 2 && play->assist));
+}
+
 static b32 ff_hud_bound(const FfPlayHud *hud, const FfPlay *play, i32 slot) {
-  return slot >= 0 && hud->page == 0 && !(hud->item_slots & (1u << slot)) && (slot == 0 || (slot == 1 && !play->assist) || (slot == 2 && play->assist));
+  return ff_hud_default_action(hud,play,slot) && !hud->taskbar[0][slot];
 }
 
 static void ff_hud_message(FfPlayHud *hud, const FfPlay *p, CString text) {
@@ -147,6 +157,10 @@ static void ff_hud_use(FfPlayHud *hud, FfPlay *play, i32 slot) {
   ff_hud_message(hud,play,"Action unavailable: check target, skill and resources.");
 }
 
+static void ff_hud_skill_shortcut(FfPlayHud *hud, FfPlay *p, i32 slot) {
+  if (!ff_hud_busy(hud) && ff_hud_default_action(hud,p,slot)) ff_hud_use(hud,p,slot);
+}
+
 static b32 ff_play_hud_input(FfPlayHud *hud, FfPlay *p, const InputSystem *in, f32 w, f32 h) {
   b32 over = ff_play_hud_over(in,w,h,hud->hidden);
   if (!ff_hud_revival_open(p)) hud->revival_down = false;
@@ -161,14 +175,8 @@ static b32 ff_play_hud_input(FfPlayHud *hud, FfPlay *p, const InputSystem *in, f
     }
   }
   if (hud->confirm_reset) { hud->running = false; hud->drag = 0; return true; }
-  // while the bar runs no other shortcut is taken (WndManager.cpp:6819-6831)
-  for (i32 i=0; i<9; ++i)
-    if (in->buttons[KEY_F1+i].pressed_this_frame && ff_hud_bound(hud,p,i) && !ff_hud_busy(hud))
-      ff_hud_use(hud,p,i);
   i32 hot = ff_hud_slot_hit(in,w,h,0), queued = ff_hud_slot_hit(in,w,h,1);
-  hud->button = 0;
-  for (u32 i=0; i<ARRAY_SIZE(ff_hud_buttons); ++i)
-    if (!(i >= 3 && (hud->hidden & 4)) && ff_hud_hit(ff_hud_buttons[i].rect,in,w,h)) hud->button = (i32)i+1;
+  hud->button = ff_hud_button_at(hud,in,w,h);
   b32 launcher = ff_hud_hit(ff_hud_box(ff_hud_slots[1],-37,0,32,32),in,w,h);
   if (in->buttons[MOUSE_LEFT].pressed_this_frame) {
     hud->drag = ff_hud_bound(hud,p,hot) ? hot+1 : 0;
@@ -191,9 +199,6 @@ static b32 ff_play_hud_input(FfPlayHud *hud, FfPlay *p, const InputSystem *in, f
     } else if (hud->drag && hot == hud->drag-1 && !ff_hud_busy(hud)) ff_hud_use(hud,p,hot);
     else if (hud->button && hud->down == hud->button) {
       switch (hud->button) {
-      case 1: hud->start_menu = true; break;
-      case 2: hud->page = (hud->page+7)%8; break;
-      case 3: hud->page = (hud->page+1)%8; break;
       case 4: hud->hide_mobs = !hud->hide_mobs; break;
       case 5: hud->zoom = MIN(3,hud->zoom+1); break;
       case 6: hud->zoom = MAX(-4,hud->zoom-1); break;

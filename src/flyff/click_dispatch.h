@@ -25,7 +25,6 @@ static FfClickResult ff_dispatch_click(FfPlay *p, FfInteraction *interact, FfMot
                                        const FlyffWorldState *field, const FfPickScene *scene,
                                        v3 origin, v3 ray, f32 far_plane) {
   FfClickResult out = {.npc=-1};
-  p->cmd = p->cmd_target = p->next_action = -1;
   FfPick pick = ff_interact_pick(p,scene->ecs,scene->renderer,origin,ray,far_plane);
   for (i32 i=0; i<FF_NPC_COUNT; ++i) {
     const FfModelInstance *model = ff_npc_instance(field,&ff_npcs[i]);
@@ -33,6 +32,7 @@ static FfClickResult ff_dispatch_click(FfPlay *p, FfInteraction *interact, FfMot
       out.npc = i;
   }
   if (out.npc >= 0) {
+    p->cmd = p->cmd_target = p->next_action = -1;
     ff_interact_cancel(interact);
     out.kind = FF_CLICK_NPC;
     return out;
@@ -46,10 +46,9 @@ static FfClickResult ff_dispatch_click(FfPlay *p, FfInteraction *interact, FfMot
       out.kind = FF_CLICK_WALK;
     }
   }
-  ff_interact_click(interact,p,pick);
   if (pick.mob >= 0) out.kind = FF_CLICK_MOB;
   else if (pick.coin) out.kind = FF_CLICK_ITEM;
-  else if (out.kind == FF_CLICK_WALK) ff_play_ground_click(p,interact,motion,keys,out.point);
+  ff_play_resolved_click(p,interact,motion,keys,pick,out.kind == FF_CLICK_WALK ? &out.point : NULL);
   return out;
 }
 

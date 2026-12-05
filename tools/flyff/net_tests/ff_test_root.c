@@ -19,6 +19,8 @@ void test_app_register(void) {
   REGISTER_TEST(test_ff_ground_pick);
   REGISTER_TEST(test_ff_ground_pick_pose);
   REGISTER_GFX_TEST(test_ff_ground_cooked_dispatch);
+  REGISTER_GFX_TEST(test_ff_stage_mover_dispatch);
+  REGISTER_GFX_TEST(test_ff_cooked_click_wire_walk);
   REGISTER_TEST(test_ff_ground_nowalk_oracle);
   REGISTER_TEST(test_ff_route_long_grid);
   REGISTER_TEST_MULTICORE(test_ff_town_refusals);
@@ -150,4 +152,17 @@ void test_app_register(void) {
   REGISTER_TEST_MULTICORE(test_ff_town_reversed_box_prediction);
   REGISTER_TEST_MULTICORE(test_ff_town_bank_event_npc);
   REGISTER_TEST_MULTICORE(test_ff_town_client_expiry_wrap);
+  REGISTER_TEST(test_ff_world_message_order);
+  REGISTER_TEST(test_ff_camera_rmb_repress);
+  REGISTER_TEST(test_ff_ui_chat_motion);
+  REGISTER_TEST(test_ff_ui_window_keys);
+  REGISTER_TEST(test_ff_pin_pointer_order);
+  REGISTER_TEST_MULTICORE(test_ff_taskbar_shortcuts);
+  REGISTER_TEST_MULTICORE(test_ff_page_release_shortcut);
+  REGISTER_TEST_MULTICORE(test_ff_start_menu_overlap);
+  REGISTER_TEST_MULTICORE(test_ff_target_click_controls);
+  REGISTER_TEST_MULTICORE(test_ff_move_key_keeps_next_target);
+  REGISTER_TEST_MULTICORE(test_ff_frame_move_keeps_next_target);
+  REGISTER_TEST_MULTICORE(test_ff_click_wire_walk);
+  REGISTER_TEST_MULTICORE(test_ff_walk_movement_phase);
 }
