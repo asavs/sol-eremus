@@ -2305,14 +2305,22 @@ static b32 ff_town_safe(v3 at) {
 }
 
 // where a completed wing REPLACEs its user: a Town Blinkwing to the revival place, a named one to (dwItemAtkOrder1,
-// 2, 3) facing SetAngle(dwItemAtkOrder4) (MoverSkill.cpp:1790-1845, 1871); the glTF z is v15's negated
-static void ff_town_wing_land(const FfItemProp *p, FfBody *b, FfStride *t) {
+// 2, 3) (MoverSkill.cpp:1790-1845); the glTF z is v15's negated. False for a wing this server does not complete or a
+// place on no prepared tile, which keeps the unported wing's refusal rather than saving a position over the void
+static b32 ff_town_wing_to(const FfItemProp *p, v3 at, v3 *to) {
+  if (!ff_town_wing(p)) return false;
+  *to = p->kind3 == FF_IK3_TOWNBLINKWING ? ff_town_revival_at(at)
+                                          : (v3){(f32)p->order[0], (f32)p->order[1], -(f32)p->order[2]};
+  f32 ground;
+  return flyff_world_height(to->x, to->z, &ground);
+}
+
+// a completed wing puts its user at the place ff_town_wing_to found, a named one facing SetAngle(dwItemAtkOrder4)
+// (MoverSkill.cpp:1871)
+static void ff_town_wing_land(const FfItemProp *p, v3 to, FfBody *b, FfStride *t) {
   ff_town_stand(t);
-  if (p->kind3 == FF_IK3_TOWNBLINKWING) {
-    b->pos = ff_town_revival_at(b->pos);
-    return;
-  }
-  b->pos = (v3){(f32)p->order[0], (f32)p->order[1], -(f32)p->order[2]};
+  b->pos = to;
+  if (p->kind3 == FF_IK3_TOWNBLINKWING) return;
   t->angle = ff_motion_angle((f32)p->order[3]);
   b->yaw = t->angle * (M_PI / 180.0f);
 }
@@ -2807,7 +2815,7 @@ ecs_system(ff_town_requests, EcsIn(FfInput), EcsInOut(FfAvatar), EcsInOut(FfBody
 // Blinkwing's USE starts the cast (IsItemRedyTime), and a cancel or an attack while one runs only cancels it, as the
 // client's command does (IsAttackAble, Mover.cpp:6480-6489; CMD_SetUseSkill, MoverMsg.cpp:182-208)
 ecs_system(ff_town_cast_requests, EcsIn(FfInput), EcsInOut(FfAvatar), EcsInOut(FfFeed), EcsInOut(FfCast), EcsIn(FfPurse),
-           EcsIn(FfCharacter), EcsResIn(NetSimTime)) {
+           EcsIn(FfCharacter), EcsIn(FfBody), EcsResIn(NetSimTime)) {
   NetTick tick = net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step);
   for (i32 i = 0; i < it->count; ++i) {
     const FfInput *in = ecs_sys_get_component(FfInput, i);
@@ -2816,7 +2824,8 @@ ecs_system(ff_town_cast_requests, EcsIn(FfInput), EcsInOut(FfAvatar), EcsInOut(F
     FfCast *c = ecs_sys_get_component_mut(FfCast, i);
     const FfItemProp *p = in->op == FF_REQ_USE ? ff_item_prop(ecs_sys_get_component(FfPurse, i)->item[in->a]) : NULL;
     u32 answer = FF_TOWN_IGNORED;
-    if (ff_town_wing(p)) {
+    v3 to;
+    if (ff_town_wing_to(p, ecs_sys_get_component(FfBody, i)->pos, &to)) {
       // DoUseItem returns for a dead mover before anything else, and says nothing (MoverSkill.cpp:1275-1279)
       if (ecs_sys_get_component(FfCharacter, i)->hp > 0) answer = ff_town_cast_begin(c, in->a, p, tick);
     } else if (in->op == FF_REQ_CAST_CANCEL || (in->op == FF_REQ_ATTACK && c->slot)) ff_town_cast_cancel(c);
@@ -3342,12 +3351,19 @@ ecs_system(ff_town_casts, EcsInOut(FfCast), EcsInOut(FfPurse), EcsInOut(FfBody),
     FfFeed *feed = ecs_sys_get_component_mut(FfFeed, i);
     u32 slot = c->slot - 1, item = c->item;
     ff_town_cast_cancel(c);
-    if (slot >= FF_TOWN_BAG || u->item[slot] != item || u->count[slot] < 1 || !ff_town_wing(ff_item_prop(item))) {
+    const FfItemProp *p = ff_item_prop(item);
+    v3 to;
+    if (slot >= FF_TOWN_BAG || u->item[slot] != item || u->count[slot] < 1 || !ff_town_wing_to(p, b->pos, &to)) {
       ff_town_feed(feed, FF_FEED_REFUSED, FF_TID_BLINK_LIMIT, FF_REQ_USE);
       continue;
     }
+    // dwLimitLevel1 above the level: TID_GAME_USINGNOTLEVEL and nothing spent (MoverSkill.cpp:1783-1788)
+    if (p->limit_level >= 0 && ecs_sys_get_component(FfCharacter, i)->level < p->limit_level) {
+      ff_town_feed(feed, FF_FEED_REFUSED, FF_TID_USINGNOTLEVEL, FF_REQ_USE);
+      continue;
+    }
     ff_slots_take(ff_town_bag(u), slot, 1);
-    ff_town_wing_land(ff_item_prop(item), b, t);
+    ff_town_wing_land(p, to, b, t);
     ff_town_feed(feed, FF_FEED_USED, item, -1);
     ecs_sys_get_component_mut(FfAvatar, i)->save_dirty = true;
   }

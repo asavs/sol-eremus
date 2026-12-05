@@ -150,6 +150,17 @@ void test_ff_ground_pick_pose(void) {
   hit.distance = 20;
   ff_pick_primitive(&mesh,world,NULL,(v3){7,0,10},V3_UP,&hit);
   test_check_true(hit.distance == 20);
+  // a 2-link vertex follows its first, physique joint alone (Object3D.cpp:2380-2390)
+  v3 blended[] = {{-1,0,1},{1,0,1},{0,0,-1}};
+  u16 links[12] = {0,1,0,0, 0,1,0,0, 0,1,0,0};
+  v4 halves[] = {{.5f,.5f,0,0},{.5f,.5f,0,0},{.5f,.5f,0,0}};
+  m3x4 bones[] = {m3x4_from_m4(m4_translate((v3){0,1,0})),m3x4_from_m4(m4_translate((v3){0,3,0}))};
+  EcsSkinnedModel two = {.bone_matrices=bones,.joint_count=2};
+  SubMeshDesc wharf = {.indices=tri,.index_count=3,.positions=blended,.vertex_count=3,.index_format=GPU_INDEX_FORMAT_U32,
+                       .joint_indices=links,.joint_weights=halves};
+  hit.distance = 20;
+  ff_pick_primitive(&wharf,world,&two,(v3){7,15,10},(v3){0,-1,0},&hit);
+  test_check_true(m_absf(hit.distance-8) < .00001f);
 }
 
 #include "ff_cooked_pick_test.inc"
@@ -12114,6 +12125,82 @@ void test_ff_town_saint_morning_wing(void) {
   lane_sync();
 }
 
+// DoUseItemBlinkWing's limit level (MoverSkill.cpp:1783-1788): the Darkon wing MaFl_Marche sells (propItem.txt:2521,
+// dwLimitLevel1 15) runs its cast at level 14, then says TID_GAME_USINGNOTLEVEL with nothing spent and nobody moved;
+// at 15 it lands at (3896, 59, 4378) facing 67. A Madrigal wing to a tile this build did not prepare (Darkon3's, 3221,
+// 3416) keeps the unported wing's refusal: no cast, nothing spent, no position saved over the void
+void test_ff_town_darkon_wing(void) {
+  local_shared FtSim *s;
+  local_shared u32 wing, far, since;
+  local_shared i32 slot, other;
+  local_shared v3 origin;
+  FtCastTimes t = {0};
+  if (is_main_thread()) {
+    s = ft_create(NULL);
+    ft_client_open(s, 0, 3903u, 0x3903ull);
+    wing = ff_item_id("II_SYS_BLI_BLI_DARKON"), far = ff_item_id("II_SYS_BLI_BLI_DARKON3");
+    const FfItemProp *p = ff_item_prop(wing), *f = ff_item_prop(far);
+    test_check_true(p && p->kind3 == FF_IK3_BLINKWING && p->weapon_type == FF_WI_WORLD_MADRIGAL && p->limit_level == 15);
+    test_check_true(p->order[0] == 3896 && p->order[1] == 59 && p->order[2] == 4378 && p->order[3] == 67);
+    f32 y;
+    test_check_true(f && f->weapon_type == FF_WI_WORLD_MADRIGAL && f->limit_level < 0 && f->ready_ms);
+    test_check_true(!flyff_world_height((f32)f->order[0], -(f32)f->order[2], &y));
+    test_check_true(flyff_world_height(3896.0f, -4378.0f, &y));
+  }
+  lane_sync();
+  ft_run(s, 60);
+  if (is_main_thread()) {
+    ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfCharacter)->level = 14;
+    ft_hardy(s, 0);
+    fm_place(s, 0, (v3){6915.0f, 97.0f, -2965.0f});
+    slot = ft_stack(s, wing, 1);
+  }
+  lane_sync();
+  ft_run(s, 30);
+  if (is_main_thread()) since = FT_SERVER(s, 0, FfFeed)->seq;
+  lane_sync();
+  t = ft_cast(s, slot);
+  if (is_main_thread()) {
+    test_check_true(t.end && FT_SERVER(s, 0, FfCast)->item == wing);
+    origin = FT_SERVER(s, 0, FfBody)->pos;
+  }
+  lane_sync();
+  ft_run(s, FT_WING_TICKS + 30);
+  if (is_main_thread()) {
+    const FfPurse *u = FT_SERVER(s, 0, FfPurse);
+    test_check_true(ft_no_cast(s) && u->item[slot] == wing && u->count[slot] == 1);
+    test_check_true(ft_said(FT_SERVER(s, 0, FfFeed), since, FF_FEED_REFUSED, FF_TID_USINGNOTLEVEL) == 1);
+    test_check_true(fm_feed_count(FT_SERVER(s, 0, FfFeed), since, FF_FEED_USED) == 0);
+    test_check_true(v3_distancesq(FT_SERVER(s, 0, FfBody)->pos, origin) < 1e-4f);
+    ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfCharacter)->level = 15;
+  }
+  lane_sync();
+  t = ft_cast(s, slot);
+  ft_run(s, FT_WING_TICKS + 30);
+  if (is_main_thread()) {
+    const FfBody *b = FT_SERVER(s, 0, FfBody);
+    test_check_true(t.end && !FT_SERVER(s, 0, FfPurse)->item[slot] && ft_bag_count(FT_SERVER(s, 0, FfPurse), wing) == 0);
+    test_check_true(b->pos.x == 3896.0f && b->pos.y == 59.0f && b->pos.z == -4378.0f);
+    test_check_true(FT_SERVER(s, 0, FfStride)->angle == ff_motion_angle(67.0f));
+    fm_place(s, 0, (v3){6915.0f, 97.0f, -2965.0f});
+    other = ft_stack(s, far, 1);
+  }
+  lane_sync();
+  ft_run(s, 30);
+  if (is_main_thread()) since = FT_SERVER(s, 0, FfFeed)->seq, origin = FT_SERVER(s, 0, FfBody)->pos;
+  lane_sync();
+  ft_ask(s, 0, FF_REQ_USE, (u32)other, 0, 0, 0);
+  ft_run(s, FT_WING_TICKS + 30);
+  if (is_main_thread()) {
+    const FfPurse *u = FT_SERVER(s, 0, FfPurse);
+    test_check_true(ft_no_cast(s) && u->item[other] == far && u->count[other] == 1);
+    test_check_true(ft_said(FT_SERVER(s, 0, FfFeed), since, FF_FEED_REFUSED, FF_TID_CANNOT_EQUIP) == 1);
+    test_check_true(v3_distancesq(FT_SERVER(s, 0, FfBody)->pos, origin) < 1e-4f);
+    ft_destroy(s);
+  }
+  lane_sync();
+}
+
 // oracle §25 (post15.saint-morning.lodestar, .regions): a level-15 Vagrant (265 / 71 / 40) dies, and OnRevivalLodestar
 // puts it at GetNearRevivalPos with truncated 20% pools, 53 / 14 / 8, and its EXP as it was (DPSrvr.cpp:1059-1184;
 // worldmng.cpp:627-657). Dead at the oracle's (8616.557, 100, 3553.701) it stands at Saint Morning's Lodestar (8470.578,
@@ -12432,35 +12519,17 @@ hz_internal void fv_first_job(const FvChain *v) {
     test_check_true(FT_SERVER(s, 0, FfCharacter)->hp == 328);
   }
   lane_sync();
-  // five refunded points on STA: CalcDefenseCore takes the job's DEF factor, (2 x 15 + 20 / 2) / 2.8 - 4 + 6 x factor
-  // (MoverAttack.cpp:573; propJob.inc:5,7)
-  ft_ask(s, 0, FF_REQ_STATS, 0, 5, 0, 0);
-  ft_run(s, 30);
+  // the server stops and starts again on the roster file, with the pools InitStat left over the new maximum and the
+  // recovery clock still held: what it saved is what it restores, nothing refilled or clamped
   if (is_main_thread()) {
+    const FfCharacter *c = FT_SERVER(s, 0, FfCharacter);
     const FfProgress *g = FT_SERVER(s, 0, FfProgress);
-    test_check_true(g->sta == 20 && g->stat_points == 23);
-    FfPlay core = fj_sheet(s, 0);
-    core.armor_min = core.armor_max = core.adj_def = 0;
-    test_check_true(ff_play_defense(&core) == v->core);
-  }
-  lane_sync();
-  // a repeated hand-in is refused, and InitStat does not run again
-  test_check_true(fj_quest(s, 0, FF_REQ_QUEST_END, v->npc[3], q[3]) != 0);
-  if (is_main_thread()) {
-    const FfProgress *g = FT_SERVER(s, 0, FfProgress);
-    test_check_true(g->sta == 20 && g->stat_points == 23 && FT_SERVER(s, 0, FfCharacter)->job == v->job);
-    // setup: the pools full, so no recovery after the restart can move them
-    EcsEntity e = ft_avatar(s, 0);
-    FfCharacter *cm = ecs_component_get_mut(s->sw, e, FfCharacter);
-    FfProgress *gm = ecs_component_get_mut(s->sw, e, FfProgress);
-    ff_town_pools(cm, gm, FT_SERVER(s, 0, FfGear), FT_SERVER(s, 0, FfBuffs));
-    ecs_component_get_mut(s->sw, e, FfAvatar)->save_dirty = true;
-    kept[0] = cm->hp, kept[1] = gm->mp, kept[2] = gm->fp, kept[3] = FT_SERVER(s, 0, FfPurse)->penya;
-    test_check_true(kept[0] == 338 && kept[1] == v->max_mp && kept[2] == v->fp_sta20);
+    kept[0] = c->hp, kept[1] = g->mp, kept[2] = g->fp, kept[3] = FT_SERVER(s, 0, FfPurse)->penya;
+    test_check_true(kept[0] == 328 && kept[0] > c->max_hp && kept[1] == 106 && kept[2] == 53);
+    test_check_true(kept[1] > v->max_mp || kept[2] > v->max_fp);
   }
   lane_sync();
   ft_run(s, 10);
-  // the server stops and starts again on the roster file
   ft_leave(s, 0);
   if (is_main_thread()) {
     ft_destroy(s);
@@ -12475,13 +12544,36 @@ hz_internal void fv_first_job(const FvChain *v) {
     const FfPurse *u = FT_SERVER(s, 0, FfPurse);
     i32 hp, mp, fp;
     fj_maxima(s, 0, &hp, &mp, &fp);
-    test_check_true(c->job == v->job && c->level == 15 && c->max_hp == 338 && hp == 338 && mp == v->max_mp && fp == v->fp_sta20);
-    test_check_true(g->str == 15 && g->sta == 20 && g->stat_points == 23 && g->skill_points == points + v->sp);
+    test_check_true(c->job == v->job && c->level == 15 && c->max_hp == 284 && hp == 284 && mp == v->max_mp && fp == v->max_fp);
+    test_check_true(g->str == 15 && g->sta == 15 && g->stat_points == 28 && g->skill_points == points + v->sp);
     test_check_true(c->hp == kept[0] && g->mp == kept[1] && g->fp == kept[2] && u->penya == kept[3]);
     test_check_true(FT_SERVER(s, 0, FfGear)->item[ff_item_prop(helmet)->parts] == helmet && ft_quest_done(ft_log(s, 0), q[3]));
+    test_check_true(FT_SERVER(s, 0, FfGear)->item[FF_PARTS_RWEAPON] == weapon);
     test_check_true(v3_distancesq(FT_SERVER(s, 0, FfBody)->pos, ff_npcs[ft_npc(v->npc[3])].position) < 25.0f);
     FfPlay sheet = fj_sheet(s, 0);
     test_check_true(cstr_equal(ff_play_job(&sheet)->symbol, v->symbol) && sheet.weapon_id == weapon);
+  }
+  lane_sync();
+  // five refunded points on STA: CalcDefenseCore takes the job's DEF factor, (2 x 15 + 20 / 2) / 2.8 - 4 + 6 x factor
+  // (MoverAttack.cpp:573; propJob.inc:5,7)
+  ft_ask(s, 0, FF_REQ_STATS, 0, 5, 0, 0);
+  ft_run(s, 30);
+  if (is_main_thread()) {
+    const FfProgress *g = FT_SERVER(s, 0, FfProgress);
+    test_check_true(g->sta == 20 && g->stat_points == 23);
+    i32 hp, mp, fp;
+    fj_maxima(s, 0, &hp, &mp, &fp);
+    test_check_true(hp == 338 && fp == v->fp_sta20);
+    FfPlay core = fj_sheet(s, 0);
+    core.armor_min = core.armor_max = core.adj_def = 0;
+    test_check_true(ff_play_defense(&core) == v->core);
+  }
+  lane_sync();
+  // a repeated hand-in is refused, and InitStat does not run again
+  test_check_true(fj_quest(s, 0, FF_REQ_QUEST_END, v->npc[3], q[3]) != 0);
+  if (is_main_thread()) {
+    const FfProgress *g = FT_SERVER(s, 0, FfProgress);
+    test_check_true(g->sta == 20 && g->stat_points == 23 && FT_SERVER(s, 0, FfCharacter)->job == v->job);
     ft_destroy(s);
     ft_roster_clear(v->roster);
   }
