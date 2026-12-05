@@ -527,9 +527,6 @@ static void ff_world_press(void *ctx, u32 key) {
     FfPick pick = ff_interact_pick(p,s->ecs,s->renderer,origin,dir,FF_CAMERA_FAR);
     if (!s->keys.down[MOUSE_RIGHT] && (u32)pick.mob < p->count && ff_combat_air_target(true,p->mobs[pick.mob].spec))
       p->target = pick.mob;
-    if (pick.coin)
-      for (FfPlayCoin *c=p->coins;c;c=c->next)
-        if (c->serial == pick.coin) { ff_play_take_coin(p,c); break; }
     return;
   }
   FfClickResult click = ff_dispatch_click(p,&s->interact,&s->motion,keys,&s->field,&scene,origin,dir,FF_CAMERA_FAR);

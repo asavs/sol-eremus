@@ -57,25 +57,28 @@ void test_ff_flight_motion(void) {
   FfFlight f;
 
   // propulsion: ProcessFlyMove's recurrence written out for a level heading, 0.75 * fFlightSpeed added under 0.3 a step
-  // and FRIC_AIR 0.011 each step, the position moving every fourth action (ActionMoverState2.cpp:17, 405-427;
-  // ActionMoverState2.cpp:483; ActionMoverCollision.cpp:21-125). Per 60-tick second against §26's hover windows
-  // (2.355, 6.010, 7.893, 8.788, 9.255, 9.284, 9.603, 9.455 world units/s)
+  // and FRIC_AIR 0.011 each step, the position moving every action as the client's frame moves it (ActionMoverState2.cpp:17,
+  // 405-427; ActionMoverState2.cpp:483; ActionMoverCollision.cpp:21-125; Mover.cpp:3819, 3884, 3902). Per 60-tick second
+  // against §26's hover windows (2.355, 6.010, 7.893, 8.788, 9.255, 9.284, 9.603, 9.455 world units/s), which are still
+  // short of terminal speed: it nears 0.155 a step at 62.5 steps a second with a 1.455 s time constant
   v3 start = {6915.0f, 150.0f, -2791.0f};
   fl_mount(&b, &s, &f, start, hover);
   ff_flight_command(&b, &s, &f, 0, 1, 0, 0, FF_COLL_SERVER);
-  test_check_true(f.flight_on == 1 && f.flight_move == 1 && b.flight_pitch == 0 && s.angle == 0);
-  f32 v = 0, accum = 0, z = start.z, windows[8];
-  u32 tick = 1, phase = 0;
+  test_check_true(f.flight_on == 1 && f.flight_move == FF_FLIGHT_MOVE_FORWARD && f.flight_thrust == 1 &&
+                  b.flight_pitch == 0 && s.angle == 0);
+  f32 v = 0, z = start.z, windows[8];
+  u32 tick = 1;
   for (u32 second = 0; second < 8; ++second) {
     f32 from = b.pos.z;
     for (u32 n = 0; n < 60; ++n) {
       for (u32 k = ff_town_steps(tick); k; --k) {
         if (v * v < 0.3f * 0.3f) v += FL_SPEED * 0.75f;
         v *= 1.0f - 0.011f;
-        accum += v;
-        if (++phase == 4) z += accum, accum = 0, phase = 0;
+        z += v;
       }
+      f32 was = b.pos.z;
       fl_fly(&b, &s, &f, hover, &tick, 1);
+      test_check_true(b.pos.z > was);
       test_check_true(m_absf(b.pos.z - z) < 1e-3f && b.pos.x == start.x && b.pos.y == start.y);
     }
     windows[second] = b.pos.z - from;
@@ -83,7 +86,7 @@ void test_ff_flight_motion(void) {
   }
   test_check_true(windows[0] > 2.0f && windows[0] < 3.0f && windows[1] > 5.6f && windows[1] < 6.6f);
   for (u32 i = 1; i < 8; ++i) test_check_true(windows[i] > windows[i - 1] - 0.7f);
-  // a second spans 15 or 16 position moves of four actions, so the steady speed is the mean of the last four
+  // a second spans 62 or 63 actions, so the steady speed is the mean of the last four
   f32 steady = (windows[4] + windows[5] + windows[6] + windows[7]) / 4.0f;
   test_check_true(steady > 9.3f && steady < 9.8f);
   for (u32 i = 4; i < 8; ++i) test_check_true(windows[i] > 8.9f && windows[i] < 10.3f);
@@ -93,23 +96,64 @@ void test_ff_flight_motion(void) {
   // decay: ACC_STOP leaves FMOVE's thrust for the pass, STAND then takes it, and FRIC_AIR alone brings the ride to
   // rest under 0.0002 (ActionMoverState2.cpp:427-436; WndWorldControlPlayer.cpp:672-704)
   ff_flight_command(&b, &s, &f, 0, 1, 0, 0, FF_COLL_SERVER);
-  test_check_true(f.flight_on == 0 && f.flight_move == 1);
+  test_check_true(f.flight_on == 0 && f.flight_move == FF_FLIGHT_MOVE_FORWARD && f.flight_thrust == 1);
   ff_flight_command(&b, &s, &f, 0, 0, 0, 0, FF_COLL_SERVER);
-  test_check_true(f.flight_move == 0);
+  test_check_true(f.flight_move == FF_FLIGHT_MOVE_STAND && f.flight_thrust == 0);
   f32 decayed = v3_length(f.flight_delta);
   for (u32 k = ff_town_steps(tick); k; --k) decayed *= 1.0f - 0.011f;
   fl_fly(&b, &s, &f, hover, &tick, 1);
   test_check_true(m_absf(v3_length(f.flight_delta) - decayed) < 1e-4f);
   fl_fly(&b, &s, &f, hover, &tick, 900);
-  test_check_true(v3_dot(f.flight_delta, f.flight_delta) == 0 && v3_dot(f.flight_accum, f.flight_accum) == 0);
+  test_check_true(v3_dot(f.flight_delta, f.flight_delta) == 0);
   v3 rest = b.pos;
   fl_fly(&b, &s, &f, hover, &tick, 30);
   test_check_true(v3_length(v3_sub(b.pos, rest)) == 0);
   // two presses lost together toggle nothing; three toggle once
   ff_flight_command(&b, &s, &f, 0, 2, 0, 0, FF_COLL_SERVER);
-  test_check_true(f.flight_on == 0 && f.flight_move == 1);
+  test_check_true(f.flight_on == 0 && f.flight_move == FF_FLIGHT_MOVE_FORWARD);
   ff_flight_command(&b, &s, &f, 0, 3, 0, 0, FF_COLL_SERVER);
   test_check_true(f.flight_on == 1);
+
+  // Space off while turning: the next pass's STAND drops FMOVE but returns before OBJSTA_STAND while the turn the last
+  // pass left holds, so m_fAccPower keeps the ride's thrust and the turn runs 2.5 times; STAND lands on the first pass
+  // after a pass without the turn. A swing under way does the same (ActionMoverMsg2.cpp:37-52; ActionMoverState2.cpp:
+  // 468-478, 493-512; ActionMover.cpp:241-244)
+  fl_mount(&b, &s, &f, start, hover);
+  ff_flight_command(&b, &s, &f, FF_KEY_LEFT, 1, 0, 0, FF_COLL_SERVER);
+  fl_fly(&b, &s, &f, hover, &tick, 600);
+  f32 terminal = 0.989f * FL_SPEED * 0.75f / 0.011f;
+  test_check_true(v3_length(f.flight_delta) > 0.09f && v3_length(f.flight_delta) < terminal);
+  ff_flight_command(&b, &s, &f, FF_KEY_LEFT, 1, 0, 0, FF_COLL_SERVER);
+  test_check_true(f.flight_on == 0 && f.flight_move == FF_FLIGHT_MOVE_FORWARD && f.flight_thrust == 1);
+  fl_fly(&b, &s, &f, hover, &tick, 1);
+  ff_flight_command(&b, &s, &f, FF_KEY_LEFT, 0, 0, 0, FF_COLL_SERVER);
+  test_check_true(f.flight_move == FF_FLIGHT_MOVE_NONE && f.flight_thrust == 1);
+  f32 heading = s.angle;
+  v3 was = f.flight_delta;
+  ff_flight_step(&b, &s, &f, hover, FF_COLL_SERVER);
+  test_check_true(s.angle == ff_motion_angle(heading + (f32)(i32)(FL_HOVER_LR * 100.0f) / 100.0f * 2.5f));
+  test_check_true(v3_length(v3_sub(f.flight_delta, ff_flight_velocity(was, b.yaw, b.flight_pitch, FL_SPEED * 0.75f))) < 1e-6f);
+  // still thrusting through five seconds of the 2.5-times turn, where a coasting ride would be all but stopped
+  fl_fly(&b, &s, &f, hover, &tick, 300);
+  test_check_true(f.flight_thrust == 1 && v3_length(f.flight_delta) > 0.04f);
+  ff_flight_command(&b, &s, &f, 0, 0, 0, 0, FF_COLL_SERVER);
+  test_check_true(f.flight_move == FF_FLIGHT_MOVE_NONE && f.flight_thrust == 1 && s.turn == 0);
+  ff_flight_command(&b, &s, &f, 0, 0, 0, 0, FF_COLL_SERVER);
+  test_check_true(f.flight_move == FF_FLIGHT_MOVE_STAND && f.flight_thrust == 0);
+  was = f.flight_delta;
+  ff_flight_step(&b, &s, &f, hover, FF_COLL_SERVER);
+  test_check_true(v3_length(v3_sub(f.flight_delta, ff_flight_velocity(was, b.yaw, b.flight_pitch, 0.0f))) < 1e-6f);
+  ff_flight_command(&b, &s, &f, 0, 1, 0, 0, FF_COLL_SERVER);
+  fl_fly(&b, &s, &f, hover, &tick, 600);
+  ff_flight_command(&b, &s, &f, 0, 1, 0, 0, FF_COLL_SERVER);
+  s.flags |= FF_STRIDE_SWING;
+  ff_flight_command(&b, &s, &f, 0, 0, 0, 0, FF_COLL_SERVER);
+  test_check_true(f.flight_on == 0 && f.flight_move == FF_FLIGHT_MOVE_NONE && f.flight_thrust == 1);
+  fl_fly(&b, &s, &f, hover, &tick, 60);
+  test_check_true(m_absf(v3_length(f.flight_delta) - terminal) < 0.002f);
+  s.flags &= ~FF_STRIDE_SWING;
+  ff_flight_command(&b, &s, &f, 0, 0, 0, 0, FF_COLL_SERVER);
+  test_check_true(f.flight_move == FF_FLIGHT_MOVE_STAND && f.flight_thrust == 0);
 
   // turn: the hundredths OBJMSG_LTURN carries, 2.5 times without propulsion, each action (ActionMoverMsg2.cpp:85-103;
   // ActionMoverState2.cpp:493-512)
@@ -338,7 +382,7 @@ void test_ff_flight_prediction(void) {
   ft_run(s, 30);
   if (is_main_thread()) {
     const FfFlight *fl = FT_SERVER(s, 0, FfFlight);
-    test_check_true(fl->flight_on == 0 && fl->flight_move == 0 &&
+    test_check_true(fl->flight_on == 0 && fl->flight_move == FF_FLIGHT_MOVE_STAND && fl->flight_thrust == 0 &&
                     fl->flight_count == ecs_component_get(s->c[0].w, ft_own(s, 0), FfInput)->flight_count);
     pitch = FT_SERVER(s, 0, FfBody)->flight_pitch;
     // the ground mover's forward, jump and destination do nothing in the air; W above the land looks down

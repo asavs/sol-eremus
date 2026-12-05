@@ -1565,11 +1565,13 @@ static b32 ff_town_town_wing(const FfItemProp *p) {
   return p && p->parts < 0 && p->kind2 == FF_IK2_BLINKWING && p->kind3 == FF_IK3_TOWNBLINKWING && p->ready_ms;
 }
 
-// IsUseItemReadyTime and IsEquipAble both check the ride (Mover.cpp:2772-2819; MoverEquip.cpp:1490-1543).
+// IsUseItemReadyTime and IsEquipAble both check the ride (Mover.cpp:2772-2819; MoverEquip.cpp:1490-1543); Neuz asks
+// for none off the ground (WndManager.cpp:2739-2742).
 static b32 ff_town_can_mount(const FfBody *body, const FfStride *stride, const FfCharacter *character, const FfGear *gear,
                              const FfItemProp *p) {
   return FF_WORLD_FLY && !gear->item[FF_PARTS_RIDE] && character->hp > 0 &&
-         stride->move == FF_MOVE_STAND && stride->jump == FF_JUMP_NONE && !(stride->flags & (FF_STRIDE_DEST | FF_STRIDE_SWING)) &&
+         stride->ground && stride->move == FF_MOVE_STAND && stride->jump == FF_JUMP_NONE &&
+         !(stride->flags & (FF_STRIDE_DEST | FF_STRIDE_SWING)) &&
          flyff_world_attribute(body->pos.x, body->pos.z) != FF_ATTR_NOFLY &&
          ff_item_fits(gear->item[FF_PARTS_RWEAPON], p, (FfItemsWearer){.level = character->level, .job = character->job, .sex = character->sex});
 }
@@ -2937,7 +2939,7 @@ ecs_system(ff_town_cast_requests, EcsIn(FfInput), EcsInOut(FfAvatar), EcsInOut(F
   }
 }
 
-ecs_system(ff_town_pickups, EcsIn(FfInput), EcsInOut(FfAvatar), EcsInOut(FfFeed), EcsInOut(FfBody), EcsInOut(FfPurse),
+ecs_system(ff_town_pickups, EcsIn(FfInput), EcsInOut(FfAvatar), EcsInOut(FfFeed), EcsInOut(FfBody), EcsInOut(FfPurse), EcsIn(FfGear),
            EcsResIn(NetSimTime), EcsResInOut(FfTownGround), EcsResInOut(FfParties),
            ecs_deps(EcsExternInOut(FfGround), EcsExternInOut(FfPartyRow))) {
   NetTick tick = net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step);
@@ -2949,7 +2951,9 @@ ecs_system(ff_town_pickups, EcsIn(FfInput), EcsInOut(FfAvatar), EcsInOut(FfFeed)
                    .parties = ecs_sys_get_resource_mut(FfParties),
                    .p = {.avatar = ecs_sys_get_component_mut(FfAvatar, i), .body = ecs_sys_get_component_mut(FfBody, i),
                          .purse = ecs_sys_get_component_mut(FfPurse, i), .feed = ecs_sys_get_component_mut(FfFeed, i)}};
-    ff_town_ack(x.p.avatar, x.p.feed, in, ff_town_valid_payload(in) ? ff_town_pickup(&x, in->a) : FF_TID_INVALID);
+    // CUser::OnMsgArrival returns for a flying user before IsLoot and DoLoot, telling nothing (User.cpp:7044-7047)
+    if (ff_town_flying(ecs_sys_get_component(FfGear, i))) ff_town_ack(x.p.avatar, x.p.feed, in, FF_TOWN_IGNORED);
+    else ff_town_ack(x.p.avatar, x.p.feed, in, ff_town_valid_payload(in) ? ff_town_pickup(&x, in->a) : FF_TID_INVALID);
   }
 }
 

@@ -358,7 +358,7 @@ typedef struct FfStride {
 } FfStride;
 
 // the owner's flight mover beside FfStride while a ride is worn: the input counts taken, OBJSTAF_ACC and the
-// action state, m_vDelta and its four-action sum. Only its owner gets it, predicted as the stride is
+// move state and thrust, and m_vDelta. Only its owner gets it, predicted as the stride is
 ECS_COMPONENT_TYPEDEF(FfFlight);
 HZ_REFLECT()
 NET_COMPONENT(.send = NET_SEND_PREDICTED, .owner = NET_OWNER_ONLY)
@@ -366,12 +366,11 @@ typedef struct FfFlight {
   u32 flight_count, flight_mouse_x, flight_mouse_y; // the input counts taken (FfInput)
   u32 flight_item;  // the ride the flight state belongs to; another one resets it (ff_flight_mount)
   u32 flight_on;    // OBJSTAF_ACC: propulsion toggled on
-  u32 flight_move;  // OBJSTA_FMOVE this pass: m_fAccPower is the ride's thrust
+  u32 flight_move;  // FF_FLIGHT_MOVE_*: the move state ControlFlying's FORWARD/STAND left
+  u32 flight_thrust; // m_fAccPower is the ride's thrust (set by FMOVE, cleared by STAND)
   u32 flight_look;  // FF_FLIGHT_LOOK_*
   u32 flight_attr;  // the terrain attribute this tick's flight collision met (FF_ATTR_*)
-  u32 flight_phase; // actions since the last ProcessCollision
   NET_F(.smooth = NET_SMOOTH_NONE) v3 flight_delta; // m_vDelta per action
-  NET_F(.smooth = NET_SMOOTH_NONE) v3 flight_accum; // m_vDeltaAccu
 } FfFlight;
 
 // CMover::m_buffs' skill buffs: each one's skill, level and clock in sim ticks (IBuff m_tmInst, m_tmTotal). What they add

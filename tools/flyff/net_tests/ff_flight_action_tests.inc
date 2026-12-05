@@ -153,6 +153,44 @@ void test_ff_flight_actions(void) {
     }
     lane_sync();
   }
+  // Penya and an item at the rider's feet: OnMsgArrival returns for a flying user before IsLoot and DoLoot, so both stay
+  // on the ground, nothing is told and the purse and bag keep what they held; on foot the same asks take both
+  // (WORLDSERVER/User.cpp:7044-7047)
+  local_shared u32 coin, loaf;
+  local_shared i32 penya, loaves;
+  if (is_main_thread()) {
+    v3 feet = FT_SERVER(s, 0, FfBody)->pos;
+    coin = ft_drop(s, (FfGround){.amount = 9, .pos = feet});
+    loaf = ft_drop(s, (FfGround){.item = bread, .amount = 1, .pos = feet});
+    penya = FT_SERVER(s, 0, FfPurse)->penya, loaves = ft_bag_count(FT_SERVER(s, 0, FfPurse), bread);
+    test_check_true(coin && loaf);
+  }
+  lane_sync();
+  ft_run(s, 10);
+  ft_ask(s, 0, FF_REQ_PICKUP, coin, 0, 0, 0);
+  ft_ask(s, 0, FF_REQ_PICKUP, loaf, 0, 0, 0);
+  if (is_main_thread()) {
+    const FfFeed *f = FT_SERVER(s, 0, FfFeed);
+    test_check_true(f->seq == said && f->ack == s->c[0].view.said.feed.ack && !s->c[0].asks.count);
+    test_check_true(FT_SERVER(s, 0, FfPurse)->penya == penya && ft_bag_count(FT_SERVER(s, 0, FfPurse), bread) == loaves);
+    test_check_true(s->c[0].view.said.purse.penya == penya && ft_bag_count(&s->c[0].view.said.purse, bread) == loaves);
+    test_check_true(ft_ground(s->sw, coin) && ft_ground(s->sw, loaf) && ft_ground(s->c[0].w, coin) && ft_ground(s->c[0].w, loaf));
+    ft_flight_ride(s, 0);
+  }
+  lane_sync();
+  ft_run(s, 30);
+  ft_ask(s, 0, FF_REQ_PICKUP, coin, 0, 0, 0);
+  ft_ask(s, 0, FF_REQ_PICKUP, loaf, 0, 0, 0);
+  if (is_main_thread()) {
+    test_check_true(FT_SERVER(s, 0, FfPurse)->penya == penya + 9 && ft_bag_count(FT_SERVER(s, 0, FfPurse), bread) == loaves + 1);
+    test_check_true(s->c[0].view.said.purse.penya == penya + 9 && !ft_ground(s->sw, coin) && !ft_ground(s->sw, loaf));
+    test_check_true(!ft_ground(s->c[0].w, coin) && !ft_ground(s->c[0].w, loaf));
+    ft_flight_ride(s, board);
+  }
+  lane_sync();
+  ft_run(s, 30);
+  if (is_main_thread()) said = FT_SERVER(s, 0, FfFeed)->seq;
+  lane_sync();
   // a ground mob raging at the avatar that rides breaks off and goes home at its next process, here already at its anchor
   // (AIMonster.cpp:1619-1629), and one idle never scans a rider (AIInterface.cpp:233-243)
   local_shared i32 rider_hp;
