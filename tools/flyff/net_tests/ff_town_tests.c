@@ -12160,7 +12160,7 @@ void test_ff_town_saint_morning_lodestar(void) {
       FfCharacter *c = ecs_component_get_mut(s->sw, e, FfCharacter);
       FfProgress *g = ecs_component_get_mut(s->sw, e, FfProgress);
       c->level = 15;
-      ff_town_pools(c, g, FT_SERVER(s, 0, FfGear), FT_SERVER(s, 0, FfBuffs), true);
+      ff_town_pools(c, g, FT_SERVER(s, 0, FfGear), FT_SERVER(s, 0, FfBuffs));
       test_check_true(c->max_hp == 265 && g->mp == 71 && g->fp == 40);
       ecs_component_get_mut(s->sw, e, FfAvatar)->guard_until = 0;
       slot = fm_face(s, 0);
@@ -12225,7 +12225,7 @@ hz_internal void fv_oracle_pools(FtSim *s) {
   EcsEntity e = ft_avatar(s, 0);
   FfCharacter *c = ecs_component_get_mut(s->sw, e, FfCharacter);
   FfProgress *g = ecs_component_get_mut(s->sw, e, FfProgress);
-  ff_town_pools(c, g, FT_SERVER(s, 0, FfGear), FT_SERVER(s, 0, FfBuffs), true);
+  ff_town_pools(c, g, FT_SERVER(s, 0, FfGear), FT_SERVER(s, 0, FfBuffs));
   FfAvatar *a = ecs_component_get_mut(s->sw, e, FfAvatar);
   a->atk_cnt = 0, a->recovery_at = 1000000;
   test_check_true(c->hp == 328 && g->mp == 106 && g->fp == 53);
@@ -12455,7 +12455,7 @@ hz_internal void fv_first_job(const FvChain *v) {
     EcsEntity e = ft_avatar(s, 0);
     FfCharacter *cm = ecs_component_get_mut(s->sw, e, FfCharacter);
     FfProgress *gm = ecs_component_get_mut(s->sw, e, FfProgress);
-    ff_town_pools(cm, gm, FT_SERVER(s, 0, FfGear), FT_SERVER(s, 0, FfBuffs), true);
+    ff_town_pools(cm, gm, FT_SERVER(s, 0, FfGear), FT_SERVER(s, 0, FfBuffs));
     ecs_component_get_mut(s->sw, e, FfAvatar)->save_dirty = true;
     kept[0] = cm->hp, kept[1] = gm->mp, kept[2] = gm->fp, kept[3] = FT_SERVER(s, 0, FfPurse)->penya;
     test_check_true(kept[0] == 338 && kept[1] == v->max_mp && kept[2] == v->fp_sta20);
