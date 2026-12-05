@@ -460,8 +460,8 @@ static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_ov
     if (in->buttons[i].pressed_this_frame) { ff_media_audio_gesture(&s->media); break; }
   }
   // OnKeyDown runs m_SkillTimer's pacing and OnKeyUp stops it; the frame's last key message decides
-  // (WndWorld.cpp:7734, 7756)
-  for (u32 i = 0; i < memory->input_events.len; ++i) {
+  // (WndWorld.cpp:7734, 7756); keys typed into another window are not the world's
+  for (u32 i = 0; !s->hud.keys_held && i < memory->input_events.len; ++i) {
     const AppInputEvent *e = &memory->input_events.events[i];
     if (e->type != INPUT_EVENT_KEYDOWN && e->type != INPUT_EVENT_KEYUP) continue;
     if (e->key.type == MOUSE_LEFT || e->key.type == MOUSE_RIGHT || e->key.type == MOUSE_MIDDLE ||

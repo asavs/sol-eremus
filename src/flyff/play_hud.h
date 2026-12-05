@@ -46,6 +46,7 @@ typedef struct {
   f32 cast;                    // network play: how much of the server's item cast has run, 0 when none runs
   b32 cast_shown;              // the avatar is on screen: the gauge stands over the top of its bounds at cast_x, cast_y
   f32 cast_x, cast_y;
+  b32 keys_held;               // chat, an amount or a PIN form holds the keyboard this frame (ff_hud_hold_keys)
 } FfPlayHud;
 
 static FfPlayHudRect ff_hud_box(FfPlayHudRect parent, f32 x, f32 y, f32 w, f32 h) {
@@ -107,6 +108,21 @@ static void ff_play_hud_interrupt(FfPlayHud *hud) {
   hud->drag = hud->down = 0;
 }
 
+// whatever holds the keyboard (chat, an amount, a PIN form) holds it from the game too: the HUD's shortcuts, the Action
+// Slot's C and the world read none of the frame's keys while it does, the mouse kept unless a modal box holds that as
+// well. held keeps the frame's buttons for ff_hud_return_keys
+static void ff_hud_hold_keys(FfPlayHud *hud, InputSystem *in, AppButton *held, b32 typing, b32 modal) {
+  hud->keys_held = typing;
+  if (!typing) return;
+  mem_cpy(held, in->buttons, sizeof in->buttons);
+  mem_set(in->buttons, 0, sizeof in->buttons);
+  if (!modal) in->buttons[MOUSE_LEFT] = held[MOUSE_LEFT], in->buttons[MOUSE_RIGHT] = held[MOUSE_RIGHT];
+}
+
+static void ff_hud_return_keys(const FfPlayHud *hud, InputSystem *in, const AppButton *held) {
+  if (hud->keys_held) mem_cpy(in->buttons, held, sizeof in->buttons);
+}
+
 // the Action Slot is busy from the start the player asked for until the server shows the bar stopped
 static b32 ff_hud_busy(const FfPlayHud *hud) { return hud->running || hud->intent || hud->stop; }
 
@@ -127,9 +143,9 @@ static i32 *ff_hud_edit(FfPlayHud *hud, const FfPlay *p, i32 **count) {
 }
 
 // CWndSkillTreeEx::OnLButtonDblClk: a trained skill joins the Action Slot after its last skill while the bar is idle
-// (WndField.cpp:8337-8346; SetSkillQueue, WndTaskBar.cpp:1784-1788)
+// (WndField.cpp:8337-8346; SetSkillQueue, WndTaskBar.cpp:1784-1813); an unlearned one is refused without a word
 static void ff_hud_place(FfPlayHud *hud, FfPlay *p, i32 action) {
-  if (action <= 0 || ff_hud_busy(hud)) return;
+  if (action <= 0 || ff_hud_busy(hud) || !ff_play_learned(p, action)) return;
   i32 *count, *queue = ff_hud_edit(hud,p,&count);
   if (*count < 5) queue[(*count)++] = action;
 }
@@ -179,7 +195,9 @@ static b32 ff_play_hud_input(FfPlayHud *hud, FfPlay *p, const InputSystem *in, f
   if (in->buttons[MOUSE_LEFT].released_this_frame) {
     if (hud->drag && queued >= 0) {
       i32 action = hud->drag-1;
-      i32 *count, *queue = action && !ff_hud_busy(hud) ? ff_hud_edit(hud,p,&count) : NULL;
+      // SetForbid: an unlearned skill or one CheckSkill refuses is not taken (WndTaskBar.cpp:1917-1924)
+      b32 taken = action && !ff_hud_busy(hud) && ff_play_learned(p,action);
+      i32 *count, *queue = taken ? ff_hud_edit(hud,p,&count) : NULL;
       if (action == 0)
         ff_hud_message(hud,p,"The action slot accepts skills, not basic attacks.");
       else if (!queue)

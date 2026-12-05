@@ -67,6 +67,8 @@ void test_app_register(void) {
   REGISTER_TEST_MULTICORE(test_ff_town_skill_approach);
   REGISTER_TEST_MULTICORE(test_ff_town_hit_points);
   REGISTER_TEST_MULTICORE(test_ff_town_action_slot);
+  REGISTER_TEST_MULTICORE(test_ff_town_action_slot_learned);
+  REGISTER_TEST_MULTICORE(test_ff_town_skill_weapon_bonus);
   REGISTER_TEST_MULTICORE(test_ff_town_action_points);
   REGISTER_TEST_MULTICORE(test_ff_town_skill_roster);
   REGISTER_TEST_MULTICORE(test_ff_town_skill_rejoin);

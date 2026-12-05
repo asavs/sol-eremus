@@ -90,6 +90,7 @@ typedef struct {
   u32 quest_rng;
   i64 quest_exp;
   FfPlayHud hud;
+  AppButton held_keys[KEY_MAX]; // the frame's buttons while something else holds the keyboard (ff_hud_hold_keys)
   FfEquipment equipped;
   FfItemUi items;
   FfPartyUi party;
@@ -276,20 +277,11 @@ static void scene_step(FlyffRuntime *s, AppMemory *memory) {
   if (!play_blocked) ff_npcs_input(&s->town, &s->applets, in, cw, ch, memory->dt);
   b32 over_hud = funds_box || party_box || tutorial_over || npc_over || ff_applets_over(&s->applets, in, cw, ch);
   ++s->tut_report;
-  __typeof__(in->buttons) typed_keys;
   b32 item_keys = ff_item_ui_holds_keys(&s->items, &s->applets); // before ff_town_client can close an editor
-  // whatever holds the keyboard (chat, an amount, a PIN form) holds it from the game's shortcuts too
   b32 typing = funds_box || party_box || s->applets.typing || item_keys;
-  if (typing) {
-    memcpy(typed_keys, in->buttons, sizeof typed_keys);
-    memset(in->buttons, 0, sizeof in->buttons);
-    if (!funds_box && !party_box) {
-      in->buttons[MOUSE_LEFT] = typed_keys[MOUSE_LEFT];
-      in->buttons[MOUSE_RIGHT] = typed_keys[MOUSE_RIGHT];
-    }
-  }
+  ff_hud_hold_keys(&s->hud, in, s->held_keys, typing, funds_box || party_box);
   ff_play_controls(s, memory, over_hud);
-  if (typing) memcpy(in->buttons, typed_keys, sizeof typed_keys);
+  ff_hud_return_keys(&s->hud, in, s->held_keys);
   ff_town_client(s);
   if (s->town.open_window) {
     ff_applets_open(&s->applets, s->town.open_window);
