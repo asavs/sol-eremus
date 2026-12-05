@@ -28,6 +28,7 @@ typedef struct { i32 x,y,w,h; } FfAppletRect;
 typedef struct {
   i32 id, key, plate, w, h, x, y, cw, ch, owned;
   const char *symbol, *title;
+  b32 modal;
 } FfAppletWindow;
 typedef struct { i32 window, kind; FfAppletRect rect; const char *symbol, *caption; i32 tex[3]; } FfAppletControl;
 typedef struct { const char *caption; i32 id; } FfAppletMenuItem;
@@ -52,8 +53,9 @@ typedef struct {
 enum { FF_APPLET_LINES = 64, FF_APPLET_HISTORY = 8, FF_APPLET_Z = 400 };
 
 typedef struct {
-  u32 open;
-  i32 order[FF_APPLET_WINDOW_COUNT], depth, focus;
+  u32 open, shortcut_keys;
+  i32 order[FF_APPLET_WINDOW_COUNT], depth, focus, pushed_window;
+  i32 chat_return;
   f32 pos[FF_APPLET_WINDOW_COUNT][2];
   i32 menu, menu_hover, drag, event;
   f32 drag_off[2], mouse[2], vp[2];
@@ -102,6 +104,10 @@ static FfAppletRect ff_applet_close_rect(FfAppletRect w) {
 }
 
 static i32 ff_applet_top(const FfApplets *a, f32 x, f32 y) {
+  // WndBase.cpp:963–68 keeps pointer focus within the current modal, including the late window-control pass.
+  i32 focus = ff_applet_slot(a->focus);
+  if (focus >= 0 && ff_applet_is_open(a, focus) && (ff_applet_windows[focus].modal || a->chat_return))
+    return ff_applet_inside(ff_applet_frame(a, focus), x, y) ? focus : -1;
   for (i32 i = a->depth - 1; i >= 0; --i)
     if (ff_applet_inside(ff_applet_frame(a, a->order[i]), x, y)) return a->order[i];
   return -1;
@@ -175,10 +181,15 @@ static void ff_applets_line(FfApplets *a, const char *text, u32 color) {
   a->lines[slot].color = color;
 }
 
+static void ff_applet_focus(FfApplets *a, i32 id) {
+  if (id != a->focus) a->pushed_window = 0;
+  a->focus = id;
+}
+
 static b32 ff_applets_open(FfApplets *a, i32 id) {
   i32 slot = ff_applet_slot(id);
   if (slot < 0) return false;
-  a->focus = id;
+  ff_applet_focus(a, id);
   if (ff_applet_is_open(a, slot)) { ff_applet_raise(a, slot); return true; }
   a->open |= 1u << slot;
   ff_applet_raise(a, slot);
@@ -195,9 +206,10 @@ static void ff_applets_close(FfApplets *a, i32 id) {
     --a->depth;
     break;
   }
-  if (a->focus == id) a->focus = -1;
+  if (a->focus == id) ff_applet_focus(a, a->depth ? ff_applet_windows[a->order[a->depth - 1]].id : -1);
   if (a->drag == id) a->drag = 0;
-  if (id == 1014) a->typing = false;
+  if (id == 1014) { a->typing = false; a->chat[0] = 0; }
+  if (id == 1014 || id == a->chat_return) a->chat_return = 0;
 }
 
 static b32 ff_applets_toggle(FfApplets *a, i32 id) {
@@ -208,6 +220,23 @@ static b32 ff_applets_toggle(FfApplets *a, i32 id) {
   if (ff_applet_windows[slot].owned) ff_applet_notify(a, id);
   ff_applets_close(a, id);
   return true;
+}
+
+static void ff_applet_start_menu(FfApplets *a) {
+  a->menu = !a->menu;
+  log_info("Flaris: start menu %", fmt_cstr(a->menu ? "open" : "closed"));
+}
+
+static i32 ff_applet_menu_at(f32 h, f32 x, f32 y) {
+  FfAppletRect box = ff_applet_menu_box(h);
+  for (i32 i = 0; i < FF_APPLET_MENU_COUNT; ++i)
+    if (ff_applet_inside(ff_applet_menu_row(box,i),x,y)) return i;
+  return -1;
+}
+
+static void ff_applet_menu_press(FfApplets *a, i32 row) {
+  a->menu = 0;
+  if (row >= 0) ff_applets_toggle(a,ff_applet_menu[row].id);
 }
 
 static i32 ff_applets_event(FfApplets *a) {
@@ -245,12 +274,11 @@ static void ff_applet_submit(FfApplets *a, const char *text) {
 }
 
 // the catalog stores the native hotkey as its uppercase letter (FuncApplet.cpp)
-static b32 ff_applet_keys(FfApplets *a, const InputSystem *in) {
+static b32 ff_applet_hotkey(FfApplets *a, u32 button) {
   for (i32 i = 0; i < FF_APPLET_WINDOW_COUNT; ++i) {
     i32 key = ff_applet_windows[i].key;
     if (key < 'A' || key > 'Z') continue;
-    i32 button = KEY_A + (key - 'A');
-    if (button < KEY_MAX && in->buttons[button].pressed_this_frame) {
+    if (button == KEY_A + (u32)(key - 'A')) {
       ff_applets_toggle(a, ff_applet_windows[i].id);
       return true;
     }
@@ -258,49 +286,51 @@ static b32 ff_applet_keys(FfApplets *a, const InputSystem *in) {
   return false;
 }
 
-static b32 ff_applet_chat_keys(FfApplets *a, const InputSystem *in) {
-  if (!a->typing) return false;
+static b32 ff_applet_keys(FfApplets *a, const InputSystem *in) {
+  for (u32 key = KEY_A; key <= KEY_Z; ++key)
+    if (in->buttons[key].pressed_this_frame && ff_applet_hotkey(a, key)) return true;
+  return false;
+}
+
+static void ff_applet_chat_char(FfApplets *a, u32 cp) {
   i32 n = (i32)cstr_len(a->chat);
-  for (u32 i = 0; i < in->chars_len; ++i) {
-    u32 cp = in->chars[i];
-    if (cp < 0x20 || cp > 0x7e || n >= (i32)sizeof a->chat - 1) continue;
-    a->chat[n++] = (char)cp;
+  if (cp >= 0x20 && cp <= 0x7e && n < (i32)sizeof a->chat - 1) {
+    a->chat[n] = (char)cp;
+    a->chat[n + 1] = 0;
   }
-  if (in->buttons[KEY_BACKSPACE].pressed_this_frame && n > 0) --n;
-  a->chat[n] = 0;
-  if (in->buttons[KEY_ESCAPE].pressed_this_frame) { a->typing = false; a->chat[0] = 0; return true; }
-  if (in->buttons[KEY_ENTER].pressed_this_frame) {
-    ff_applet_submit(a, a->chat);
+}
+
+static void ff_applet_chat_key(FfApplets *a, u32 key) {
+  if (key == KEY_BACKSPACE) {
+    i32 n = (i32)cstr_len(a->chat);
+    if (n) a->chat[n - 1] = 0;
+  } else if (key == KEY_ESCAPE || key == KEY_ENTER) {
+    if (key == KEY_ENTER) ff_applet_submit(a, a->chat);
     a->typing = false;
+    ff_applet_focus(a, -1);
     a->chat[0] = 0;
-    return true;
-  }
-  if (a->history_count && in->buttons[KEY_UP].pressed_this_frame) {
+  } else if (key == KEY_UP && a->history_count) {
     a->history_at = a->history_at ? a->history_at - 1 : a->history_count - 1;
     cstr_copy_bounded(a->chat, sizeof a->chat, a->history[a->history_at], cstr_len(a->history[a->history_at]));
-  }
-  if (a->history_count && in->buttons[KEY_DOWN].pressed_this_frame && a->history_at < a->history_count) {
+  } else if (key == KEY_DOWN && a->history_at < a->history_count) {
     if (++a->history_at < a->history_count)
       cstr_copy_bounded(a->chat, sizeof a->chat, a->history[a->history_at], cstr_len(a->history[a->history_at]));
     else a->chat[0] = 0;
   }
+}
+
+static b32 ff_applet_chat_keys(FfApplets *a, const InputSystem *in) {
+  if (!a->typing) return false;
+  for (u32 i = 0; i < in->chars_len; ++i) ff_applet_chat_char(a, in->chars[i]);
+  for (u32 key = 0; key < KEY_MAX && a->typing; ++key)
+    if (in->buttons[key].pressed_this_frame) ff_applet_chat_key(a, key);
   return true;
 }
 
 static void ff_applets_chat_open(FfApplets *a) {
   ff_applets_open(a, 1014);
   a->typing = true;
-  a->chat[0] = 0;
   a->history_at = a->history_count;
-}
-
-// an Enter opens the chat line unless the line is open, the Start menu is, or a window that takes keys is under the
-// cursor (the HUD-drawn Condition and Navigator take none); with the guide's window under it, it always does
-static b32 ff_applets_enter_chat(const FfApplets *a, f32 x, f32 y, b32 guide_over) {
-  if (a->typing) return false;
-  if (guide_over) return true;
-  i32 top = ff_applet_top(a, x, y);
-  return !a->menu && (top < 0 || ff_applet_windows[top].owned);
 }
 
 // keys false: another editor holds the keyboard this frame, so chat, hotkeys and Enter see nothing; the mouse still works
@@ -309,12 +339,6 @@ static b32 ff_applets_input(FfApplets *a, const FfAppletView *v, const InputSyst
   ff_applets_place(a, w, h);
   a->mouse[0] = in->mouse_pos.x;
   a->mouse[1] = in->mouse_pos.y;
-  if (a->hud && a->hud->start_menu) {
-    a->hud->start_menu = false;
-    a->menu = !a->menu;
-    log_info("Flaris: start menu %", fmt_cstr(a->menu ? "open" : "closed"));
-    return true;
-  }
   if (blocked) { a->typing = false; a->menu = 0; a->drag = 0; return true; }
   if (keys && ff_applet_chat_keys(a, in)) return true;
   if (!a->menu && ff_applet_find_open(a, 228, NULL) >= 0 &&
@@ -324,26 +348,24 @@ static b32 ff_applets_input(FfApplets *a, const FfAppletView *v, const InputSyst
   }
   if (a->menu) {
     FfAppletRect box = ff_applet_menu_box(h);
-    a->menu_hover = -1;
-    for (i32 i = 0; i < FF_APPLET_MENU_COUNT; ++i)
-      if (ff_applet_inside(ff_applet_menu_row(box, i), a->mouse[0], a->mouse[1])) a->menu_hover = i;
+    a->menu_hover = ff_applet_menu_at(h,a->mouse[0],a->mouse[1]);
     if (keys && in->buttons[KEY_ESCAPE].pressed_this_frame) { a->menu = 0; return true; }
     if (in->buttons[MOUSE_LEFT].pressed_this_frame) {
-      if (a->menu_hover >= 0) ff_applets_toggle(a, ff_applet_menu[a->menu_hover].id);
-      a->menu = 0;
+      ff_applet_menu_press(a,a->menu_hover);
       return true;
     }
     return ff_applet_inside(box, a->mouse[0], a->mouse[1]);
   }
   if (keys && ff_applet_keys(a, in)) return true;
   i32 top = ff_applet_top(a, a->mouse[0], a->mouse[1]);
-  if (keys && in->buttons[KEY_ENTER].pressed_this_frame && ff_applets_enter_chat(a, a->mouse[0], a->mouse[1], false)) {
+  // the HUD-drawn Condition and Navigator take no keys, so Enter over them still opens the chat line
+  if (keys && in->buttons[KEY_ENTER].pressed_this_frame && (top < 0 || ff_applet_windows[top].owned)) {
     ff_applets_chat_open(a);
     return true;
   }
   if (top < 0) { a->drag = 0; return false; }
-  a->focus = ff_applet_windows[top].id;
   if (in->buttons[MOUSE_LEFT].pressed_this_frame) {
+    ff_applet_focus(a, ff_applet_windows[top].id);
     ff_applet_raise(a, top);
     FfAppletRect f = ff_applet_frame(a, top);
     if (ff_applet_inside(ff_applet_close_rect(f), a->mouse[0], a->mouse[1])) {
@@ -408,6 +430,10 @@ static FfAppletRect ff_applet_area(const FfApplets *a, i32 id, const char *symbo
   if (ff_applet_find_open(a, id, &f) < 0) return (FfAppletRect){0,0,0,0};
   const FfAppletControl *c = ff_applet_control(id, symbol);
   return c ? ff_applet_at(f, c->rect.x, c->rect.y, c->rect.w, c->rect.h) : tail;
+}
+
+static FfAppletRect ff_applet_chat_entry(const FfApplets *a, FfAppletRect f) {
+  return ff_applet_area(a, 1014, "WIDC_EDIT", ff_applet_at(f, 120, 110, 362, 14));
 }
 
 static void ff_applet_notice(FfAppletRect f, const char *text, i16 z) {
@@ -527,7 +553,7 @@ static void ff_applets_draw(FfApplets *a, const FfMedia *m, const FfAppletView *
     Allocator va = FF_APPLET_ALLOC();
     FfAppletRect f;
     if (ff_applet_find_open(a, 1014, &f) >= 0) {
-      FfAppletRect entry = ff_applet_area(a, 1014, "WIDC_EDIT", ff_applet_at(f, 120, 110, 362, 14));
+      FfAppletRect entry = ff_applet_chat_entry(a, f);
       ff_applet_label(entry, str_format(&va, "% ", fmt_cstr(a->chat)), 12,
                       (HzUIColor){255,255,255,255}, (i16)(z + 402));
       FfAppletRect log = ff_applet_area(a, 1014, "WIDC_CUSTOM1", ff_applet_at(f, 0, 12, 512, 70));

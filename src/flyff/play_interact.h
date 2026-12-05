@@ -127,7 +127,7 @@ static void ff_interact_cancel(FfInteraction *i) {
 // CWndWorld::OnKeyDown: a W, A, S or D press turns auto-attack off and nothing more; the command, a reserved skill and
 // Space are left to ControlGround's held keys (WndWorld.cpp:7736-7740)
 static void ff_interact_move_key(FfInteraction *i) {
-  if (i->mode == FF_INTERACT_AUTO) ff_interact_cancel(i);
+  if (i->mode == FF_INTERACT_AUTO) i->mode = FF_INTERACT_IDLE;
 }
 
 // Escape with a target in focus, during its key message: SetObjFocus(NULL), ClearDest of both the object and the point
@@ -145,15 +145,29 @@ static void ff_play_escape(FfPlay *p, FfInteraction *i, FfMotion *m) {
   m->has_dest = false;
 }
 
-// A ground click is ControlPlayer run during the mouse message, between world updates: it returns at once while a skill
-// request is outstanding (WndWorldControlPlayer.cpp:76), and otherwise runs ControlGround with the keys as of that
-// message (ff_motion_click), so the next world update already moves; a dropped button stays logically up until it is
-// physically let go
-static void ff_play_ground_click(FfPlay *p, FfInteraction *i, FfMotion *m, FfMotionInput keys, v3 at) {
+// WndWorld.cpp:6989-7001,7112; WndWorldControlPlayer.cpp:76,151-155,313-334,383-402,548-553.
+static void ff_play_click_controls(FfPlay *p, FfInteraction *i, FfMotion *m, FfMotionInput keys, const v3 *free_move) {
   if (p->request_slot >= 0) return;
-  p->cmd_target = -1;
+  if (!m->has_dest && (u32)p->cmd_target < p->count) {
+    const FfPlayMob *object = &p->mobs[p->cmd_target];
+    if (object->serial == p->cmd_serial && ff_play_targetable(object)) ff_motion_set_dest(m, object->pos);
+  }
+  if (keys.ahead || keys.turn || keys.jump) {
+    ff_interact_move_key(i);
+    p->cmd = -1;
+  }
   keys.locked = keys.locked || ff_play_movement_locked(p);
-  i->dropped = !ff_motion_click(m, keys, at);
+  if (free_move) i->dropped = !ff_motion_click(m, keys, *free_move);
+  else {
+    i->dropped = keys.ahead != 0;
+    ff_motion_command(m, keys);
+  }
+  if (!m->has_dest || (free_move && !i->dropped)) p->cmd_target = -1;
+  if (i->dropped && i->mode == FF_INTERACT_LOOT) i->mode = FF_INTERACT_IDLE;
+}
+
+static void ff_play_ground_click(FfPlay *p, FfInteraction *i, FfMotion *m, FfMotionInput keys, v3 at) {
+  ff_play_click_controls(p, i, m, keys, &at);
 }
 
 static void ff_interact_click(FfInteraction *i, FfPlay *p, FfPick hit) {
@@ -179,6 +193,13 @@ static void ff_interact_click(FfInteraction *i, FfPlay *p, FfPick hit) {
   i->mob = p->target = hit.mob;
   i->mob_serial = p->mobs[hit.mob].serial;
   i->hold_at = p->time + .5f;
+}
+
+static void ff_play_resolved_click(FfPlay *p, FfInteraction *i, FfMotion *m, FfMotionInput keys,
+                                   FfPick hit, const v3 *free_move) {
+  p->cmd = p->next_action = -1;
+  ff_interact_click(i, p, hit);
+  ff_play_click_controls(p, i, m, keys, free_move);
 }
 
 static b32 ff_interact_step(FfInteraction *i, FfPlay *p, b32 held, v3 *destination) {
@@ -326,7 +347,8 @@ static b32 ff_play_step(FfPlay *p, FfInteraction *i, FfMotion *m, FfMotionInput 
     walk_to = ff_interact_step(i, p, held, &to);
     control = true;
     if (in.ahead || in.turn || in.jump) {
-      if (i->mode != FF_INTERACT_PRESSED) ff_interact_cancel(i);
+      ff_interact_move_key(i);
+      if (i->mode == FF_INTERACT_LOOT) i->mode = FF_INTERACT_IDLE;
       p->cmd = -1;
       walk_to = false;
     }
@@ -334,7 +356,9 @@ static b32 ff_play_step(FfPlay *p, FfInteraction *i, FfMotion *m, FfMotionInput 
   if (walk_to && (!m->has_dest || m->dest.x != to.x || m->dest.z != to.z)) ff_motion_set_dest(m, to);
   in.locked = in.locked || ff_play_movement_locked(p);
   if (control) {
+    b32 had_dest = m->has_dest;
     ff_motion_command(m, in);
+    if (had_dest && !m->has_dest) p->cmd_target = -1;
   } else {
     m->locked = in.locked;
     if (in.clear) m->has_dest = false;

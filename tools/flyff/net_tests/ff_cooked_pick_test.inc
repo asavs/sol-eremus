@@ -2,6 +2,7 @@
 #include "ecs/ecs_assets/ecs_assets.h"
 #include "ecs/transform/ecs_transform.h"
 #include "flyff/click_dispatch.h"
+#include "flyff/runtime.h"
 
 enum { FT_RAIL, FT_NPC, FT_MOB_BEHIND, FT_MOB_AHEAD, FT_PICK_COUNT };
 
@@ -57,6 +58,28 @@ static void ft_click_cases(FfPickScene scene, FfModelInstance *models, b32 culle
     hit = ff_dispatch_click(&p,&interaction,&motion,keys,&field,&scene,origin,down,FF_CAMERA_FAR);
     test_check_true(hit.kind == FF_CLICK_MOB && p.target == 0 && interaction.mode == FF_INTERACT_PRESSED);
     test_check_true(interaction.mob_serial == mob.serial && !motion.has_dest);
+    FlyffRuntime *s = ALLOC(&temp.allocator,FlyffRuntime);
+    s->field = field;
+    s->play = p;
+    s->interact = interaction;
+    s->motion = motion;
+    s->camera = *scene.camera;
+    s->ecs = scene.ecs;
+    s->assets = scene.assets;
+    s->renderer = scene.renderer;
+    s->focus = mob.pos;
+    s->camera.pos = v3_add(ff_camera_target(s->focus),(v3){0,20,1});
+    const AppInputEvent w = {.type=INPUT_EVENT_KEYDOWN,.key={KEY_W}}, up = {.type=INPUT_EVENT_KEYUP,.key={KEY_W}},
+                        click = {.type=INPUT_EVENT_KEYDOWN,.key={MOUSE_LEFT}}, release = {.type=INPUT_EVENT_KEYUP,.key={MOUSE_LEFT}};
+    AppMemory memory = {.canvas_width=1024,.canvas_height=768,
+                        .input_events={.mouse_x=512,.mouse_y=384,.len=3,.events={w,up,click}}};
+    input_update(&s->input,&memory.input_events,0);
+    ff_world_frame_inputs(s,&memory,false);
+    test_check_true(s->interact.mode == FF_INTERACT_AUTO && s->interact.mob_serial == mob.serial);
+    memory.input_events = (AppInputEvents){.mouse_x=512,.mouse_y=384,.len=4,.events={release,click,w,up}};
+    input_update(&s->input,&memory.input_events,.016f);
+    ff_world_frame_inputs(s,&memory,false);
+    test_check_true(s->interact.mode != FF_INTERACT_AUTO && s->play.target == 0);
   }
   p.count = 0;
   field.slots[0].spawned = 1;
@@ -89,6 +112,33 @@ static void ft_click_cases(FfPickScene scene, FfModelInstance *models, b32 culle
   tctx_temp_allocator_end(temp);
 }
 
+static FfPickScene ft_pick_scene_open(AppMemory *memory) {
+  FfPickScene scene = {.ecs=ecs_world_create()};
+  ecs_resource_set_ref(scene.ecs,AppMemory,memory);
+  ecs_assets_init(scene.ecs,NULL);
+  ecs_transform_init(scene.ecs,NULL);
+  ecs_renderer_init(scene.ecs,&(RendererInitDesc){.sample_count=1,.pool_growth_mode=1,
+      .output_target=test_ctx()->gfx.rt,.output_width=memory->canvas_width,.output_height=memory->canvas_height});
+  scene.assets = ecs_resource_get_mut(scene.ecs,AssetSystem);
+  scene.renderer = ecs_resource_get_mut(scene.ecs,RendererState);
+  return scene;
+}
+
+static void ft_pick_scene_close(FfPickScene scene) {
+  ecs_world_destroy(scene.ecs);
+  renderer_destroy(scene.renderer);
+  asset_system_destroy(scene.assets);
+}
+
+static void ft_pick_scene_load(FfPickScene scene) {
+  if (is_main_thread()) {
+    ecs_transform_schedule(scene.ecs);
+    ecs_renderer_schedule(scene.ecs);
+  }
+  lane_sync();
+  test_ecs_flush(scene.ecs,1.f/60);
+}
+
 void test_ff_ground_cooked_dispatch(void) {
   local_shared FfPickScene scene;
   local_shared FfModelInstance *models;
@@ -96,14 +146,7 @@ void test_ff_ground_cooked_dispatch(void) {
   const aabb face_box = {.min={-2,.5f,-2}, .max={2,1.5f,2}};
   AppMemory memory = {.canvas_width=test_ctx()->gfx.width,.canvas_height=test_ctx()->gfx.height};
   if (is_main_thread()) {
-    scene.ecs = ecs_world_create();
-    ecs_resource_set_ref(scene.ecs,AppMemory,&memory);
-    ecs_assets_init(scene.ecs,NULL);
-    ecs_transform_init(scene.ecs,NULL);
-    ecs_renderer_init(scene.ecs,&(RendererInitDesc){.sample_count=1,.pool_growth_mode=1,
-        .output_target=test_ctx()->gfx.rt,.output_width=memory.canvas_width,.output_height=memory.canvas_height});
-    scene.assets = ecs_resource_get_mut(scene.ecs,AssetSystem);
-    scene.renderer = ecs_resource_get_mut(scene.ecs,RendererState);
+    scene = ft_pick_scene_open(&memory);
     models = ALLOC_ARRAY(&scene.assets->allocator,FfModelInstance,FT_PICK_COUNT);
     ready = stop = false;
     for (u32 i=0; i<FT_PICK_COUNT; ++i) {
@@ -118,12 +161,7 @@ void test_ff_ground_cooked_dispatch(void) {
   lane_sync();
   u64 start = os_time_now();
   while (!stop) {
-    if (is_main_thread()) {
-      ecs_transform_schedule(scene.ecs);
-      ecs_renderer_schedule(scene.ecs);
-    }
-    lane_sync();
-    test_ecs_flush(scene.ecs,1.f/60);
+    ft_pick_scene_load(scene);
     if (is_main_thread()) {
       ready = true;
       for (u32 i=0; i<FT_PICK_COUNT; ++i) {
@@ -171,10 +209,9 @@ void test_ff_ground_cooked_dispatch(void) {
   if (is_main_thread()) {
     for (u32 i=0; i<FT_PICK_COUNT; ++i) ff_model_release(scene.ecs,scene.assets,&models[i]);
     ALLOC_FREE(&scene.assets->allocator,models);
-    ecs_world_destroy(scene.ecs);
-    renderer_destroy(scene.renderer);
-    asset_system_destroy(scene.assets);
+    ft_pick_scene_close(scene);
   }
   lane_sync();
 }
+#include "ff_stage_mover_test.inc"
 #endif

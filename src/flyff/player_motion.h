@@ -26,6 +26,7 @@ typedef struct {
   b32 walk, has_dest, dest_x, dest_z, died, jump_latch, locked, blocked;
   // the walk key as the last ControlGround pass read it (s_bWalk2, WndWorldControlPlayer.cpp:526-544)
   b32 walk_key;
+  u32 walk_count;
 } FfMotion;
 
 // One ControlGround pass: ahead and turn already resolved W-over-S and A-over-D, walk the walk key's level and clear a
@@ -132,6 +133,7 @@ static void ff_motion_command(FfMotion *m, FfMotionInput in) {
   // the walk key toggles OBJMSG_MODE_WALK/RUN on its down edge as this pass sees it, and the accepted message clears
   // the destination (WndWorldControlPlayer.cpp:526-553; ActionMoverMsg.cpp:1032-1043)
   if (in.walk && !m->walk_key) {
+    ++m->walk_count;
     m->walk = !m->walk;
     m->has_dest = false;
   }

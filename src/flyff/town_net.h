@@ -6,7 +6,7 @@
 #include "ecs/ecs.h"
 #include "netcode/netcode.h"
 
-#define FF_TOWN_PROTOCOL 0x46465458u
+#define FF_TOWN_PROTOCOL 0x4646545au
 #define FF_TOWN_PORT 4470
 #define FF_TOWN_PLAYERS 16
 #define FF_TOWN_BAG 42      // FF_INVENTORY_MAX
@@ -281,13 +281,14 @@ typedef struct FfBody {
 
 // FfInput.keys: the levels ControlGround reads each pass (WndWorldControlPlayer.cpp:383-553), the pass's ClearDest,
 // the held attack (button or auto-attack) a basic swing's end reads (ActionMoverState.cpp:802-831), and whether the
-// mover still has a destination
+// mover still has a destination. WALK_POLL marks the newest counted X command on its input tick: the periodic poll
+// follows the world step (WndWorld.cpp:8500,8535-8537); the button-message command precedes it (:7112).
 enum {
   FF_KEY_AHEAD = 1u << 0,
   FF_KEY_BACK = 1u << 1,
   FF_KEY_LEFT = 1u << 2,
   FF_KEY_RIGHT = 1u << 3,
-  FF_KEY_WALK = 1u << 4,
+  FF_KEY_WALK_POLL = 1u << 4,
   FF_KEY_JUMP = 1u << 5,
   FF_KEY_CLEAR = 1u << 6,
   FF_KEY_LOCKED = 1u << 7,
@@ -305,6 +306,7 @@ typedef struct FfInput {
   NET_F(.max = 1024) u32 keys; // FF_KEY_*; overflow clamps to the unused bit, no key down
   NET_F(.max = 32768) v3 dest; // bounds the whole Madrigal play space (FF_TOWN_SPACE)
   u32 click;
+  u32 walk_count;
   NET_F(.max = 1) NetInputEvent action;
   u32 seq; // the request's sequence number; the server takes each one once
   NET_F(.max = 32) u32 op; // overflow clamps to FF_REQ_COUNT, never a valid operation
@@ -319,7 +321,6 @@ enum {
   FF_STRIDE_DEST_Z = 1u << 3,
   FF_STRIDE_LATCH = 1u << 4,
   FF_STRIDE_LOCKED = 1u << 5,
-  FF_STRIDE_WALK_KEY = 1u << 6,
   FF_STRIDE_SWING = 1u << 7,
   FF_STRIDE_SWING_END = 1u << 8,
   FF_STRIDE_SWING_SKILL = 1u << 9,
@@ -337,7 +338,7 @@ typedef struct FfStride {
   NET_F(.smooth = NET_SMOOTH_NONE) f32 angle;
   NET_F(.smooth = NET_SMOOTH_NONE) f32 vy;
   i32 move, jump, turn, ground;
-  u32 flags, click;
+  u32 flags, click, walk_count;
   u32 clip;
   NET_F(.smooth = NET_SMOOTH_NONE) f32 old;
   NET_F(.smooth = NET_SMOOTH_NONE) f32 frame;
