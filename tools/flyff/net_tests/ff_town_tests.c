@@ -12119,12 +12119,12 @@ void test_ff_town_saint_morning_wing(void) {
 // worldmng.cpp:627-657). Dead at the oracle's (8616.557, 100, 3553.701) it stands at Saint Morning's Lodestar (8470.578,
 // 100, 3635.788); dead by the Flaris Aibatts at (6925, 96.45, 2960), at Flaris's (6968.385, 100, 3328.863); dead at
 // (7900, 100, 2300), nearer Flaris's Lodestar but inside a revival rect keyed "saintmorning", at Saint Morning's.
+// Each death is one landed Small Aibatt ATK1 at one hit point.
 // WdMadrigal.rgn's five RA_SAFETY rects around the town are ff_town_safe's, CRect's left and top inside
 void test_ff_town_saint_morning_lodestar(void) {
   local_shared FtSim *s;
-  local_shared u32 slot, seq;
+  local_shared u32 seq;
   local_shared i64 xp;
-  local_shared NetTick died;
   static const struct { v3 at, lodestar; } deaths[3] = {
     {{8616.557f, 100.0f, -3553.701f}, {8470.578f, 100.0f, -3635.788f}},
     {{6925.0f, 96.45f, -2960.0f}, {6968.385f, 100.0f, -3328.863f}},
@@ -12148,13 +12148,13 @@ void test_ff_town_saint_morning_lodestar(void) {
       v3 p = ff_town_revival_at(deaths[n].at);
       test_check_true(m_absf(p.x - deaths[n].lodestar.x) < 0.01f && m_absf(p.z - deaths[n].lodestar.z) < 0.01f);
     }
-    s = fm_create(NULL, 1);
+    s = ft_create(NULL);
     ft_client_open(s, 0, 3911u, 0x3911ull);
   }
   lane_sync();
   ft_run(s, 120);
   for (u32 n = 0; n < 3; ++n) {
-    // setup: level 15 with full pools by a resting Aibatt, which kills it from one hit point
+    // setup: level 15 with full pools, then one hit point by the Aibatts
     if (is_main_thread()) {
       EcsEntity e = ft_avatar(s, 0);
       FfCharacter *c = ecs_component_get_mut(s->sw, e, FfCharacter);
@@ -12163,16 +12163,13 @@ void test_ff_town_saint_morning_lodestar(void) {
       ff_town_pools(c, g, FT_SERVER(s, 0, FfGear), FT_SERVER(s, 0, FfBuffs));
       test_check_true(c->max_hp == 265 && g->mp == 71 && g->fp == 40);
       ecs_component_get_mut(s->sw, e, FfAvatar)->guard_until = 0;
-      slot = fm_face(s, 0);
+      c->hp = 1;
     }
     lane_sync();
-    fm_anger(s, 0, slot);
-    if (is_main_thread()) ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfCharacter)->hp = 1;
-    lane_sync();
-    died = fm_until_dead(s, 0, 2400);
+    test_check_true(fj_strike(s, 0, 0, 0x2904u) >= 1);
     // setup: the body where the oracle died, and the recovery clock held so the revival's own pools are read
     if (is_main_thread()) {
-      test_check_true(died && FT_SERVER(s, 0, FfCharacter)->hp == 0);
+      test_check_true(FT_SERVER(s, 0, FfCharacter)->hp == 0 && FT_SERVER(s, 0, FfAvatar)->deaths == n + 1);
       EcsEntity e = ft_avatar(s, 0);
       ecs_component_get_mut(s->sw, e, FfBody)->pos = deaths[n].at;
       ecs_component_get_mut(s->sw, e, FfAvatar)->recovery_at = 1000000;
@@ -12252,11 +12249,12 @@ hz_internal void fv_wing(FtSim *s, u32 item, v3 land) {
 }
 
 // the chain's gates (level 15, job Vagrant, the stage before), each stage's objective and reward, the instructor's
-// ChangeJob + InitStat after the TRN3 hand-in, what the job changes, a refused repeat, and a server restart
+// ChangeJob + InitStat after the TRN3 hand-in, what the job changes, a refused repeat, and a server restart. Kills go
+// through fo_kill: no mob lands a hit on the collector, and a group killed out waits for its respawn
 hz_internal void fv_first_job(const FvChain *v) {
   local_shared FtSim *s;
   local_shared u32 q[4], helmet, other, weapon, label, blink;
-  local_shared i32 kill, stone, last, points;
+  local_shared i32 kill, stone, last, points, before;
   local_shared i32 kept[4];
   local_shared b32 ready;
   if (is_main_thread()) {
@@ -12321,9 +12319,9 @@ hz_internal void fv_first_job(const FvChain *v) {
   test_check_true(fj_quest(s, 0, FF_REQ_QUEST_BEGIN, v->npc[0], q[0]) == 0);
   if (is_main_thread()) test_check_true(fj_state(ft_log(s, 0), q[0]) == 0);
   lane_sync();
-  for (u32 n = 0; n < 9; ++n) fj_kill(s, 0, kill);
+  for (u32 n = 0; n < 9; ++n) fo_kill(s, 0, kill, blink, &before);
   test_check_true(fj_quest(s, 0, FF_REQ_QUEST_END, v->npc[0], q[0]) == FF_TID_QUEST_CONDITION);
-  fj_kill(s, 0, kill);
+  fo_kill(s, 0, kill, blink, &before);
   test_check_true(fj_quest(s, 0, FF_REQ_QUEST_END, v->npc[0], q[0]) == 0);
   if (is_main_thread()) {
     const FfPurse *u = FT_SERVER(s, 0, FfPurse);
@@ -12332,9 +12330,9 @@ hz_internal void fv_first_job(const FvChain *v) {
   lane_sync();
   // TRN1: each Small Aibatt kill drops a Twinklestone (QuestItem at 3e9 of 3e9); the end NPC takes ten
   test_check_true(fj_quest(s, 0, FF_REQ_QUEST_BEGIN, v->npc[0], q[1]) == 0);
-  for (u32 n = 0; n < 9; ++n) fj_kill(s, 0, stone);
+  for (u32 n = 0; n < 9; ++n) fo_kill(s, 0, stone, blink, &before);
   test_check_true(fj_quest(s, 0, FF_REQ_QUEST_END, v->npc[1], q[1]) == FF_TID_QUEST_CONDITION);
-  fj_kill(s, 0, stone);
+  fo_kill(s, 0, stone, blink, &before);
   if (is_main_thread()) test_check_true(ft_bag_count(FT_SERVER(s, 0, FfPurse), ff_item_id("II_GEN_GEM_GEM_TWINKLESTONE")) == 10);
   lane_sync();
   test_check_true(fj_quest(s, 0, FF_REQ_QUEST_END, v->npc[1], q[1]) == 0);
@@ -12367,7 +12365,7 @@ hz_internal void fv_first_job(const FvChain *v) {
   test_check_true(fj_quest(s, 0, FF_REQ_QUEST_BEGIN, v->npc[2], q[3]) == 0);
   fv_wing(s, ff_item_id(v->wing), v->land);
   test_check_true(fj_quest(s, 0, FF_REQ_QUEST_END, v->npc[3], q[3]) == FF_TID_QUEST_CONDITION);
-  if (v->real_last) fj_kill(s, 0, last);
+  if (v->real_last) fo_kill(s, 0, last, label, &before);
   else if (is_main_thread()) fv_seed_kills(s, q[3], 1);
   lane_sync();
   // setup: the label taken out, which SetEndCondItem needs
