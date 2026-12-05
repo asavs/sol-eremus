@@ -23,6 +23,7 @@
 #include "flyff/media.h"
 #include "flyff/play_hud.h"
 #include "flyff/town_hud.h"
+#include "ff_world_message_tests.inc"
 #endif
 
 // An authored render primitive in each drawn model, including its world transform and cull state.
@@ -151,6 +152,7 @@ void test_ff_ground_pick_pose(void) {
 }
 
 #include "ff_cooked_pick_test.inc"
+#include "ff_interaction_message_tests.inc"
 
 #define FT_MAX 10
 #define FT_PACKETS 8192

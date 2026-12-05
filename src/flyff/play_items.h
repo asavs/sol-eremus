@@ -591,6 +591,37 @@ static u32 ff_item_ui_presses(const AppInputEvents *events) {
   return MAX(keys, touches);
 }
 
+static void ff_item_shortcut(FfItemUi *u, FfPlay *p, u32 key) {
+  if (key < KEY_F1 || key > KEY_F9 || !u->taskbar[key - KEY_F1]) return;
+  i32 slot = ff_items_find(&u->items.bag, u->taskbar[key - KEY_F1]);
+  if (slot >= 0) ff_item_ui_use(u, p, slot);
+}
+
+static i32 ff_item_edit_prompt(const FfApplets *a) {
+  if (ff_applet_find_open(a, FF_APP_BANK_PASSWORD, NULL) >= 0) return FF_APP_BANK_PASSWORD;
+  if (ff_applet_find_open(a, FF_APP_CONFIRM_BANK, NULL) >= 0) return FF_APP_CONFIRM_BANK;
+  if (ff_applet_find_open(a, FF_APP_TRADE_GOLD, NULL) >= 0) return FF_APP_TRADE_GOLD;
+  return 0;
+}
+
+static void ff_item_edit_message(FfItemUi *u, FfApplets *a, i32 prompt, u32 key, u32 cp) {
+  if (!prompt || !u->typing) return;
+  b32 password = prompt == FF_APP_BANK_PASSWORD, pin = prompt == FF_APP_CONFIRM_BANK;
+  char *text = password ? u->pin[u->pin_field] : pin ? u->entry : u->gold;
+  i32 n = (i32)cstr_len(text), cap = password || pin ? (i32)sizeof u->entry - 1 : 10;
+  if (cp && n < cap && (password || pin ? cp >= 0x20 && cp <= 0x7e : cp >= '0' && cp <= '9')) {
+    text[n] = (char)cp;
+    text[n + 1] = 0;
+  }
+  if (key == KEY_BACKSPACE && n) text[n - 1] = 0;
+  if (key == KEY_ENTER)
+    password ? ff_item_ui_password_ok(u, a) : pin ? ff_item_ui_confirm_bank(u, a) : ff_item_ui_gold_ok(u, a);
+  else if (key == KEY_ESCAPE) {
+    u->typing = false;
+    ff_applets_close(a, prompt);
+  }
+}
+
 // returns true when the input belonged to the item windows
 // held: an editor held the keyboard as the frame began (ff_item_ui_frame), so no item shortcut fires this frame
 static b32 ff_item_ui_input(FfItemUi *u, FfApplets *a, FfPlay *p, FfPlayHud *hud, const InputSystem *in, f32 w, f32 h,
@@ -611,9 +642,7 @@ static b32 ff_item_ui_input(FfItemUi *u, FfApplets *a, FfPlay *p, FfPlayHud *hud
     if (!u->taskbar[i]) continue;
     hud->item_slots |= 1u << i;
     if (!in->buttons[KEY_F1 + i].pressed_this_frame || held || u->typing || a->typing) continue;
-    // a taskbar item shortcut is SendDoUseItem on the first bag stack of that item
-    i32 slot = ff_items_find(&u->items.bag, u->taskbar[i]);
-    if (slot >= 0) ff_item_ui_use(u, p, slot);
+    ff_item_shortcut(u, p, KEY_F1 + i);
   }
   if (ff_applet_find_open(a, FF_APP_SHOP, NULL) < 0) {
     u->shop_npc = -1;
@@ -626,26 +655,12 @@ static b32 ff_item_ui_input(FfItemUi *u, FfApplets *a, FfPlay *p, FfPlayHud *hud
   // the server's close goes the way a move's does (ff_town_client_bank), retried until the queue takes it
   if (u->bank_shown && !shown && u->bank_open) u->bank_closing = true, ff_applets_close(a, FF_APP_TRADE_GOLD);
   u->bank_shown = shown;
-  b32 password = ff_applet_find_open(a, FF_APP_BANK_PASSWORD, NULL) >= 0;
-  b32 pin = !password && ff_applet_find_open(a, FF_APP_CONFIRM_BANK, NULL) >= 0;
-  i32 prompt = password ? FF_APP_BANK_PASSWORD : pin ? FF_APP_CONFIRM_BANK : FF_APP_TRADE_GOLD;
-  if (!password && !pin && ff_applet_find_open(a, FF_APP_TRADE_GOLD, NULL) < 0) u->typing = false;
+  i32 prompt = ff_item_edit_prompt(a);
+  if (!prompt) u->typing = false;
   if (u->typing) {
-    // a PIN field keeps what was typed, so too long or not digits is refused on OK rather than trimmed into a PIN
-    char *text = password ? u->pin[u->pin_field] : pin ? u->entry : u->gold;
-    i32 n = (i32)cstr_len(text), cap = password || pin ? (i32)sizeof u->entry - 1 : 10;
-    for (u32 i = 0; i < in->chars_len; ++i) {
-      u32 cp = in->chars[i];
-      if (n < cap && (password || pin ? cp >= 0x20 && cp <= 0x7e : cp >= '0' && cp <= '9')) text[n++] = (char)cp;
-    }
-    if (in->buttons[KEY_BACKSPACE].pressed_this_frame && n > 0) --n;
-    text[n] = 0;
-    if (in->buttons[KEY_ENTER].pressed_this_frame)
-      password ? ff_item_ui_password_ok(u, a) : pin ? ff_item_ui_confirm_bank(u, a) : ff_item_ui_gold_ok(u, a);
-    else if (in->buttons[KEY_ESCAPE].pressed_this_frame) {
-      u->typing = false;
-      ff_applets_close(a, prompt);
-    }
+    for (u32 i = 0; i < in->chars_len; ++i) ff_item_edit_message(u, a, prompt, KEY_MAX, in->chars[i]);
+    for (u32 key = 0; key < KEY_MAX && u->typing; ++key)
+      if (in->buttons[key].pressed_this_frame) ff_item_edit_message(u, a, prompt, key, 0);
   }
   f32 x = in->mouse_pos.x, y = in->mouse_pos.y;
   i32 top = ff_item_top_id(a, x, y);
@@ -720,6 +735,7 @@ static b32 ff_item_ui_input(FfItemUi *u, FfApplets *a, FfPlay *p, FfPlayHud *hud
 static void ff_item_ui_frame(FfItemUi *u, FfApplets *a, FfPlay *p, FfPlayHud *hud, const FfAppletView *view,
                              const InputSystem *in, f32 w, f32 h, f32 dt, u32 presses, b32 items, b32 blocked,
                              b32 guide_over, b32 held) {
+  if (a->chat_return) return;
   b32 keys = !held && !ff_item_ui_holds_keys(u, a);
   if (items) ff_item_ui_input(u, a, p, hud, in, w, h, dt, presses, !keys);
   keys = keys && !ff_item_ui_holds_keys(u, a);

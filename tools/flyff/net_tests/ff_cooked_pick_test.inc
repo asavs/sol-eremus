@@ -2,6 +2,7 @@
 #include "ecs/ecs_assets/ecs_assets.h"
 #include "ecs/transform/ecs_transform.h"
 #include "flyff/click_dispatch.h"
+#include "flyff/runtime.h"
 
 enum { FT_RAIL, FT_NPC, FT_MOB_BEHIND, FT_MOB_AHEAD, FT_PICK_COUNT };
 
@@ -57,6 +58,28 @@ static void ft_click_cases(FfPickScene scene, FfModelInstance *models, b32 culle
     hit = ff_dispatch_click(&p,&interaction,&motion,keys,&field,&scene,origin,down,FF_CAMERA_FAR);
     test_check_true(hit.kind == FF_CLICK_MOB && p.target == 0 && interaction.mode == FF_INTERACT_PRESSED);
     test_check_true(interaction.mob_serial == mob.serial && !motion.has_dest);
+    FlyffRuntime *s = ALLOC(&temp.allocator,FlyffRuntime);
+    s->field = field;
+    s->play = p;
+    s->interact = interaction;
+    s->motion = motion;
+    s->camera = *scene.camera;
+    s->ecs = scene.ecs;
+    s->assets = scene.assets;
+    s->renderer = scene.renderer;
+    s->focus = mob.pos;
+    s->camera.pos = v3_add(ff_camera_target(s->focus),(v3){0,20,1});
+    const AppInputEvent w = {.type=INPUT_EVENT_KEYDOWN,.key={KEY_W}}, up = {.type=INPUT_EVENT_KEYUP,.key={KEY_W}},
+                        click = {.type=INPUT_EVENT_KEYDOWN,.key={MOUSE_LEFT}}, release = {.type=INPUT_EVENT_KEYUP,.key={MOUSE_LEFT}};
+    AppMemory memory = {.canvas_width=1024,.canvas_height=768,
+                        .input_events={.mouse_x=512,.mouse_y=384,.len=3,.events={w,up,click}}};
+    input_update(&s->input,&memory.input_events,0);
+    ff_world_frame_inputs(s,&memory,false);
+    test_check_true(s->interact.mode == FF_INTERACT_AUTO && s->interact.mob_serial == mob.serial);
+    memory.input_events = (AppInputEvents){.mouse_x=512,.mouse_y=384,.len=4,.events={release,click,w,up}};
+    input_update(&s->input,&memory.input_events,.016f);
+    ff_world_frame_inputs(s,&memory,false);
+    test_check_true(s->interact.mode != FF_INTERACT_AUTO && s->play.target == 0);
   }
   p.count = 0;
   field.slots[0].spawned = 1;

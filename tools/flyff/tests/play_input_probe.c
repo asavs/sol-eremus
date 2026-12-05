@@ -1,28 +1,18 @@
 #include <stdio.h>
-#include "lib/hzmath.h"
+#include "engine/input.h"
 #include "player_motion.h"
-
-// the host's input types, field for field where play_input.h reads them (hz/src/engine/input.h)
-enum { KEY_W, KEY_S, MOUSE_RIGHT, MOUSE_LEFT, KEY_MAX };
-enum { INPUT_EVENT_KEYDOWN, INPUT_EVENT_KEYUP, INPUT_EVENT_SCROLL };
-typedef struct {
-  u32 type;
-  union {
-    struct { u32 type; } key;
-    struct { f32 delta_x, delta_y; } scroll;
-  };
-} AppInputEvent;
-typedef struct {
-  b32 focus_lost;
-  u32 len;
-  AppInputEvent events[20];
-} AppInputEvents;
-typedef struct { b32 is_pressed, pressed_this_frame, released_this_frame; } AppButton;
-typedef struct {
-  struct { f32 x, y; } mouse_delta;
-  AppButton buttons[KEY_MAX];
-} InputSystem;
 #include "play_input.h"
+
+static b32 probe_keys(FfKeys *k, const AppInputEvents *events) {
+  b32 w_at_click = false;
+  ff_keys_begin(k, events);
+  for (u32 n = 0; n < events->len; ++n) {
+    const AppInputEvent *e = &events->events[n];
+    ff_keys_message(k, e, true);
+    if (e->type == INPUT_EVENT_KEYDOWN && e->key.type == MOUSE_LEFT) w_at_click = k->down[KEY_W];
+  }
+  return w_at_click;
+}
 
 static b32 height(void *context, f32 x, f32 z, f32 *y) {
   *y = 0;
@@ -52,7 +42,7 @@ static void frame(CString name, b32 w_held, const AppInputEvent *events, u32 cou
   }
   in.buttons[KEY_W].is_pressed |= w_held;
   FfKeys keys = {.down = {[KEY_W] = w_held}};
-  ff_keys_update(&keys, &batch);
+  probe_keys(&keys, &batch);
   b32 dragging = ff_camera_messages(&cam, &in, &batch, &keys);
   b32 wasd = keys.down[KEY_W] || keys.down[KEY_S];
   for (u32 step = 0; step < 10; ++step) {
@@ -65,11 +55,11 @@ static void frame(CString name, b32 w_held, const AppInputEvent *events, u32 cou
 // W's level after each of a run of draws: the steps after a draw read it, and so does the next draw with no messages
 static void levels(CString name, b32 lose_focus) {
   const AppInputEvent down = {.type = INPUT_EVENT_KEYDOWN, .key = {KEY_W}}, up = {.type = INPUT_EVENT_KEYUP, .key = {KEY_W}};
-  AppInputEvents draws[4] = {{.len = 1, .events = {down}}, {.len = 2, .events = {up, down}}, {0}, {.focus_lost = lose_focus}};
+  AppInputEvents draws[4] = {{.len = 1, .events = {down}}, {.len = 2, .events = {up, down}}, {.len = 0}, {.focus_lost = lose_focus}};
   FfKeys keys = {0};
   printf("%s", name);
   for (u32 i = 0; i < 4; ++i) {
-    ff_keys_update(&keys, &draws[i]);
+    probe_keys(&keys, &draws[i]);
     printf(" %d", keys.down[KEY_W] ? 1 : 0);
   }
   printf("\n");
@@ -77,12 +67,11 @@ static void levels(CString name, b32 lose_focus) {
 
 // W down and a focus loss in one draw, then a draw with no messages: W's level after each
 static void focus_batch(void) {
-  AppInputEvents draws[2] = {{.focus_lost = true, .len = 1, .events = {{.type = INPUT_EVENT_KEYDOWN, .key = {KEY_W}}}},
-                             {0}};
+  AppInputEvents draws[2] = {{.focus_lost = true, .len = 1, .events = {{.type = INPUT_EVENT_KEYDOWN, .key = {KEY_W}}}}};
   FfKeys keys = {0};
   printf("focus_batch");
   for (u32 i = 0; i < 2; ++i) {
-    ff_keys_update(&keys, &draws[i]);
+    probe_keys(&keys, &draws[i]);
     printf(" %d", keys.down[KEY_W] ? 1 : 0);
   }
   printf("\n");
@@ -113,12 +102,9 @@ static void click_levels(void) {
   AppInputEvents held = {.len = 1, .events = {w_down}}, up_first = {.len = 2, .events = {w_up, l_down}},
                  click_first = {.len = 2, .events = {l_down, w_up}};
   FfKeys a = {0}, b = {0};
-  ff_keys_update(&a, &held);
-  ff_keys_update(&a, &up_first);
-  ff_keys_update(&b, &held);
-  ff_keys_update(&b, &click_first);
-  printf("click_w_level %d %d\n", ff_key_at(&a, &up_first, KEY_W, ff_key_down_message(&up_first, MOUSE_LEFT)) ? 1 : 0,
-         ff_key_at(&b, &click_first, KEY_W, ff_key_down_message(&click_first, MOUSE_LEFT)) ? 1 : 0);
+  probe_keys(&a, &held);
+  probe_keys(&b, &held);
+  printf("click_w_level %d %d\n", probe_keys(&a, &up_first) ? 1 : 0, probe_keys(&b, &click_first) ? 1 : 0);
 }
 
 int main(void) {

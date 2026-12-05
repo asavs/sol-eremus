@@ -143,4 +143,10 @@ void test_app_register(void) {
   REGISTER_TEST_MULTICORE(test_ff_town_world_quest_items);
   REGISTER_TEST_MULTICORE(test_ff_town_item_row_rates);
   REGISTER_TEST_MULTICORE(test_ff_town_reversed_box_prediction);
+  REGISTER_TEST(test_ff_world_message_order);
+  REGISTER_TEST(test_ff_camera_rmb_repress);
+  REGISTER_TEST(test_ff_ui_chat_motion);
+  REGISTER_TEST(test_ff_ui_window_keys);
+  REGISTER_TEST_MULTICORE(test_ff_target_click_controls);
+  REGISTER_TEST_MULTICORE(test_ff_move_key_keeps_next_target);
 }

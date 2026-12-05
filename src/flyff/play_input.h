@@ -11,49 +11,82 @@
 // down again in the same frame (Kaigen wiki/engine/input.md:112-118), so the levels are folded from the ordered
 // messages instead. A focus loss, whose releases the host synthesizes without messages, wins over the draw's messages
 // and drops every level, as v15 clears the movement keys of an inactive window (WndWorldControlPlayer.cpp:138-149;
-// Kaigen wiki/engine/input.md:112-121). was holds the levels before this frame's messages
+// Kaigen wiki/engine/input.md:112-121).
+typedef enum { FF_KEY_WORLD, FF_KEY_CHAT, FF_KEY_EDITOR, FF_KEY_MODAL, FF_KEY_CHAT_FRAME } FfKeyOwner;
+
 typedef struct {
-  b32 down[KEY_MAX], was[KEY_MAX];
+  b32 down[KEY_MAX], pressed[KEY_MAX], released[KEY_MAX];
+  b32 focus_lost, rmb_held_during;
 } FfKeys;
 
-static void ff_keys_update(FfKeys *k, const AppInputEvents *events) {
-  for (u32 key = 0; key < KEY_MAX; ++key) k->was[key] = k->down[key];
-  for (u32 i = 0; i < events->len; ++i) {
-    const AppInputEvent *e = &events->events[i];
-    if ((e->type == INPUT_EVENT_KEYDOWN || e->type == INPUT_EVENT_KEYUP) && e->key.type < KEY_MAX)
-      k->down[e->key.type] = e->type == INPUT_EVENT_KEYDOWN;
+static b32 ff_pointer_key(u32 key) {
+  return key == MOUSE_LEFT || key == MOUSE_RIGHT || key == MOUSE_MIDDLE || key == MOUSE_4 || key == MOUSE_5;
+}
+
+// The edit filter exempts Escape and F1–F9; a modal returns before the world sees the message (Neuz.cpp:1301–16,1335–90).
+static b32 ff_world_key(FfKeyOwner owner, u32 key) {
+  if (owner == FF_KEY_MODAL) return false;
+  return owner == FF_KEY_WORLD || owner == FF_KEY_CHAT_FRAME || ff_pointer_key(key) ||
+         key == KEY_ESCAPE || (key >= KEY_F1 && key <= KEY_F9);
+}
+
+static void ff_keys_capture(FfKeys *k, FfKeyOwner owner) {
+  if (owner == FF_KEY_WORLD) return;
+  if (owner == FF_KEY_CHAT_FRAME) {
+    // ControlGround clears movement for the focused chat frame even without an active edit (WndWorldControlPlayer.cpp:138–49).
+    k->down[KEY_W] = k->down[KEY_A] = k->down[KEY_S] = k->down[KEY_D] = k->down[KEY_Q] = k->down[KEY_E] = false;
+    return;
   }
-  if (events->focus_lost)
-    for (u32 key = 0; key < KEY_MAX; ++key) k->down[key] = false;
+  for (u32 key = 0; key < KEY_MAX; ++key)
+    if (!ff_world_key(owner, key)) k->down[key] = false;
+  if (owner == FF_KEY_MODAL) k->rmb_held_during = false;
 }
 
-// a key's level as the frame's message at index at found it, after the messages before it
-static b32 ff_key_at(const FfKeys *k, const AppInputEvents *events, u32 key, u32 at) {
-  b32 level = k->was[key];
-  for (u32 i = 0; i < at && i < events->len; ++i) {
-    const AppInputEvent *e = &events->events[i];
-    if ((e->type == INPUT_EVENT_KEYDOWN || e->type == INPUT_EVENT_KEYUP) && e->key.type == key)
-      level = e->type == INPUT_EVENT_KEYDOWN;
+static void ff_keys_begin(FfKeys *k, const AppInputEvents *events) {
+  k->focus_lost = events->focus_lost;
+  for (u32 key = 0; key < KEY_MAX; ++key) {
+    if (k->focus_lost) k->down[key] = false;
+    k->pressed[key] = k->released[key] = false;
   }
-  return level;
+  k->rmb_held_during = k->down[MOUSE_RIGHT];
 }
 
-// the index of the frame's last down message for key, or the message count when there is none
-static u32 ff_key_down_message(const AppInputEvents *events, u32 key) {
-  u32 at = events->len;
-  for (u32 i = 0; i < events->len; ++i)
-    if (events->events[i].type == INPUT_EVENT_KEYDOWN && events->events[i].key.type == key) at = i;
-  return at;
+static void ff_keys_message(FfKeys *k, const AppInputEvent *e, b32 world_owns) {
+  if (k->focus_lost || (e->type != INPUT_EVENT_KEYDOWN && e->type != INPUT_EVENT_KEYUP)) return;
+  u32 key = e->key.type;
+  if (key >= KEY_MAX) return;
+  if (e->type == INPUT_EVENT_KEYUP) {
+    if (world_owns) k->released[key] = true;
+    k->down[key] = false;
+  } else if (world_owns) {
+    k->pressed[key] |= !k->down[key];
+    k->down[key] = true;
+    if (key == MOUSE_RIGHT) k->rmb_held_during = true;
+  }
 }
 
-// the camera's mouse messages: a right drag the frame held the button for is credited even when the button was let
-// go in it, but only a draw with mouse motion is a drag, since its pitch clamp runs on the motion message alone
-// (WndWorld.cpp:7515-7519, 7539, 7580-7584); each wheel message is one notch by its sign, clamped on its own
-// (WndWorld.cpp:7346-7387, 7549-7584); returns the right button's level after them, which the recentre before each world update reads
-// (WndWorld.cpp:8003-8009)
+static void ff_keys_project(const FfKeys *k, InputSystem *in) {
+  for (u32 key = 0; key < KEY_MAX; ++key) {
+    in->buttons[key].is_pressed = k->down[key];
+    in->buttons[key].pressed_this_frame = k->pressed[key];
+    in->buttons[key].released_this_frame = k->released[key];
+  }
+}
+
+static FfMotionInput ff_world_motion_keys(const FfKeys *k, b32 lock_walk) {
+  return ff_motion_keys(k->down[KEY_W], k->down[KEY_S], k->down[KEY_A], k->down[KEY_D],
+                        k->down[KEY_X] && !lock_walk, k->down[KEY_SPACE]);
+}
+
+// Kaigen reports one mouse delta per draw, not per message. Apply it once if the world held RMB during that draw
+// (WndBase.cpp:1153-1156, 1432-1438; WndWorld.cpp:7515-7519, 7539-7584).
+static b32 ff_camera_dragged(const InputSystem *in, const FfKeys *keys) {
+  return keys->rmb_held_during && (in->mouse_delta.x || in->mouse_delta.y);
+}
+
+// Clamp each wheel message separately (WndWorld.cpp:7346-7387); recenter uses the final RMB level (8003-8009).
 static b32 ff_camera_messages(FfCamera *cam, const InputSystem *in, const AppInputEvents *events, const FfKeys *keys) {
-  if (in->buttons[MOUSE_RIGHT].is_pressed && (in->mouse_delta.x || in->mouse_delta.y))
-    ff_camera_drag(cam, in->mouse_delta.x, in->mouse_delta.y);
+  if (ff_camera_dragged(in, keys)) ff_camera_drag(cam, in->mouse_delta.x, in->mouse_delta.y);
   for (u32 i = 0; i < events->len; ++i) {
     const AppInputEvent *e = &events->events[i];
     if (e->type == INPUT_EVENT_SCROLL && e->scroll.delta_y != 0) ff_camera_wheel(cam, e->scroll.delta_y > 0 ? 1 : -1);

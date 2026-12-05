@@ -1,0 +1,132 @@
+#ifndef FLYFF_UI_KEY_MESSAGES_H
+#define FLYFF_UI_KEY_MESSAGES_H
+
+// The edit's child focus persists in its frame; GetWndEditCtrl clears on frame blur (WndBase.cpp:1675–97; WndEditCtrl.cpp:1300–12).
+static b32 ff_ui_item_edit(const FlyffRuntime *s) {
+  return s->items.typing && s->applets.focus > 0 && s->applets.focus == ff_item_edit_prompt(&s->applets);
+}
+
+// IsOpenModalWnd checks the focused frame's WBS_MODAL (WndBase.cpp:2123–26). KillWindow also captures the stat confirm.
+static FfKeyOwner ff_ui_key_owner(const FlyffRuntime *s) {
+  const FfApplets *a = &s->applets;
+  i32 focus = ff_applet_find_open(a, a->focus, NULL);
+  if (a->chat_return || ff_applet_find_open(a, FF_APP_MESSAGEBOX, NULL) >= 0 ||
+      ff_party_ui_holds(&s->party, &s->seen.said.party) ||
+      ff_applet_find_open(a, ff_build_window("APP_STATE_CONFIRM"), NULL) >= 0 ||
+      (focus >= 0 && ff_applet_windows[focus].modal)) return FF_KEY_MODAL;
+  if (s->hud.confirm_reset || s->play.hp <= 0) return FF_KEY_WORLD;
+  if (ff_ui_item_edit(s)) return FF_KEY_EDITOR;
+  if (a->typing) return FF_KEY_CHAT;
+  return a->focus == 1014 ? FF_KEY_CHAT_FRAME : FF_KEY_WORLD;
+}
+
+// Focus belongs to the clicked frame or its child, never to a window merely under the pointer (WndBase.cpp:953–75).
+static void ff_ui_key_focus(FlyffRuntime *s, f32 x, f32 y, FfKeyOwner owner) {
+  FfApplets *a = &s->applets;
+  i32 top = ff_applet_top(a, x, y);
+  if (a->chat_return) return;
+  if (owner == FF_KEY_MODAL && (top < 0 || ff_applet_windows[top].id != a->focus)) return;
+  if (top >= 0) ff_applet_raise(a, top);
+  a->focus = top >= 0 ? ff_applet_windows[top].id : -1;
+  a->typing = a->focus == 1014 && ff_applet_inside(ff_applet_chat_entry(a, ff_applet_frame(a, top)), x, y);
+  if (a->focus == FF_APP_CONFIRM_BANK && ff_item_hit(a, a->focus, "WIDC_EDIT1", x, y))
+    ff_item_ui_type(&s->items, a);
+  if (a->focus == FF_APP_BANK_PASSWORD) {
+    static const char *const fields[] = {"WIDC_EDIT1", "WIDC_EDIT2", "WIDC_EDIT3"};
+    for (i32 i = s->items.pin_change ? 0 : 1; i < 3; ++i)
+      if (ff_item_hit(a, a->focus, fields[i], x, y)) {
+        s->items.pin_field = i;
+        ff_item_ui_type(&s->items, a);
+      }
+  }
+}
+
+// Dispatch the focused edit/window first, then report whether Neuz forwards this message to CWndWorld.
+static b32 ff_ui_key_message(FlyffRuntime *s, const AppInputEvent *e, f32 w, f32 h) {
+  FfApplets *a = &s->applets;
+  FfKeyOwner owner = ff_ui_key_owner(s);
+  b32 down = e->type == INPUT_EVENT_KEYDOWN, character = e->type == INPUT_EVENT_CHAR;
+  if (!down && !character && e->type != INPUT_EVENT_KEYUP) return owner != FF_KEY_MODAL;
+  u32 key = character ? KEY_MAX : (u32)e->key.type;
+  if (!character && key >= KEY_MAX) return false;
+  if (ff_pointer_key(key)) {
+    if (down && !s->hud.confirm_reset && s->play.hp > 0) {
+      ff_applets_place(a, w, h);
+      ff_ui_key_focus(s, s->input.mouse_pos.x, s->input.mouse_pos.y, owner);
+    }
+    if (down && ff_applets_over(a, &s->input, w, h)) return false;
+    return owner != FF_KEY_MODAL;
+  }
+  b32 pass = !character && ff_world_key(owner, key);
+  if (!down && !character) {
+    if (key >= KEY_A && key <= KEY_Z) a->shortcut_keys &= ~(1u << (key - KEY_A));
+    return pass;
+  }
+  b32 answer = down && (key == KEY_ENTER || key == KEY_ESCAPE);
+  b32 yes = key == KEY_ENTER;
+  if (a->chat_return) {
+    if (character) ff_applet_chat_char(a, e->character.codepoint);
+    else if (yes) {
+      ff_applet_chat_key(a, key);
+      if (ff_applet_find_open(a, a->chat_return, NULL) >= 0) ff_applets_open(a, a->chat_return);
+      a->chat_return = 0;
+    } else if (key != KEY_ESCAPE) ff_applet_chat_key(a, key);
+    return false;
+  }
+  i32 focus = ff_applet_find_open(a, a->focus, NULL);
+  i32 state = ff_applet_find_open(a, ff_build_window("APP_STATE_CONFIRM"), NULL);
+  // An already-open chat temporarily replaces a modal with no active edit (Neuz.cpp:1345–64; WndCommunication.cpp:850–56).
+  if (yes && state < 0 && focus >= 0 && ff_applet_windows[focus].modal && a->focus != FF_APP_TRADE_GOLD &&
+      ff_applet_find_open(a, 1014, NULL) >= 0) {
+    a->chat_return = a->focus;
+    ff_applets_chat_open(a);
+    return false;
+  }
+  if (ff_applet_find_open(a, FF_APP_MESSAGEBOX, NULL) >= 0) {
+    if (answer) ff_applets_close(a, FF_APP_MESSAGEBOX);
+    return false;
+  }
+  if (ff_party_ui_holds(&s->party, &s->seen.said.party)) {
+    if (answer) ff_party_confirm_answer(&s->party.confirm, &s->seen.said.party, &s->asks, yes);
+    return false;
+  }
+  if (s->hud.confirm_reset || s->play.hp <= 0) return !character;
+  if (state >= 0) {
+    if (answer) ff_build_answer(&s->build, a, &s->play, state, yes);
+    return false;
+  }
+  u32 cp = character ? e->character.codepoint : 0;
+  if (ff_ui_item_edit(s)) {
+    ff_item_edit_message(&s->items, a, ff_item_edit_prompt(a), key, cp);
+  } else if (a->typing) {
+    if (character) ff_applet_chat_char(a, cp);
+    else ff_applet_chat_key(a, key);
+  } else if (down && owner != FF_KEY_MODAL) {
+    if (key == KEY_ESCAPE && a->menu) a->menu = 0;
+    else if (key == KEY_ESCAPE && ff_applet_find_open(a, 228, NULL) >= 0) ff_applets_close(a, 228);
+    else if (key == KEY_ENTER) {
+      ff_applets_chat_open(a);
+    } else if (key >= KEY_A && key <= KEY_Z) a->shortcut_keys |= 1u << (key - KEY_A);
+  }
+  // EN_RETURN runs first and the edit returns FALSE (WndEditCtrl.cpp:1690–1701); a modal opened by submit stops forwarding.
+  if (down && yes) return ff_ui_key_owner(s) != FF_KEY_MODAL && owner != FF_KEY_MODAL;
+  if (down && pass && !s->keys.down[key]) ff_item_shortcut(&s->items, &s->play, key);
+  return pass;
+}
+
+// CWndTaskBar::Process reads each hotkey's level once, then clears it (WndTaskBar.cpp:2358–81).
+static void ff_ui_applet_shortcuts(FlyffRuntime *s) {
+  FfKeyOwner owner = ff_ui_key_owner(s);
+  if (!s->keys.focus_lost && (owner == FF_KEY_WORLD || owner == FF_KEY_CHAT_FRAME)) {
+    for (u32 key = KEY_A; key <= KEY_Z; ++key)
+      if (s->applets.shortcut_keys & (1u << (key - KEY_A))) ff_applet_hotkey(&s->applets, key);
+  }
+  s->applets.shortcut_keys = 0;
+}
+
+static void ff_ui_pointer_only(InputSystem *in) {
+  for (u32 key = 0; key < KEY_MAX; ++key)
+    if (!ff_pointer_key(key)) in->buttons[key] = (AppButton){0};
+  in->chars_len = 0;
+}
+#endif
