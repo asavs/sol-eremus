@@ -29,6 +29,18 @@ def _coord(value, label):
     return tuple(_integer(n, 0, 1023, label) for n in value)
 
 
+def selected_tile(selection, coord):
+    """The selection's window holds a tile: within tile_radius of tile, or one of its extra_tiles."""
+    center = _coord(selection["tile"], "tile")
+    radius = _integer(selection["tile_radius"], 0, MAX_RADIUS, "tile_radius")
+    extra = selection.get("extra_tiles", [])
+    if not isinstance(extra, list) or len(extra) > 16:
+        raise ValueError("extra_tiles must be a list of at most 16 tiles")
+    coord = tuple(coord)
+    return max(abs(coord[0] - center[0]), abs(coord[1] - center[1])) <= radius or any(
+        _coord(t, "extra tile") == coord for t in extra)
+
+
 def _vector(row, name, size):
     vec = row.get(name)
     if not isinstance(vec, list) or len(vec) != size:
@@ -140,7 +152,6 @@ def compile_world(pack, selection):
         raise ValueError("worldKey must resolve to exactly one descriptor")
     world = matches[0]
     center = _coord(selection["tile"], "tile")
-    radius = _integer(selection["tile_radius"], 0, MAX_RADIUS, "tile_radius")
     desc = world["descriptor"]
     mpu = _integer(desc["mpu"], 1, 256, "MPU")
     width, depth = desc["size"]
@@ -150,7 +161,7 @@ def compile_world(pack, selection):
         x, z = coord
         if not (x < width and z < depth):
             raise ValueError(f"tile {coord} outside descriptor bounds")
-        if max(abs(x-center[0]), abs(z-center[1])) > radius or item["asset"] is None:
+        if not selected_tile(selection, coord) or item["asset"] is None:
             continue
         if coord in tiles:
             raise ValueError(f"duplicate tile {coord}")

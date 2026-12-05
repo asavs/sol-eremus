@@ -206,12 +206,14 @@ class Authored:
             ),
         )
         table("propMover.txt.txt", "locale", {"strings": {"TEST_NAME": 'Spoke "runner"'}})
-        table("etc.txt.txt", "locale", {"strings": {"IDS_J0": "Wanderer", "IDS_J1": "Sellsword", "IDS_J3": "Helper"}})
+        table("etc.txt.txt", "locale", {"strings": {"IDS_J0": "Wanderer", "IDS_J1": "Sellsword", "IDS_J2": "Tumbler", "IDS_J3": "Helper", "IDS_J4": "Caster"}})
         table("etc.inc", "miscGameplayGroups", {"records": [
             {"values": ["job"]},
             {"values": ["JOB_VAGRANT", "IDS_J0", "JOB_VAGRANT", "JTYPE_BASE"]},
             {"values": ["JOB_MERCENARY", "IDS_J1", "JOB_VAGRANT", "JTYPE_EXPERT"]},
             {"values": ["JOB_ASSIST", "IDS_J3", "JOB_VAGRANT", "JTYPE_EXPERT"]},
+            {"values": ["JOB_ACROBAT", "IDS_J2", "JOB_VAGRANT", "JTYPE_EXPERT"]},
+            {"values": ["JOB_MAGICIAN", "IDS_J4", "JOB_VAGRANT", "JTYPE_EXPERT"]},
         ]})
         table(
             "propMoverEx.inc",
@@ -380,6 +382,8 @@ class Authored:
                            {"dwSkillType": "KT_MAGIC" if magic else "KT_SKILL", "dwUseMotion": motion},
                            {"dwUseMotion": ref("motionSlot", motion, base)}))
         jobs.append([merc] + [3.25] * 16)
+        jobs.append([ref("job", "JOB_ACROBAT", 116)] + [1.75] * 16)
+        jobs.append([ref("job", "JOB_MAGICIAN", 118)] + [0.25] * 16)
         table(
             "propJob.inc",
             "jobs",
@@ -504,7 +508,10 @@ int main(void) {
            ff_spawn_specs[0].rgn_time==43 && ff_spawn_specs[0].seconds==15 &&
            FF_SPAWN_POPULATION==7 && ff_mob_specs[0].gold_max==31 &&
            ff_mob_specs[0].scan==7 && ff_mob_specs[0].berserk_hp==10 && ff_mob_specs[0].berserk_mul==1.5f && ff_mob_specs[0].speed==0.115f && ff_player_spec.speed==0.123f && ff_level_specs[2].xp==179 && ff_level_specs[3].xp==83 && FF_PARTYLEVEL_SPEC_COUNT==10 && ff_partylevel_specs[9].exp==66 && ff_partylevel_specs[1].exp==41 && ff_partylevel_specs[2].point==4 &&
-           ff_job_specs[1].id==114 && FF_JOB_SPEC_COUNT==3 && ff_job_specs[2].id==115 && ff_job_specs[2].hp==3.25f &&
+           ff_job_specs[1].id==114 && FF_JOB_SPEC_COUNT==5 && ff_job_specs[2].id==115 && ff_job_specs[3].id==118 &&
+           ff_job_specs[3].mp==0.25f && !strcmp(ff_job_specs[3].symbol,"JOB_MAGICIAN") && !strcmp(ff_job_specs[3].name,"Caster") &&
+           ff_job_specs[4].id==116 && ff_job_specs[4].fp==1.75f && !strcmp(ff_job_specs[4].name,"Tumbler") &&
+           ff_job_specs[4].attack_motion==ff_job_specs[0].attack_motion && ff_job_specs[2].id==115 && ff_job_specs[2].hp==3.25f &&
            ff_job_specs[2].speed==3.25f && !strcmp(ff_job_specs[2].name,"Sellsword") &&
            !strcmp(ff_job_specs[2].symbol,"JOB_MERCENARY") && !strcmp(ff_job_specs[0].name,"Wanderer") && ff_job_specs[2].attack_motion==ff_job_specs[0].attack_motion && ff_skill_specs[1].range==7 && FF_SKILL_SPEC_COUNT==7 && ff_skill_specs[4].level==15 && FF_SKILLCAST_SPEC_COUNT==9 && !strcmp(ff_skillcast_specs[0].loop,"MTI_TEST_CAST0_1") && !strcmp(ff_skillcast_specs[7].fire,"MTI_TEST_CAST7_0") &&
            ff_skill_specs[2].id==741 && ff_skill_specs[2].level==10 && ff_skill_specs[2].fp==10 &&

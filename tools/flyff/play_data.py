@@ -12,7 +12,7 @@ from copy import deepcopy
 from math import floor, isfinite
 
 from .models import _glb, _motion_times, typed_key
-from .world import CELLS, MAX_RADIUS, _coord, _cstring, _float, _integer, _vector
+from .world import CELLS, _cstring, _float, _integer, _vector, selected_tile
 
 MOTIONS = ("MTI_STAND", "MTI_WALK", "MTI_RUN", "MTI_ATK1", "MTI_DMG1", "MTI_DIE1")
 # the avatar also backs with MTI_BACK and jumps through MTI_JUMP1..4 (ActionMoverState.cpp:254-262, 370-409;
@@ -303,14 +303,8 @@ def _regions(pack, selection, ot_region, begin, revival, safety):
         "play requires registered Madrigal",
     )
     world = _one((w for w in cat["worlds"] if w["key"] == entry["worldKey"]), "world descriptor")
-    center = _coord(selection["tile"], "tile")
-    rad = _integer(selection["tile_radius"], 0, MAX_RADIUS, "tile_radius")
     span = CELLS * _integer(world["descriptor"]["mpu"], 1, 256, "MPU")
-    tiles = {
-        tuple(t["tile"])
-        for t in world["tiles"]
-        if t.get("asset") and max(abs(a - b) for a, b in zip(t["tile"], center, strict=True)) <= rad
-    }
+    tiles = {tuple(t["tile"]) for t in world["tiles"] if t.get("asset") and selected_tile(selection, t["tile"])}
     side = world["sidecars"][".rgn"]
     rows = pack.json(side["asset"])
     _need(len(rows) == side["count"], "region count mismatch")
@@ -894,32 +888,35 @@ def prepare_play(pack, selection):
         motion = add_skill(job, j, slot, kind, weapon, skill, region)
         add_clips(player_key, [*combo, motion])
         vagrant = vagrant or (job, j, slot, kind, weapon)
-    # the Mercenary's factors over the Vagrant's sword row: GetWeaponATK takes its constants from the weapon type and only
-    # its factor from the job (MoverAttack.cpp:371-375), and the job changes every other propJob column
-    mrow = _one((r for r in job_table["records"] if r[0].get("symbol") == "JOB_MERCENARY"), "JOB_MERCENARY")
-    m = dict(zip(job_table["columns"], mrow, strict=True))
-    _need(m["job"]["domain"] == "job", "JOB_MERCENARY is not a job row")
-    rows["Job"].append(
-        {
-            **rows["Job"][0],
-            "id": m["job"]["id"],
-            "symbol": "JOB_MERCENARY",
-            "name": _one((job_names[k] for k in ["JOB_MERCENARY"] if k in job_names), "JOB_MERCENARY name"),
-            **{k: m[k] for k in ("hp", "mp", "fp", "defense", "block", "critical")},
-            **{k: m[k] for k in factors},
-            "speed": m["attackSpeed"],
-            "hp_recovery": m["recoverHP"],
-            "mp_recovery": m["recoverMP"],
-            "fp_recovery": m["recoverFP"],
-        }
-    )
+    # the other first jobs' factors over the Vagrant's sword row: GetWeaponATK takes its constants from the weapon type
+    # and only its factor from the job (MoverAttack.cpp:371-375), and the job changes every other propJob column
+    for symbol in ("JOB_MERCENARY", "JOB_MAGICIAN", "JOB_ACROBAT"):
+        mrow = _one((r for r in job_table["records"] if r[0].get("symbol") == symbol), symbol)
+        m = dict(zip(job_table["columns"], mrow, strict=True))
+        _need(m["job"]["domain"] == "job", f"{symbol} is not a job row")
+        rows["Job"].append(
+            {
+                **rows["Job"][0],
+                "id": m["job"]["id"],
+                "symbol": symbol,
+                "name": _one((job_names[k] for k in [symbol] if k in job_names), f"{symbol} name"),
+                **{k: m[k] for k in ("hp", "mp", "fp", "defense", "block", "critical")},
+                **{k: m[k] for k in factors},
+                "speed": m["attackSpeed"],
+                "hp_recovery": m["recoverHP"],
+                "mp_recovery": m["recoverMP"],
+                "fp_recovery": m["recoverFP"],
+            }
+        )
     # the Vagrant's other job skills after the jobs' first, so ff_skill_specs keeps its first two rows
     for skill in ("SI_VAG_ONE_BRANDISH", "SI_VAG_ONE_OVERCUTTER"):
         add_clips(player_key, [add_skill(*vagrant, skill, "SRO_DIRECT")])
     # the Mercenary's sword chain on the Vagrant's sword row, which a Mercenary swings as its own (call-path spec 09)
     _, _, vslot, vkind, vweapon = vagrant
+    mrow = _one((r for r in job_table["records"] if r[0].get("symbol") == "JOB_MERCENARY"), "JOB_MERCENARY")
+    merc = dict(zip(job_table["columns"], mrow, strict=True))
     for skill in ("SI_MER_ONE_SPLMASH", "SI_MER_ONE_KEENWHEEL", "SI_MER_ONE_BLINDSIDE"):
-        add_clips(player_key, [add_skill("JOB_MERCENARY", m, vslot, vkind, vweapon, skill, "SRO_DIRECT")])
+        add_clips(player_key, [add_skill("JOB_MERCENARY", merc, vslot, vkind, vweapon, skill, "SRO_DIRECT")])
     # the first jobs' buffs and heal: a KT_MAGIC raises the arm on dwUseMotion, holds the cast on the next motion and
     # lets go on the one after (OBJMSG_MAGICCASTING, ActionMoverMsg.cpp:775-811; ActionMoverState.cpp:686-713); a
     # KT_SKILL plays dwUseMotion alone (MoverSkill.cpp:769, 827-828)

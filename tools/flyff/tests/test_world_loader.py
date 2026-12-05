@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 import unittest
 
-from tools.flyff.world import GRID, compile_world, prepare_world
+from tools.flyff.world import GRID, compile_world, prepare_world, selected_tile
 
 
 def placed(idx, x, z):
@@ -82,6 +82,18 @@ class WorldLoaderTests(unittest.TestCase):
         self.assertNotIn((2, 1), compile_world(self.pack, self.select).tiles)
         with self.assertRaisesRegex(ValueError, "no renderable"):
             compile_world(self.pack, {**self.select, "tile": [2, 1]})
+
+    def test_extra_tiles_join_the_window(self):
+        # a far town's tiles join a radius-0 window: their ground and DYO movers, and no tile between
+        w = compile_world(self.pack, {**self.select, "tile_radius": 0, "extra_tiles": [[3, 1]]})
+        self.assertEqual(set(w.tiles), {(1, 1), (3, 1)})
+        self.assertEqual([p.index for p in w.tiles[(1, 1)].placements], [42])
+        self.assertEqual(selected_tile({**self.select, "tile_radius": 0, "extra_tiles": [[3, 1]]}, (3, 1)), True)
+        self.assertEqual(selected_tile({**self.select, "tile_radius": 0, "extra_tiles": [[3, 1]]}, (2, 1)), False)
+        self.assertEqual(set(compile_world(self.pack, {**self.select, "tile_radius": 0}).tiles), {(1, 1)})
+        for extra in ([[3]], [[3, True]], "3,1", [[3, 1]] * 17):
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                compile_world(self.pack, {**self.select, "tile_radius": 0, "extra_tiles": extra})
 
     def test_bad_join_and_height_payload(self):
         self.pack.docs["objects1"][0]["modelKey"] = "0:42"

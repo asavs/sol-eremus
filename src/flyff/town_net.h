@@ -19,7 +19,7 @@
 #define FF_TOWN_SWINGS 4 // ATK1 through ATK4 before another attack request
 #define FF_TOWN_GROUND 64 // things on the ground at once across the town
 #define FF_TOWN_SKILLS 45   // MAX_SKILL_JOB (Mover.h:95): MAX_JOB_SKILL 3, MAX_EXPERT_SKILL 20, MAX_PRO_SKILL 20, 1, 1
-#define FF_TOWN_MOBS 128    // mob ghosts the spawn regions hold at most
+#define FF_TOWN_MOBS 160    // mob ghosts the spawn regions hold at most
 #define FF_TOWN_BUFFS 28    // MAX_SKILLBUFF_COUNT (SkillInfluence.h:11)
 #define FF_TOWN_ACTION_SLOTS 5 // MAX_SLOT_QUEUE (ProjectCmn.h:902)
 
@@ -147,6 +147,7 @@ enum {
   FF_TID_SKILLLEVEL2,       // DoUseSkill's AddText("SkillLevel2 "): the second prerequisite skill's rank is short
   FF_TID_NOTELEWEAPON,      // TID_SKILL_NOTELEWEAPON: no weapon in hand carries an element
   FF_TID_DONOTUSEBUFF,      // TID_GAME_DONOTUSEBUFF: the target holds this buff at a higher level
+  FF_TID_USINGNOTLEVEL,     // TID_GAME_USINGNOTLEVEL: a Blinkwing's dwLimitLevel1 is above the level
 };
 
 // a connection before it plays: it names its key, the server binds it to a character or says why not

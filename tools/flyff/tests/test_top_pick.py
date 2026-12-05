@@ -185,9 +185,21 @@ class StaticTopPickTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "native single-joint"):
             prepare_world(self.pack, self.selection)
         (self.root / "geometry.bin").write_bytes(geom)
-        weights = doc["meshes"][0]["primitives"][0]["attributes"]["WEIGHTS_0"]
-        off = doc["bufferViews"][doc["accessors"][weights]["bufferView"]]["byteOffset"]
-        struct.pack_into("<2f", blob, off, 0.5, 0.5)
+
+        def stream(name):
+            return doc["bufferViews"][doc["accessors"][doc["meshes"][0]["primitives"][0]["attributes"][name]]
+                                      ["bufferView"]]["byteOffset"]
+
+        # MaSaPrWharf01's 2-link render blend: v15 picks by its physique joint, the blend's first
+        struct.pack_into("<2f", blob, stream("WEIGHTS_0"), 0.75, 0.25)
+        (self.root / "test.glb").write_bytes(smoke_pack.glb(doc, blob))
+        text, _, _ = prepare_world(self.pack, self.selection)
+        self.assert_bits(text, {"3:17": 1})
+        struct.pack_into("<2H", blob, stream("JOINTS_0"), 0, 1)
+        (self.root / "test.glb").write_bytes(smoke_pack.glb(doc, blob))
+        with self.assertRaisesRegex(ValueError, "native single-joint"):
+            prepare_world(self.pack, self.selection)
+        struct.pack_into("<2H", blob, stream("JOINTS_0"), 1, 2)
         (self.root / "test.glb").write_bytes(smoke_pack.glb(doc, blob))
         with self.assertRaisesRegex(ValueError, "native single-joint"):
             prepare_world(self.pack, self.selection)

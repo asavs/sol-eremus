@@ -177,7 +177,8 @@ def _pick_stream(data, offset, count, stride, fmt):
 
 
 def validate_top_pick_mesh(pack, ref, geometry):
-    """Object3D.cpp:2380–2399 uses one physique joint per source vertex, never a blend."""
+    """Object3D.cpp:2380–2390 picks a skin vertex by its source's one physique joint, ignoring the 2-link blend:
+    the runtime follows each render vertex's first influence, so that must be the physique joint."""
     doc, data = _glb(pack.path(ref))
     lod, = [lod for lod in geometry["lods"] if lod["level"] == 0]
     parts = [p for p in lod["objects"] if p["type"] == 1 and any(d["triangles"] for d in p["draws"])]
@@ -233,7 +234,8 @@ def validate_top_pick_mesh(pack, ref, geometry):
                 j, = _index(physique, src, "top-pick physique")
                 _require(0 <= j < joint_count and _index(vb, idx, "top-pick render vertex") ==
                          _index(positions, old, "top-pick native vertex") and
-                         [(k, w) for k, w in zip(joints[idx], weights[idx]) if w] == [(j, 1.)],
+                         joints[idx][0] == j and weights[idx][0] > 0 and
+                         all(k < joint_count for k, w in zip(joints[idx], weights[idx]) if w),
                          f"{ref}: top-pick render vertex differs from its native single-joint physique")
 
 

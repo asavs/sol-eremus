@@ -19,7 +19,8 @@ translates are the NpcScriptHelper.cpp bodies:
 A body with control flow, assignments or any other call reads server state (quests, level,
 inventory, events) and is recorded with the calls it needs instead of being run.
 
-The job instructors' #questEndComplete bodies (mafl_hyuit_8, mafl_kidmen_8: NpcScript.cpp L7218-7231) are one
+The job instructors' #questEndComplete bodies (mafl_hyuit_8, mafl_kidmen_8, masa_lopaze_8, mada_tailer_8:
+NpcScript.cpp L7218-7231, L8125-8137, L11784-11796, L4733-4746) are one
 if (GetQuestState(q) == QS_END && GetPlayerJob() == j && GetPlayerLvl() == l) { ChangeJob(n); InitStat(); } else Exit();
 each such body is also listed under "job_changes" for the server to run.
 """
@@ -30,6 +31,8 @@ import sys
 from pathlib import Path
 
 SOURCE = "NukeZero/Flyff-v15 937ca24f966410e13a1a8f8330261b49d5751c51"
+# Flaris, Saint Morning and Darkon's NPCs: the first-job instructors stand in all three towns
+PREFIXES = ("mafl_", "masa_", "mada_")
 NOOPS = {"SetScriptTimer", "EndSay", "SayName", "SpeakName"}
 VOICE = re.compile(r"switch\s*\(\s*Random\s*\(\s*\d+\s*\)\s*\)\s*\{(?:\s*case\s+\d+\s*:\s*PlaySound\s*\(\s*\d+\s*\)\s*;\s*break\s*;)*\s*\}")
 JOB_CHANGE = re.compile(
@@ -127,7 +130,7 @@ def main(argv):
         raise SystemExit("usage: python -m tools.flyff.npc_scripts <Flyff-v15 checkout> <out.json>")
     root = Path(argv[0]) / "Source" / "Source" / "WORLDDIALOG"
     read = lambda name: (root / name).read_text(encoding="cp949", errors="replace")
-    doc = translate(read("NpcScript.cpp"), read("NpcScriptHelper.cpp"), ("mafl_",))
+    doc = translate(read("NpcScript.cpp"), read("NpcScriptHelper.cpp"), PREFIXES)
     Path(argv[1]).write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n", encoding="utf-8")
 
 
