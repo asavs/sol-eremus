@@ -627,10 +627,14 @@ hz_internal void ft_ask(FtSim *s, u32 k, u32 op, u32 a, u32 b, u32 c, u32 d) {
   ft_run(s, 30);
 }
 
+// the NPC of that key nearest the start: a key a far town shares, as the Buff Pangs do, names the Flaris one
 hz_internal i32 ft_npc(CString key) {
+  i32 best = -1;
   for (i32 i = 0; i < FF_NPC_COUNT; ++i)
-    if (cstr_equal(ff_npcs[i].key, key)) return i;
-  return -1;
+    if (cstr_equal(ff_npcs[i].key, key) &&
+        (best < 0 || v3_distancesq(ff_npcs[i].position, ff_play_start) < v3_distancesq(ff_npcs[best].position, ff_play_start)))
+      best = i;
+  return best;
 }
 
 // where a client asks an NPC: a step and a half in front of it
