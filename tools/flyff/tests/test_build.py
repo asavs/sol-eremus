@@ -140,7 +140,7 @@ class BuildDataTests(unittest.TestCase):
                      "requires a host C compiler and Kaigen math headers")
 class BuildProbeTests(unittest.TestCase):
     def test_stats_skills_buffs(self):
-        job = authored("Job", id=31, item_id=402, hp=.9, mp=.3, fp=.3, critical=1, weapon=2, reach=2,
+        job = authored("Job", id=31, item_id=402, hp=.9, mp=.3, fp=.3, critical=1, sword=2, knuckle=2, reach=2,
                        atk_min=3, atk_max=7, attack_motion="fixture-swing")
         rows = dict(Mob=[authored("Mob", id=71, name="m", level=2, hp=100, reattack_ms=2000, speed=3, radius=.5,
                                   scale=1, attack_range=2)],

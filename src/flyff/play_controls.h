@@ -331,7 +331,7 @@ static void ff_town_client(FlyffRuntime *s) {
       memcmp(&s->seen.gear, gear, sizeof *gear)) {
     s->seen.purse = *purse, s->seen.bank = *bank, s->seen.gear = *gear;
     ff_town_items_load(&s->items.items, purse, bank, gear);
-    ff_item_ui_stats(&s->items, &s->play);
+    ff_town_play_gear(&s->play, s->items.bonus, &s->items.items);
   }
   ff_item_ui_bank(&s->items, &s->applets, s->seen.bank_leave ? 0 : bank->open, bank->locked);
   ff_item_ui_settle(&s->items);
@@ -525,7 +525,7 @@ static void ff_play_controls(FlyffRuntime *s, AppMemory *memory, b32 tutorial_ov
       FfAppletRect bound = ff_npc_screen_bounds(s->ecs,s->renderer,ff_npc_instance(&s->field,&ff_npcs[npc]),&s->camera,
                                                 (f32)memory->canvas_width,(f32)memory->canvas_height);
       // in range ShowMoverMenu calls ClearDest; out of range SetDestObj walks to the NPC
-      b32 walk_to = !ff_npc_click(&s->town,&s->applets,s->ui,npc,s->focus,!p->assist,bound);
+      b32 walk_to = !ff_npc_click(&s->town,&s->applets,s->ui,npc,s->focus,ff_play_base_job(p),bound);
       if (walk_to) ff_play_ground_click(p,&s->interact,&s->motion,keys,ff_npcs[npc].position);
       s->queued.clear = !walk_to;
       if (walk_to) {

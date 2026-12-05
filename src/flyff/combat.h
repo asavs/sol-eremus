@@ -6,11 +6,24 @@
 
 #include "play_data.h"
 
+// dwWeaponType, the formula GetWeaponATK picks (defineAttribute.h)
+enum {
+  FF_WT_MELEE_SWD = 1, FF_WT_MELEE_AXE = 2, FF_WT_MELEE_STICK = 3, FF_WT_MELEE_KNUCKLE = 4, FF_WT_MELEE_STAFF = 5,
+  FF_WT_MAGIC_WAND = 6, FF_WT_MELEE_YOYO = 20, FF_WT_RANGE_BOW = 21,
+};
+
+// the active hand's propItem numbers besides its ability (GetActiveHandItemProp, Mover.cpp:2930-2954)
+typedef struct FfHand {
+  i32 weapon_type;                  // dwWeaponType
+  i32 add_skill_min, add_skill_max; // an equipped weapon's nAddSkillMin/Max, none bare (MoverAttack.cpp:1517-1525)
+  f32 speed;                        // fAttackSpeed (MoverAttack.cpp:156-163)
+} FfHand;
+
 typedef struct FfFighter {
   i32 level, strength, stamina, dexterity, intelligence;
   i32 adj_str, adj_sta, adj_dex, adj_int, adj_hp_max, adj_mp_max, adj_fp_max;
-  i32 weapon_min, weapon_max, armor_min, armor_max, adj_def;
-  b32 assist;
+  i32 weapon_min, weapon_max, armor_min, armor_max, adj_def; // weapon_*: the active hand's dwAbilityMin/Max
+  FfHand hand;
   u32 seed;     // xRand's g_next (xUtil.h:14-23): the caller keeps one stream advancing across swings
   b32 critical; // AF_CRITICAL: the last basic hit rolled a critical (MoverAttack.cpp:1355-1357)
   u32 flags;    // the last hit's ATTACK_INFO::dwAtkFlags (ActionMover.h:27-45)
@@ -38,12 +51,35 @@ static const FfJobSpec *ff_job_spec(i32 job) {
   return &ff_job_specs[0];
 }
 
-// the propJob row of the fighter's job, the local sim's Assist preset included
-static const FfJobSpec *ff_fighter_job(const FfFighter *s) { return s->assist ? &ff_job_specs[1] : ff_job_spec(s->job); }
-
 // CMover::GetStr/GetSta/GetDex/GetInt read base + buff parameter (MoverParam.cpp:2746); stat is FF_STAT_* order
 static i32 ff_fighter_stat(const FfFighter *s, i32 stat) {
   return stat==0 ? s->strength+s->adj_str : stat==1 ? s->stamina+s->adj_sta : stat==2 ? s->dexterity+s->adj_dex : s->intelligence+s->adj_int;
+}
+
+// the propJob row of the fighter's job
+static const FfJobSpec *ff_fighter_job(const FfFighter *s) { return ff_job_spec(s->job); }
+
+// a job row's own weapon as a hand: the local sim's presets hold it
+static FfHand ff_job_hand(const FfJobSpec *j) {
+  return (FfHand){.weapon_type = j->weapon_type, .add_skill_min = j->add_skill_min, .add_skill_max = j->add_skill_max,
+                  .speed = j->weapon_speed};
+}
+
+// GetWeaponATK (MoverAttack.cpp:371-404) for the hand's weapon type: the job's factor for that type with its constants
+static i32 ff_fighter_weapon_atk(const FfFighter *s) {
+  const FfJobSpec *j = ff_fighter_job(s);
+  i32 str = ff_fighter_stat(s,0), dex = ff_fighter_stat(s,2), intel = ff_fighter_stat(s,3), l = s->level;
+  switch (s->hand.weapon_type) {
+  case FF_WT_MELEE_SWD: return (i32)((f32)((str-12)*j->sword)+(f32)(l*1.1f));
+  case FF_WT_MELEE_AXE: return (i32)((f32)((str-12)*j->axe)+(f32)(l*1.2f));
+  case FF_WT_MELEE_STAFF: return (i32)((f32)((str-10)*j->staff)+(f32)(l*1.1f));
+  case FF_WT_MELEE_STICK: return (i32)((f32)((str-10)*j->stick)+(f32)(l*1.3f));
+  case FF_WT_MELEE_KNUCKLE: return (i32)((f32)((str-10)*j->knuckle)+(f32)(l*1.2f));
+  case FF_WT_MAGIC_WAND: return (i32)((intel-10)*j->wand+l*1.2f);
+  case FF_WT_MELEE_YOYO: return (i32)((f32)((str-12)*j->yoyo)+(f32)(l*1.1f));
+  case FF_WT_RANGE_BOW: return (i32)(((dex-14)*4.0f+l*1.3f+str*.2f)*.7f);
+  default: return 0;
+  }
 }
 
 static b32 ff_combat_reach(v3 a, v3 b, f32 range, f32 ra, f32 rb) {
@@ -100,7 +136,7 @@ static i32 ff_combat_basic(FfFighter *s, const FfMobSpec *m) {
   // GetAttackResult adds GetAdjHitRate to the truncated rate before the [MIN_HR, 96] clamp (MoverAttack.cpp:273-278)
   i32 rate = (i32)chance + s->adj_hitrate;
   if ((i32)ff_fighter_roll(s,100) >= MAX(20, MIN(96, rate))) return s->flags = FF_AF_MISS, 0;
-  i32 stat = (i32)((ff_fighter_stat(s,0)-(s->assist ? 10 : 12))*j->weapon + s->level*(s->assist ? 1.2f : 1.1f));
+  i32 stat = ff_fighter_weapon_atk(s);
   i32 lo = 2*s->weapon_min+stat, hi = 2*s->weapon_max+stat;
   s->critical = (i32)ff_fighter_roll(s,100) < (i32)((dex/10)*j->critical);
   if (s->critical) {
@@ -215,15 +251,20 @@ static FfSkillSpec ff_combat_skill_at(const FfSkillSpec *k, i32 level) {
   return r;
 }
 
+// GetMeleeSkillPower's range before the roll (MoverAttack.cpp:1459-1525): the active hand's ability and its own skill
+// bonus
+static void ff_combat_skill_range(const FfFighter *s, const FfSkillSpec *k, i32 *lo, i32 *hi) {
+  i32 str = ff_fighter_stat(s,0);
+  i32 ref = (i32)(k->refer/10.f*str+k->rank*(str/50.f));
+  *lo = ((s->weapon_min+5*(k->min+s->hand.add_skill_min)+ref-20)*(16+k->rank))/13;
+  *hi = ((s->weapon_max+5*(k->max+s->hand.add_skill_max)+ref-20)*(16+k->rank))/13;
+}
+
 // GetMeleeSkillPower (MoverAttack.cpp:1459-1538) at the learned level
 static i32 ff_combat_skill_damage(FfFighter *s, const FfSkillSpec *skill, i32 level, const FfMobSpec *m) {
   FfSkillSpec at_level = ff_combat_skill_at(skill, level);
-  const FfSkillSpec *k = &at_level;
-  const FfJobSpec *j = ff_fighter_job(s);
-  i32 str = ff_fighter_stat(s,0);
-  i32 ref = (i32)(k->refer/10.f*str+k->rank*(str/50.f));
-  i32 lo = ((s->weapon_min+5*(k->min+j->add_skill_min)+ref-20)*(16+k->rank))/13;
-  i32 hi = ((s->weapon_max+5*(k->max+j->add_skill_max)+ref-20)*(16+k->rank))/13;
+  i32 lo, hi;
+  ff_combat_skill_range(s, &at_level, &lo, &hi);
   i32 power = lo+(i32)ff_fighter_roll(s,(u32)MAX(1,hi-lo+1))+FF_EVENT_LUA_POWER;
   s->flags = FF_AF_MELEESKILL;
   return ff_combat_final(MAX(0,power-(i32)(m->armor/7.f+1)),m->level-s->level);
@@ -234,7 +275,7 @@ static f32 ff_combat_attack_speed(const FfFighter *s) {
   static const f32 plus[18] = {.08f,.16f,.24f,.32f,.40f,.48f,.56f,.64f,.72f,.80f,.88f,.96f,1.04f,1.12f,1.20f,
                                1.30f,1.38f,1.50f};
   const FfJobSpec *j = ff_fighter_job(s);
-  i32 a = (i32)(j->speed+j->weapon_speed*(4.0f*(f32)ff_fighter_stat(s,2)+(f32)s->level/8.0f)-3.0f);
+  i32 a = (i32)(j->speed+s->hand.speed*(4.0f*(f32)ff_fighter_stat(s,2)+(f32)s->level/8.0f)-3.0f);
   if (187.5f <= (f32)a) a = 187;
   f32 speed = 50.0f/(200.f-(f32)a)/2.0f+plus[MAX(0,MIN(17,a/10))];
   speed += (f32)s->adj_attack_speed/1000.0f;

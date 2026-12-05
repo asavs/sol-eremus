@@ -10,7 +10,8 @@ ROOT = Path(__file__).resolve().parents[3]
 DEFINES = {"JOB_VAGRANT": 0, "JOB_ASSIST": 3, "IK1_WEAPON": 1, "IK1_ARMOR": 2, "IK1_GENERAL": 3, "IK2_FOOD": 14,
            "IK2_POTION": 12, "IK2_REFRESHER": 11, "IK2_SKILL": 31, "IK3_ARROW": 60, "IK3_BOW": 12, "IK3_SHIELD": 16,
            "IK3_PILL": 59, "IK3_EVENTMAIN": 42, "IK3_QUEST": 43, "IK3_LINK": 104, "IK3_BCHARM": 55, "IK3_RCHARM": 56, "DST_HP": 38, "DST_STR": 1, "DST_DEX": 2, "DST_INT": 3, "DST_STA": 4, "DST_ADJDEF": 26, "IK2_ARMOR": 7, "IK2_ARMORETC": 8,
-           "DST_MP": 39, "DST_FP": 40, "PARTS_RIDE": 13, "HD_ONE": 1, "HD_TWO": 2, "SEX_MALE": 0, "SEX_FEMALE": 1}
+           "DST_MP": 39, "DST_FP": 40, "PARTS_RIDE": 13, "HD_ONE": 1, "HD_TWO": 2, "SEX_MALE": 0, "SEX_FEMALE": 1,
+           "II_WEA_HAN_HAND": 11}
 
 # id, symbol, kind1, kind2, kind3, job, parts, sex, item level, cost, pack, endurance, dst, adj, cool, handed,
 # limit level, ability min, ability max, exclusive[, circle time, permanence]
@@ -43,7 +44,7 @@ def items_inc(rows=ROWS):
         circle, permanent = timed or (-1, 0)
         lines.append(f'  {{{ident}u,"{symbol}",{k1}u,{k2}u,{k3}u,{job},{parts},{sex},{level},{cost}u,{pack}u,'
                      f"{endurance}u,{{{dst},-1,-1}},{{{adj},0,0}},{cool}u,{handed},{limit},{amin},{amax},{excl},"
-                     f"{circle},{permanent},0u}},")
+                     f"{circle},{permanent},0u,0,0,0,0.f}},")
     lines.append("};")
     lines += [f"#define FF_{k} {v}" for k, v in DEFINES.items()]
     return "\n".join(lines) + "\n"

@@ -27,7 +27,7 @@ class PlaySimTests(unittest.TestCase):
                        npc_atk_bp=10000, pc_def_bp=10000, pc_atk_bp=10000, npc_def_bp=10000,
                        gold_min=3,gold_max=6)
         job = authored("Job", id=31, item_id=402, hp=1.2, mp=.8, fp=1.2, critical=1,
-                       weapon=2, reach=2, atk_min=3, atk_max=7, attack_motion="fixture-swing")
+                       sword=2, knuckle=2, reach=2, atk_min=3, atk_max=7, attack_motion="fixture-swing")
         skill = authored("Skill", id=251, level=3, rank=1, min=16, max=21,
                          fp=8, mp=1, cooldown_ms=500, cast_ms=2000, motion="fixture-skill", range=4, reach=2)
         groups = [authored("Spawn", spec=0, count=36, seconds=2, attack_count=4, xmin=20, xmax=40,

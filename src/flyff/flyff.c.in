@@ -163,7 +163,7 @@ static void report_first_window(FlyffRuntime *s) {
 #if FF_PLAYABLE
 static FfAppletView ff_applet_view(FlyffRuntime *s) {
   FfPlay *p = &s->play;
-  return (FfAppletView){.name = p->assist ? "Assist" : "Vagrant",
+  return (FfAppletView){.name = "Player",
                         .job = ff_play_job(p)->name, .area = "Flaris",
                         .level = p->level, .hp = p->hp, .mp = p->mp, .fp = p->fp,
                         .max_hp = p->max_hp, .max_mp = p->max_mp, .max_fp = p->max_fp,

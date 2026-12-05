@@ -51,6 +51,7 @@ class Authored:
         }
         table("define.h", "definitions", {"symbols": {"OT_MOVER": t, "OT_REGION": 37, "RA_SAFETY": 128}})
         table("defineObj.h", "definitions", {"symbols": {"RI_BEGIN": 87, "RI_REVIVAL": 44}})
+        table("defineAttribute.h", "definitions", {"symbols": {"WT_MELEE_SWD": 1, "WT_MELEE_KNUCKLE": 4}})
         world = {
             "key": "test",
             "tiles": [{"tile": [0, 0], "asset": "ground"}],
@@ -237,14 +238,15 @@ class Authored:
                   {"dwUseMotion": ref("motionSlot", "MTI_ATK3", 25)}),
                  (ref("item", "II_AUTHORED", 94001), {"dwItemKind1": "IK1_GENERAL"}, {})]
         skills, ranks, jobs = [], [], []
-        for i, (job, weapon, kind, skill, region) in enumerate(
+        for i, (job, weapon, kind, skill, region, wtype) in enumerate(
             [
-                ("JOB_VAGRANT", "TEST_SWORD", "IK3_SWD", "SI_VAG_ONE_CLEANHIT", "SRO_DIRECT"),
-                ("JOB_ASSIST", "TEST_FIST", "IK3_KNUCKLEHAMMER", "SI_ASS_KNU_BURSTCRACK", "SRO_REGION"),
+                ("JOB_VAGRANT", "TEST_SWORD", "IK3_SWD", "SI_VAG_ONE_CLEANHIT", "SRO_DIRECT", "WT_MELEE_SWD"),
+                ("JOB_ASSIST", "TEST_FIST", "IK3_KNUCKLEHAMMER", "SI_ASS_KNU_BURSTCRACK", "SRO_REGION",
+                 "WT_MELEE_KNUCKLE"),
             ]
         ):
             j = ref("job", job, 113 + i)
-            jobs.append([j] + [1.25 + i] * 11)
+            jobs.append([j] + [1.25 + i] * 16)
             items.append(
                 (
                     ref("item", weapon, 320 + i),
@@ -260,7 +262,7 @@ class Authored:
                         "dwLimitLevel1": 1 + i,
                         "dwAddSkillMin": None,
                         "dwAddSkillMax": None,
-                        "dwWeaponType": "WT_MELEE",
+                        "dwWeaponType": wtype,
                     },
                     {"dwItemJob": j},
                 )
@@ -352,7 +354,7 @@ class Authored:
                     {"dwName": k},
                 )
             )
-        jobs.append([ref("job", "JOB_MERCENARY", 115)] + [3.25] * 11)
+        jobs.append([ref("job", "JOB_MERCENARY", 115)] + [3.25] * 16)
         table(
             "propJob.inc",
             "jobs",
@@ -366,7 +368,12 @@ class Authored:
                     "block",
                     "critical",
                     "sword",
+                    "axe",
+                    "staff",
+                    "stick",
                     "knuckle",
+                    "wand",
+                    "yoyo",
                     "attackSpeed",
                     "recoverHP",
                     "recoverMP",
