@@ -37,21 +37,15 @@ typedef struct {
   i32 mp, hp, hp_before;
   u32 ticks;
   i32 fp;
+  b32 cast;
 } FjLanded;
 
-// every lane: client k casts a skill on the avatar of client to (to == k: itself); the server runs until the cast
-// lands or ticks pass, the landing tick's changes recorded, then runs on to the ticks
-hz_internal void fj_cast(FtSim *s, u32 k, CString symbol, u32 to, u32 ticks, FjLanded *out) {
-  local_shared u32 b;
+// every lane: the server runs ticks, recording whether client k's cast started and the changes on the tick it lands
+// on the avatar of client to
+hz_internal void fj_watch(FtSim *s, u32 k, u32 to, u32 ticks, FjLanded *out) {
   local_shared b32 casting;
   local_shared u32 began;
-  if (is_main_thread()) {
-    b = to == k ? 0 : ecs_component_get(s->sw, ft_avatar(s, to), FfAvatar)->slot + 1;
-    *out = (FjLanded){0};
-    began = 0;
-  }
-  lane_sync();
-  if (is_main_thread()) ff_town_ask(&s->c[k].asks, FF_REQ_SKILL_CAST, (u32)fj_index(symbol) + 1, b, 0, 0);
+  if (is_main_thread()) *out = (FjLanded){0}, began = 0;
   lane_sync();
   local_shared i32 fp, fp_change;
   if (is_main_thread()) fp = FT_SERVER(s, k, FfProgress)->fp, fp_change = 0;
@@ -59,16 +53,26 @@ hz_internal void fj_cast(FtSim *s, u32 k, CString symbol, u32 to, u32 ticks, FjL
     local_shared i32 mp, hp;
     if (is_main_thread()) {
       casting = FT_SERVER(s, k, FfSkillCasting)->skill != 0;
-      if (casting && !began) began = ft_tick(s), fp_change = FT_SERVER(s, k, FfProgress)->fp - fp;
+      if (casting && !began) began = ft_tick(s), fp_change = FT_SERVER(s, k, FfProgress)->fp - fp, out->cast = true;
       mp = FT_SERVER(s, k, FfProgress)->mp, hp = FT_SERVER(s, to, FfCharacter)->hp;
     }
     lane_sync();
     ft_run(s, 1);
     if (is_main_thread() && casting && !FT_SERVER(s, k, FfSkillCasting)->skill)
       *out = (FjLanded){true, FT_SERVER(s, k, FfProgress)->mp - mp, FT_SERVER(s, to, FfCharacter)->hp - hp, hp,
-                        ft_tick(s) - began, fp_change};
+                        ft_tick(s) - began, fp_change, true};
     lane_sync();
   }
+}
+
+// every lane: client k casts a skill on the avatar of client to (to == k: itself), then fj_watch
+hz_internal void fj_cast(FtSim *s, u32 k, CString symbol, u32 to, u32 ticks, FjLanded *out) {
+  if (is_main_thread()) {
+    u32 b = to == k ? 0 : ecs_component_get(s->sw, ft_avatar(s, to), FfAvatar)->slot + 1;
+    ff_town_ask(&s->c[k].asks, FF_REQ_SKILL_CAST, (u32)fj_index(symbol) + 1, b, 0, 0);
+  }
+  lane_sync();
+  fj_watch(s, k, to, ticks, out);
 }
 
 // a held buff's ticks in all, 0 when the skill is not held
@@ -848,6 +852,62 @@ void test_ff_town_first_job_client(void) {
     test_check_true(ft_last_refusal(FT_SERVER(sim, 0, FfFeed)) == FF_TID_DONOTUSEBUFF);
     const FfHudNotice *said = &s->hud.notices[(s->hud.notice_seq - 1) % FF_HUD_NOTICES];
     test_check_true(s->hud.notice_seq > seen && cstr_equal(said->text, ff_skill_donotusebuff_text));
+    ft_destroy(sim);
+  }
+  lane_sync();
+}
+
+// a rider casts nothing: CMD_SetUseSkill sends no request off the ground (MoverMsg.cpp:176) and DoUseSkill drops one
+// that arrives (MoverSkill.cpp:294); on foot the same F1 lands Heal 4's 344 HP for 19 MP
+void test_ff_town_first_job_aloft(void) {
+  FtSim *sim = ft_walk_join();
+  local_shared i32 heal, mp;
+  local_shared u32 board, acked, said;
+  local_shared FjLanded landed;
+  if (is_main_thread()) {
+    heal = fj_index("SI_ASS_HEAL_HEALING"), board = ff_item_id("II_RID_RID_BOR_HOVER");
+    test_check_true(ff_item_prop(board) && ff_item_prop(board)->parts == FF_PARTS_RIDE);
+    sim->c[0].player->asks.seq = sim->c[0].asks.seq;
+    fj_set(sim, 0, FF_JOB_ASSIST, 30, fj_oracle_stats, "II_WEA_CHEE_PLIM");
+    fj_learn(sim, 0, "SI_ASS_HEAL_HEALING", 4);
+    FlyffRuntime *s = sim->c[0].player;
+    s->hud.taskbar[s->hud.page][0] = FF_TASKBAR_SKILL | (u32)(heal + 1);
+    ecs_component_get_mut(sim->sw, ft_avatar(sim, 0), FfCharacter)->hp = 100;
+    ft_flight_ride(sim, board);
+  }
+  lane_sync();
+  ft_run(sim, 30);
+  if (is_main_thread()) {
+    test_check_true(sim->c[0].player->seen.said.gear.item[FF_PARTS_RIDE] == board);
+    mp = FT_SERVER(sim, 0, FfProgress)->mp;
+    acked = FT_SERVER(sim, 0, FfFeed)->ack, said = FT_SERVER(sim, 0, FfFeed)->seq;
+  }
+  lane_sync();
+  fj_key(sim, KEY_F1);
+  fj_watch(sim, 0, 0, 120, &landed);
+  if (is_main_thread()) {
+    // the client asked nothing, so the server acknowledged nothing new
+    test_check_true(!sim->c[0].player->hud.cast_job && FT_SERVER(sim, 0, FfFeed)->ack == acked);
+    test_check_true(!landed.cast && FT_SERVER(sim, 0, FfProgress)->mp == mp && FT_SERVER(sim, 0, FfFeed)->seq == said);
+    // the server's own gate: the request sent past the client's
+    ff_town_ask(&sim->c[0].player->asks, FF_REQ_SKILL_CAST, (u32)heal + 1, 0, 0, 0);
+  }
+  lane_sync();
+  fj_watch(sim, 0, 0, 120, &landed);
+  if (is_main_thread()) {
+    FlyffRuntime *s = sim->c[0].player;
+    test_check_true(FT_SERVER(sim, 0, FfFeed)->ack == acked + 1 && s->seen.said.feed.ack == acked + 1);
+    test_check_true(!landed.cast && FT_SERVER(sim, 0, FfProgress)->mp == mp && FT_SERVER(sim, 0, FfFeed)->seq == said);
+    test_check_true(s->seen.said.progress.mp == mp);
+    ft_flight_ride(sim, 0);
+  }
+  lane_sync();
+  ft_run(sim, 30);
+  fj_key(sim, KEY_F1);
+  fj_watch(sim, 0, 0, 240, &landed);
+  if (is_main_thread()) {
+    test_check_true(FT_SERVER(sim, 0, FfFeed)->ack == acked + 2);
+    test_check_true(landed.landed && landed.hp == 344 && landed.mp == -19);
     ft_destroy(sim);
   }
   lane_sync();

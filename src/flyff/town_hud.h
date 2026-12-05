@@ -50,11 +50,12 @@ static void ff_town_client_bar(FfTownSeen *view, FfTownAsks *asks, FfPlayHud *hu
 }
 
 // a taskbar buff or heal: FF_REQ_SKILL_CAST on the character picked in the party window, else the caster; a WUI_NOW
-// or EXT_SELFCHGPARAMET skill always on the caster (CMD_SetUseSkill, MoverMsg.cpp:207-226, 386-393)
-static void ff_town_client_cast(FfTownAsks *asks, FfPlayHud *hud, u32 picked) {
+// or EXT_SELFCHGPARAMET skill always on the caster; a rider sends nothing (CMD_SetUseSkill, MoverMsg.cpp:176,
+// 207-226, 386-393)
+static void ff_town_client_cast(FfTownAsks *asks, FfPlayHud *hud, u32 picked, b32 flying) {
   u32 job = hud->cast_job;
   hud->cast_job = 0;
-  if (!job) return;
+  if (!job || flying) return;
   const FfJobSkillCast *c = &ff_job_skill_casts[job - 1];
   ff_town_ask(asks, FF_REQ_SKILL_CAST, job, c->now || c->exe == FF_EXT_SELFCHGPARAMET ? 0 : picked, 0, 0);
 }

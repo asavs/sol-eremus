@@ -3188,8 +3188,10 @@ static u32 ff_town_skill_begin(EcsWorld *w, const FfParties *ps, EcsEntity self,
     return FF_TOWN_IGNORED;
   FfSkillCasting *cast = ecs_component_get_mut(w, self, FfSkillCasting);
   const FfStride *t = ecs_component_get(w, self, FfStride);
-  // a dead caster, a running cast or swing: IsDie, IsAction's -2 (MoverSkill.cpp:293; ActionMoverMsg.cpp:777-782)
-  if (ch->hp <= 0 || cast->skill || (t->flags & FF_STRIDE_SWING)) return FF_TOWN_IGNORED;
+  const FfGear *gear = ecs_component_get(w, self, FfGear);
+  // a dead or flying caster, a running cast or swing: IsDie, IsFly, IsAction's -2 (MoverSkill.cpp:293-294;
+  // ActionMoverMsg.cpp:777-782)
+  if (ch->hp <= 0 || ff_town_flying(gear) || cast->skill || (t->flags & FF_STRIDE_SWING)) return FF_TOWN_IGNORED;
   EcsEntity target = in->b ? ff_party_live(w, ps->avatar[in->b - 1]) : self;
   const FfCharacter *tc = target ? ecs_component_get(w, target, FfCharacter) : NULL;
   // a target gone, and a Heal on a dead one, end it without a word (MoverSkill.cpp:337-345)
@@ -3210,7 +3212,6 @@ static u32 ff_town_skill_begin(EcsWorld *w, const FfParties *ps, EcsEntity self,
     v3 at = ecs_component_get(w, self, FfBody)->pos, to = ecs_component_get(w, target, FfBody)->pos;
     if (!ff_combat_reach(at, to, c->range, ff_player_spec.radius, ff_player_spec.radius)) return FF_TID_RANGE;
   }
-  const FfGear *gear = ecs_component_get(w, self, FfGear);
   u32 link = ff_town_skill_link(gear, job);
   if (link) return link;
   if (c->type == FF_KT_MAGIC && ff_town_buff_above(tb, job->id, level)) return FF_TID_DONOTUSEBUFF;

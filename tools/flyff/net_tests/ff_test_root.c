@@ -87,6 +87,7 @@ void test_app_register(void) {
   REGISTER_TEST_MULTICORE(test_ff_town_first_job_restart);
   REGISTER_TEST_MULTICORE(test_ff_town_first_job_roster);
   REGISTER_TEST_MULTICORE(test_ff_town_first_job_client);
+  REGISTER_TEST_MULTICORE(test_ff_town_first_job_aloft);
   REGISTER_TEST_MULTICORE(test_ff_town_buff_clocks);
   REGISTER_TEST_MULTICORE(test_ff_mob_idle);
   REGISTER_TEST_MULTICORE(test_ff_mob_wander);

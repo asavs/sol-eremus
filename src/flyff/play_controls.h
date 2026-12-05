@@ -275,7 +275,7 @@ static void ff_town_client(FlyffRuntime *s) {
   }
   ff_party_nearby(&s->party, s->ecs, own);
   ff_town_client_bar(&s->seen, &s->asks, &s->hud, &s->play);
-  ff_town_client_cast(&s->asks, &s->hud, s->party.selected);
+  ff_town_client_cast(&s->asks, &s->hud, s->party.selected, s->seen.said.gear.item[FF_PARTS_RIDE] != 0);
   ff_town_client_combat(&s->seen, &s->asks, &s->play, &s->interact);
   if (ff_town_client_bank(&s->seen, &s->asks, body->pos, s->items.bank_closing)) ff_item_ui_moved(&s->items, &s->applets);
   s->items.bank_closing = false;
