@@ -150,6 +150,17 @@ void test_ff_ground_pick_pose(void) {
   hit.distance = 20;
   ff_pick_primitive(&mesh,world,NULL,(v3){7,0,10},V3_UP,&hit);
   test_check_true(hit.distance == 20);
+  // a 2-link vertex follows its first, physique joint alone (Object3D.cpp:2380-2390)
+  v3 blended[] = {{-1,0,1},{1,0,1},{0,0,-1}};
+  u16 links[12] = {0,1,0,0, 0,1,0,0, 0,1,0,0};
+  v4 halves[] = {{.5f,.5f,0,0},{.5f,.5f,0,0},{.5f,.5f,0,0}};
+  m3x4 bones[] = {m3x4_from_m4(m4_translate((v3){0,1,0})),m3x4_from_m4(m4_translate((v3){0,3,0}))};
+  EcsSkinnedModel two = {.bone_matrices=bones,.joint_count=2};
+  SubMeshDesc wharf = {.indices=tri,.index_count=3,.positions=blended,.vertex_count=3,.index_format=GPU_INDEX_FORMAT_U32,
+                       .joint_indices=links,.joint_weights=halves};
+  hit.distance = 20;
+  ff_pick_primitive(&wharf,world,&two,(v3){7,15,10},(v3){0,-1,0},&hit);
+  test_check_true(m_absf(hit.distance-8) < .00001f);
 }
 
 #include "ff_cooked_pick_test.inc"
@@ -627,10 +638,14 @@ hz_internal void ft_ask(FtSim *s, u32 k, u32 op, u32 a, u32 b, u32 c, u32 d) {
   ft_run(s, 30);
 }
 
+// the NPC of that key nearest the start: a key a far town shares, as the Buff Pangs do, names the Flaris one
 hz_internal i32 ft_npc(CString key) {
+  i32 best = -1;
   for (i32 i = 0; i < FF_NPC_COUNT; ++i)
-    if (cstr_equal(ff_npcs[i].key, key)) return i;
-  return -1;
+    if (cstr_equal(ff_npcs[i].key, key) &&
+        (best < 0 || v3_distancesq(ff_npcs[i].position, ff_play_start) < v3_distancesq(ff_npcs[best].position, ff_play_start)))
+      best = i;
+  return best;
 }
 
 // where a client asks an NPC: a step and a half in front of it
@@ -9874,7 +9889,7 @@ hz_internal u32 ft_said(const FfFeed *f, u32 since, u32 kind, u32 a) {
 // is exactly 600 ticks from acceptance to m_nReadyTime and at most one process more to the debit. Against the oracle's
 // samples from the press (5 wings at 10.156 s, 4 at 10.422 s) the harness can only show the client still holding 5 at
 // 10.000 s and 4 by 10.422 s: its transport adds no retail round trip, so the 10.156 s sample is not reproduced and no
-// delay is added for it. A second use says TID_PK_BLINK_LIMIT. A named wing, a firework and a board, timed items too,
+// delay is added for it. A second use says TID_PK_BLINK_LIMIT. A wing to another world, a firework and a board, timed items too,
 // are refused whole: no cast, nothing spent or put on, nobody moves
 void test_ff_town_blinkwing(void) {
   local_shared FtSim *s;
@@ -9967,7 +9982,7 @@ void test_ff_town_blinkwing(void) {
   ft_ask(s, 0, FF_REQ_CAST_CANCEL, 0, 0, 0, 0);
   if (is_main_thread()) test_check_true(ft_no_cast(s) && ft_bag_count(FT_SERVER(s, 0, FfPurse), wing) == 3);
   lane_sync();
-  static const char *const timed[3] = {"II_SYS_BLI_BLI_FLARIS", "II_GEN_MAG_TRI_NEWYEARBOMB", "II_RID_RID_BOR_HOVER"};
+  static const char *const timed[3] = {"II_SYS_BLI_BLI_VOLCANE", "II_GEN_MAG_TRI_NEWYEARBOMB", "II_RID_RID_BOR_HOVER"};
   for (u32 n = 0; n < 3; ++n) {
     local_shared i32 at;
     local_shared u32 item, since;
@@ -12520,6 +12535,631 @@ void test_ff_town_client_expiry_wrap(void) {
 }
 
 #include "ff_click_wire_tests.inc"
+
+// ---------- ASA-39: Saint Morning's Blinkwing, Lodestar and town, and the Magician and Acrobat job changes ----------
+
+// main lane: the safety rect the region file gives as v15's left, top, right, bottom is in the table, z negated
+hz_internal b32 fv_safety_row(i32 l, i32 t, i32 r, i32 b) {
+  for (u32 i = 0; i < FF_SAFETY_RECT_COUNT; ++i) {
+    const FfSafetyRect *x = &ff_safety_rects[i];
+    if (x->xmin == (f32)l && x->xmax == (f32)r && x->zmin == (f32)-b && x->zmax == (f32)-t) return true;
+  }
+  return false;
+}
+
+// oracle §25 (post15.saint-morning.blinkwing): a level-15 Vagrant at (6915, 97, 2965) uses one of two Saint Morning
+// Blinkwings (propItem.txt:2519: IK3_BLINKWING, dwSkillReadyType 10,000 ms, WI_WORLD_MADRIGAL, dwItemAtkOrder1-4 8321,
+// 100, 3720, 207). IsItemRedyTime starts the cast; the first process past m_nReadyTime spends one and REPLACEs the user
+// to (8321, 100, 3720) facing SetAngle(207), debit and move on one tick, inside the oracle's 10.390 s from the press
+// (Mover.cpp:8577-8622; User.cpp:382-411; MoverSkill.cpp:1732-1875). A second use while one runs says
+// TID_PK_BLINK_LIMIT and a cancel ends it with nothing spent; the Flaris wing lands at its own (7161, 100, 3264) facing
+// 143; the Volcane wing, whose dwWeaponType is another world, keeps the earlier refusal; the last wing empties its slot
+void test_ff_town_saint_morning_wing(void) {
+  local_shared FtSim *s;
+  local_shared u32 wing, flaris, volcane, debit, since;
+  local_shared i32 slot, other;
+  local_shared v3 origin;
+  FtCastTimes t = {0};
+  if (is_main_thread()) {
+    s = ft_create(NULL);
+    ft_client_open(s, 0, 3901u, 0x3901ull);
+    wing = ff_item_id("II_SYS_BLI_BLI_SAINTMORNING"), flaris = ff_item_id("II_SYS_BLI_BLI_FLARIS");
+    volcane = ff_item_id("II_SYS_BLI_BLI_VOLCANE");
+    const FfItemProp *p = ff_item_prop(wing), *f = ff_item_prop(flaris), *v = ff_item_prop(volcane);
+    test_check_true(p && p->kind2 == FF_IK2_BLINKWING && p->kind3 == FF_IK3_BLINKWING && p->ready_ms == 10000);
+    test_check_true(p->weapon_type == FF_WI_WORLD_MADRIGAL && p->order[0] == 8321 && p->order[1] == 100 &&
+                    p->order[2] == 3720 && p->order[3] == 207);
+    // propItem.txt:2518 and the Volcane wing's WI_DUNGEON_VOLCANE
+    test_check_true(f && f->weapon_type == FF_WI_WORLD_MADRIGAL && f->order[0] == 7161 && f->order[2] == 3264 && f->order[3] == 143);
+    test_check_true(v && v->kind3 == FF_IK3_BLINKWING && v->ready_ms && v->weapon_type != FF_WI_WORLD_MADRIGAL);
+  }
+  lane_sync();
+  ft_run(s, 60);
+  // setup: level 15 at the oracle's origin with two Saint Morning wings, taking any stray hit
+  if (is_main_thread()) {
+    ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfCharacter)->level = 15;
+    ft_hardy(s, 0);
+    fm_place(s, 0, (v3){6915.0f, 97.0f, -2965.0f});
+    slot = ft_stack(s, wing, 2);
+    test_check_true(slot >= 0);
+  }
+  lane_sync();
+  ft_run(s, 30);
+  if (is_main_thread()) {
+    since = FT_SERVER(s, 0, FfFeed)->seq;
+  }
+  lane_sync();
+  t = ft_cast(s, slot);
+  if (is_main_thread()) {
+    test_check_true(t.end && FT_SERVER(s, 0, FfCast)->item == wing);
+    origin = FT_SERVER(s, 0, FfBody)->pos, debit = 0;
+  }
+  lane_sync();
+  for (u32 n = 0; n < FT_WING_TICKS + 4 * FF_TOWN_PROCESS && !debit; ++n) {
+    fm_steps(s, 1);
+    if (is_main_thread()) {
+      const FfPurse *u = FT_SERVER(s, 0, FfPurse);
+      const FfBody *b = FT_SERVER(s, 0, FfBody);
+      if (u->count[slot] == 1) {
+        debit = (u32)fm_tick(s);
+        test_check_true(b->pos.x == 8321.0f && b->pos.y == 100.0f && b->pos.z == -3720.0f);
+        test_check_true(FT_SERVER(s, 0, FfStride)->angle == ff_motion_angle(207.0f));
+        test_check_true(m_absf(b->yaw - ff_motion_angle(207.0f) * (M_PI / 180.0f)) < 1e-5f);
+      } else test_check_true(u->count[slot] == 2 && v3_distancesq(b->pos, origin) < 1e-4f);
+    }
+    lane_sync();
+  }
+  if (is_main_thread()) {
+    log_info("Saint Morning wing: input %, ready +%, debit and move +% ticks", fmt_u32(t.input), fmt_u32(t.end - t.input),
+             fmt_u32(debit - t.input));
+    // 10.390 s, the end of the oracle's effect window, is 623 ticks
+    test_check_true(debit && (i32)(debit - t.end) >= 0 && debit - t.end <= FF_TOWN_PROCESS && debit - t.input <= 623u);
+    test_check_true(!FT_SERVER(s, 0, FfCast)->slot && fm_feed_count(FT_SERVER(s, 0, FfFeed), since, FF_FEED_REFUSED) == 0);
+  }
+  lane_sync();
+  ft_run(s, 30);
+  if (is_main_thread()) {
+    const FfTownSeen *v = &s->c[0].view;
+    test_check_true(ft_no_cast(s));
+    test_check_true(ft_bag_count(&v->said.purse, wing) == 1 && m_absf(ft_said_pos(s).x - 8321.0f) < 1e-3f);
+    test_check_true(m_absf(ft_said_pos(s).z + 3720.0f) < 1e-3f);
+  }
+  lane_sync();
+  // a second use while one runs: TID_PK_BLINK_LIMIT; then the cancel request, and nothing is spent
+  t = ft_cast(s, slot);
+  ft_ask(s, 0, FF_REQ_USE, (u32)slot, 0, 0, 0);
+  if (is_main_thread()) {
+    test_check_true(t.end && ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_BLINK_LIMIT && FT_SERVER(s, 0, FfCast)->end == t.end);
+  }
+  lane_sync();
+  ft_ask(s, 0, FF_REQ_CAST_CANCEL, 0, 0, 0, 0);
+  ft_run(s, FT_WING_TICKS + 30);
+  if (is_main_thread()) {
+    test_check_true(ft_no_cast(s) && FT_SERVER(s, 0, FfPurse)->count[slot] == 1);
+    test_check_true(m_absf(FT_SERVER(s, 0, FfBody)->pos.x - 8321.0f) < 1e-3f);
+    other = ft_stack(s, flaris, 1);
+  }
+  lane_sync();
+  // the Flaris wing's own place and angle
+  t = ft_cast(s, other);
+  ft_run(s, FT_WING_TICKS + 30);
+  if (is_main_thread()) {
+    const FfBody *b = FT_SERVER(s, 0, FfBody);
+    test_check_true(t.end && !FT_SERVER(s, 0, FfPurse)->item[other] && ft_bag_count(FT_SERVER(s, 0, FfPurse), flaris) == 0);
+    test_check_true(b->pos.x == 7161.0f && b->pos.z == -3264.0f && FT_SERVER(s, 0, FfStride)->angle == ff_motion_angle(143.0f));
+    other = ft_stack(s, volcane, 1);
+    origin = b->pos, debit = FT_SERVER(s, 0, FfFeed)->seq;
+  }
+  lane_sync();
+  // another world's wing: refused whole, no cast, nothing spent, nobody moves
+  ft_ask(s, 0, FF_REQ_USE, (u32)other, 0, 0, 0);
+  ft_run(s, FT_WING_TICKS + 30);
+  if (is_main_thread()) {
+    const FfPurse *u = FT_SERVER(s, 0, FfPurse);
+    test_check_true(ft_no_cast(s) && u->item[other] == volcane && u->count[other] == 1);
+    test_check_true(ft_said(FT_SERVER(s, 0, FfFeed), debit, FF_FEED_REFUSED, FF_TID_CANNOT_EQUIP) == 1);
+    test_check_true(v3_distancesq(FT_SERVER(s, 0, FfBody)->pos, origin) < 1e-4f);
+  }
+  lane_sync();
+  // the last Saint Morning wing empties its slot
+  t = ft_cast(s, slot);
+  ft_run(s, FT_WING_TICKS + 30);
+  if (is_main_thread()) {
+    test_check_true(t.end && !FT_SERVER(s, 0, FfPurse)->item[slot] && ft_bag_count(FT_SERVER(s, 0, FfPurse), wing) == 0);
+    test_check_true(FT_SERVER(s, 0, FfBody)->pos.x == 8321.0f && FT_SERVER(s, 0, FfBody)->pos.z == -3720.0f);
+    ft_destroy(s);
+  }
+  lane_sync();
+}
+
+// DoUseItemBlinkWing's limit level (MoverSkill.cpp:1783-1788): the Darkon wing MaFl_Marche sells (propItem.txt:2521,
+// dwLimitLevel1 15) runs its cast at level 14, then says TID_GAME_USINGNOTLEVEL with nothing spent and nobody moved;
+// at 15 it lands at (3896, 59, 4378) facing 67. A Madrigal wing to a tile this build did not prepare (Darkon3's, 3221,
+// 3416) keeps the unported wing's refusal: no cast, nothing spent, no position saved over the void
+void test_ff_town_darkon_wing(void) {
+  local_shared FtSim *s;
+  local_shared u32 wing, far, since;
+  local_shared i32 slot, other;
+  local_shared v3 origin;
+  FtCastTimes t = {0};
+  if (is_main_thread()) {
+    s = ft_create(NULL);
+    ft_client_open(s, 0, 3903u, 0x3903ull);
+    wing = ff_item_id("II_SYS_BLI_BLI_DARKON"), far = ff_item_id("II_SYS_BLI_BLI_DARKON3");
+    const FfItemProp *p = ff_item_prop(wing), *f = ff_item_prop(far);
+    test_check_true(p && p->kind3 == FF_IK3_BLINKWING && p->weapon_type == FF_WI_WORLD_MADRIGAL && p->limit_level == 15);
+    test_check_true(p->order[0] == 3896 && p->order[1] == 59 && p->order[2] == 4378 && p->order[3] == 67);
+    f32 y;
+    test_check_true(f && f->weapon_type == FF_WI_WORLD_MADRIGAL && f->limit_level < 0 && f->ready_ms);
+    test_check_true(!flyff_world_height((f32)f->order[0], -(f32)f->order[2], &y));
+    test_check_true(flyff_world_height(3896.0f, -4378.0f, &y));
+  }
+  lane_sync();
+  ft_run(s, 60);
+  if (is_main_thread()) {
+    ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfCharacter)->level = 14;
+    ft_hardy(s, 0);
+    fm_place(s, 0, (v3){6915.0f, 97.0f, -2965.0f});
+    slot = ft_stack(s, wing, 1);
+  }
+  lane_sync();
+  ft_run(s, 30);
+  if (is_main_thread()) since = FT_SERVER(s, 0, FfFeed)->seq;
+  lane_sync();
+  t = ft_cast(s, slot);
+  if (is_main_thread()) {
+    test_check_true(t.end && FT_SERVER(s, 0, FfCast)->item == wing);
+    origin = FT_SERVER(s, 0, FfBody)->pos;
+  }
+  lane_sync();
+  ft_run(s, FT_WING_TICKS + 30);
+  if (is_main_thread()) {
+    const FfPurse *u = FT_SERVER(s, 0, FfPurse);
+    test_check_true(ft_no_cast(s) && u->item[slot] == wing && u->count[slot] == 1);
+    test_check_true(ft_said(FT_SERVER(s, 0, FfFeed), since, FF_FEED_REFUSED, FF_TID_USINGNOTLEVEL) == 1);
+    test_check_true(fm_feed_count(FT_SERVER(s, 0, FfFeed), since, FF_FEED_USED) == 0);
+    test_check_true(v3_distancesq(FT_SERVER(s, 0, FfBody)->pos, origin) < 1e-4f);
+    ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfCharacter)->level = 15;
+  }
+  lane_sync();
+  t = ft_cast(s, slot);
+  ft_run(s, FT_WING_TICKS + 30);
+  if (is_main_thread()) {
+    const FfBody *b = FT_SERVER(s, 0, FfBody);
+    test_check_true(t.end && !FT_SERVER(s, 0, FfPurse)->item[slot] && ft_bag_count(FT_SERVER(s, 0, FfPurse), wing) == 0);
+    test_check_true(b->pos.x == 3896.0f && b->pos.y == 59.0f && b->pos.z == -4378.0f);
+    test_check_true(FT_SERVER(s, 0, FfStride)->angle == ff_motion_angle(67.0f));
+    fm_place(s, 0, (v3){6915.0f, 97.0f, -2965.0f});
+    other = ft_stack(s, far, 1);
+  }
+  lane_sync();
+  ft_run(s, 30);
+  if (is_main_thread()) since = FT_SERVER(s, 0, FfFeed)->seq, origin = FT_SERVER(s, 0, FfBody)->pos;
+  lane_sync();
+  ft_ask(s, 0, FF_REQ_USE, (u32)other, 0, 0, 0);
+  ft_run(s, FT_WING_TICKS + 30);
+  if (is_main_thread()) {
+    const FfPurse *u = FT_SERVER(s, 0, FfPurse);
+    test_check_true(ft_no_cast(s) && u->item[other] == far && u->count[other] == 1);
+    test_check_true(ft_said(FT_SERVER(s, 0, FfFeed), since, FF_FEED_REFUSED, FF_TID_CANNOT_EQUIP) == 1);
+    test_check_true(v3_distancesq(FT_SERVER(s, 0, FfBody)->pos, origin) < 1e-4f);
+    ft_destroy(s);
+  }
+  lane_sync();
+}
+
+// oracle §25 (post15.saint-morning.lodestar, .regions): a level-15 Vagrant (265 / 71 / 40) dies, and OnRevivalLodestar
+// puts it at GetNearRevivalPos with truncated 20% pools, 53 / 14 / 8, and its EXP as it was (DPSrvr.cpp:1059-1184;
+// worldmng.cpp:627-657). Dead at the oracle's (8616.557, 100, 3553.701) it stands at Saint Morning's Lodestar (8470.578,
+// 100, 3635.788); dead by the Flaris Aibatts at (6925, 96.45, 2960), at Flaris's (6968.385, 100, 3328.863); dead at
+// (7900, 100, 2300), nearer Flaris's Lodestar but inside a revival rect keyed "saintmorning", at Saint Morning's.
+// Each death is one landed Small Aibatt ATK1 at one hit point.
+// WdMadrigal.rgn's five RA_SAFETY rects around the town are ff_town_safe's, CRect's left and top inside
+void test_ff_town_saint_morning_lodestar(void) {
+  local_shared FtSim *s;
+  local_shared u32 seq;
+  local_shared i64 xp;
+  static const struct { v3 at, lodestar; } deaths[3] = {
+    {{8616.557f, 100.0f, -3553.701f}, {8470.578f, 100.0f, -3635.788f}},
+    {{6925.0f, 96.45f, -2960.0f}, {6968.385f, 100.0f, -3328.863f}},
+    {{7900.0f, 100.0f, -2300.0f}, {8470.578f, 100.0f, -3635.788f}},
+  };
+  if (is_main_thread()) {
+    static const i32 rects[5][4] = {
+      {8444, 3561, 8485, 3609}, {8229, 3534, 8604, 3941}, {8323, 3938, 8533, 4109}, {8523, 3597, 8544, 3620}, {8344, 3972, 8360, 3988},
+    };
+    for (u32 n = 0; n < 5; ++n) {
+      const i32 *r = rects[n];
+      test_check_true(fv_safety_row(r[0], r[1], r[2], r[3]));
+      test_check_true(ff_town_safe((v3){(f32)r[0], 100.0f, (f32)-r[1]}));
+      test_check_true(ff_town_safe((v3){(r[0] + r[2]) * 0.5f, 100.0f, -(r[1] + r[3]) * 0.5f}));
+    }
+    // the main rect's right and bottom edges are outside, and so is Seido's spawn by the Saint Tree
+    test_check_true(ff_town_safe((v3){8603.5f, 100.0f, -3700.0f}) && !ff_town_safe((v3){8604.0f, 100.0f, -3700.0f}));
+    test_check_true(ff_town_safe((v3){8300.0f, 100.0f, -3940.5f}) && !ff_town_safe((v3){8300.0f, 100.0f, -3941.0f}));
+    test_check_true(!ff_town_safe((v3){8229.0f, 100.0f, -3533.5f}) && !ff_town_safe((v3){8622.0f, 100.0f, -3558.0f}));
+    for (u32 n = 0; n < 3; ++n) {
+      v3 p = ff_town_revival_at(deaths[n].at);
+      test_check_true(m_absf(p.x - deaths[n].lodestar.x) < 0.01f && m_absf(p.z - deaths[n].lodestar.z) < 0.01f);
+    }
+    s = ft_create(NULL);
+    ft_client_open(s, 0, 3911u, 0x3911ull);
+  }
+  lane_sync();
+  ft_run(s, 120);
+  for (u32 n = 0; n < 3; ++n) {
+    // setup: level 15 with full pools, then one hit point by the Aibatts
+    if (is_main_thread()) {
+      EcsEntity e = ft_avatar(s, 0);
+      FfCharacter *c = ecs_component_get_mut(s->sw, e, FfCharacter);
+      FfProgress *g = ecs_component_get_mut(s->sw, e, FfProgress);
+      c->level = 15;
+      ff_town_pools(c, g, FT_SERVER(s, 0, FfGear), FT_SERVER(s, 0, FfBuffs));
+      test_check_true(c->max_hp == 265 && g->mp == 71 && g->fp == 40);
+      ecs_component_get_mut(s->sw, e, FfAvatar)->guard_until = 0;
+      c->hp = 1;
+    }
+    lane_sync();
+    test_check_true(fj_strike(s, 0, 0, 0x2904u) >= 1);
+    // setup: the body where the oracle died, and the recovery clock held so the revival's own pools are read
+    if (is_main_thread()) {
+      test_check_true(FT_SERVER(s, 0, FfCharacter)->hp == 0 && FT_SERVER(s, 0, FfAvatar)->deaths == n + 1);
+      EcsEntity e = ft_avatar(s, 0);
+      ecs_component_get_mut(s->sw, e, FfBody)->pos = deaths[n].at;
+      ecs_component_get_mut(s->sw, e, FfAvatar)->recovery_at = 1000000;
+      seq = FT_SERVER(s, 0, FfFeed)->seq, xp = FT_SERVER(s, 0, FfProgress)->xp;
+    }
+    lane_sync();
+    ft_ask(s, 0, FF_REQ_REVIVE, 0, 0, 0, 0);
+    if (is_main_thread()) {
+      const FfCharacter *c = FT_SERVER(s, 0, FfCharacter);
+      const FfProgress *g = FT_SERVER(s, 0, FfProgress);
+      v3 p = FT_SERVER(s, 0, FfBody)->pos;
+      test_check_true(c->hp == 53 && g->mp == 14 && g->fp == 8 && g->xp == xp && c->level == 15);
+      test_check_true(m_absf(p.x - deaths[n].lodestar.x) < 0.01f && m_absf(p.z - deaths[n].lodestar.z) < 0.01f);
+      test_check_true(fm_feed_count(FT_SERVER(s, 0, FfFeed), seq, FF_FEED_REVIVED) == 1);
+    }
+    lane_sync();
+  }
+  if (is_main_thread()) ft_destroy(s);
+  lane_sync();
+}
+
+// one first-job chain as propQuest.inc and the instructor's #questEndComplete give it (oracle §25, post15.job.*)
+typedef struct FvChain {
+  CString quest[4]; // BFTRN, TRN1, TRN2, TRN3
+  u32 first_id;
+  CString npc[4];   // BFTRN's begin and end, then each later stage's end; a stage begins where the one before ended
+  CString wing;     // TRN2's named wing, used from TRN3's begin NPC
+  v3 land;
+  i32 job;
+  CString symbol;
+  i32 sp, penya, max_mp, max_fp, fp_sta20, core; // core: CalcDefenseCore at STA 20, level 15
+  CString rewards[4], absent;
+  CString helmet, weapon;
+  i32 weapon_atk; // GetWeaponATK at stats of 15
+  CString roster;
+  u32 guest;
+} FvChain;
+
+// main lane, setup: the oracle's level-15 Vagrant before the final hand-in: 19 / 21 / 20 / 28 with no GP, full pools of
+// 328 / 106 / 53, attack mode over and the recovery clock held
+hz_internal void fv_oracle_pools(FtSim *s) {
+  EcsEntity e = ft_avatar(s, 0);
+  FfCharacter *c = ecs_component_get_mut(s->sw, e, FfCharacter);
+  FfProgress *g = ecs_component_get_mut(s->sw, e, FfProgress);
+  ff_town_pools(c, g, FT_SERVER(s, 0, FfGear), FT_SERVER(s, 0, FfBuffs));
+  FfAvatar *a = ecs_component_get_mut(s->sw, e, FfAvatar);
+  a->atk_cnt = 0, a->recovery_at = 1000000;
+  test_check_true(c->hp == 328 && g->mp == 106 && g->fp == 53);
+}
+
+// every lane: client 0 uses the bag's wing where it stands and waits out the cast; one is spent and it stands at land
+hz_internal void fv_wing(FtSim *s, u32 item, v3 land) {
+  local_shared i32 slot, before;
+  if (is_main_thread()) {
+    slot = ft_bag_slot(FT_SERVER(s, 0, FfPurse), item);
+    before = ft_bag_count(FT_SERVER(s, 0, FfPurse), item);
+    test_check_true(slot >= 0);
+  }
+  lane_sync();
+  if (slot < 0) return;
+  FtCastTimes t = ft_cast(s, slot);
+  ft_run(s, FT_WING_TICKS + 30);
+  if (is_main_thread()) {
+    const FfBody *b = FT_SERVER(s, 0, FfBody);
+    test_check_true(t.end && ft_bag_count(FT_SERVER(s, 0, FfPurse), item) == before - 1);
+    test_check_true(m_absf(b->pos.x - land.x) < 1e-3f && m_absf(b->pos.z - land.z) < 1e-3f);
+  }
+  lane_sync();
+}
+
+// the chain's gates (level 15, job Vagrant, the stage before), each stage's objective and reward, the instructor's
+// ChangeJob + InitStat after the TRN3 hand-in, what the job changes, a refused repeat, and a server restart. Kills go
+// through fo_kill: no mob lands a hit on the collector, and a group killed out waits for its respawn
+hz_internal void fv_first_job(const FvChain *v) {
+  local_shared FtSim *s;
+  local_shared u32 q[4], helmet, other, weapon, label, blink;
+  local_shared i32 kill, stone, last, points, before;
+  local_shared i32 kept[4];
+  local_shared b32 ready;
+  if (is_main_thread()) {
+    for (u32 n = 0; n < 4; ++n) q[n] = ff_quest_id(v->quest[n]);
+    const FfQuestProp *first = ff_quest_prop(q[0]), *final = ff_quest_prop(q[3]);
+    kill = first ? fj_spec(first->kill_npc[0]) : -1;
+    last = final ? fj_spec(final->kill_npc[0]) : -1;
+    stone = cstr_equal(ff_mob_specs[0].name, "Small Aibatt") ? 0 : -1;
+    // the profile must hold BFTRN's target, the Small Aibatt, TRN3's target, and the four NPCs' tiles
+    ready = kill >= 0 && stone >= 0 && last >= 0;
+    for (u32 n = 0; n < 4; ++n) ready = ready && ft_npc(v->npc[n]) >= 0;
+    test_check_true(ready);
+  }
+  lane_sync();
+  if (!ready) return;
+  if (is_main_thread()) {
+    ft_roster_clear(v->roster);
+    s = ft_create(v->roster);
+    ft_client_open(s, 0, v->guest, (u64)v->guest);
+    helmet = ff_item_id(v->helmet), other = ff_item_id("II_ARM_M_MER_HELMET0101"), weapon = ff_item_id(v->weapon);
+    label = ff_item_id("II_SYS_SYS_QUE_NTSKILL"), blink = ff_item_id("II_SYS_BLI_BLI_FLARIS");
+    for (u32 n = 0; n < 4; ++n) test_check_true(q[n] == v->first_id + n);
+    test_check_true(helmet && other && weapon && label && blink && ff_item_id(v->wing));
+    test_check_true(ff_item_prop(helmet)->job == v->job && ff_item_prop(weapon)->job == v->job);
+  }
+  lane_sync();
+  ft_run(s, 60);
+  // setup: a level-14 Vagrant with its points unspent and the two helmets and the job's weapon in the bag
+  if (is_main_thread()) {
+    EcsEntity e = ft_avatar(s, 0);
+    ecs_component_get_mut(s->sw, e, FfCharacter)->level = 14;
+    ecs_component_get_mut(s->sw, e, FfProgress)->stat_points = 26;
+    FfPurse *u = ecs_component_get_mut(s->sw, e, FfPurse);
+    ff_slots_add(ff_town_bag(u), helmet, 1, (i32)ff_item_prop(helmet)->endurance);
+    ff_slots_add(ff_town_bag(u), other, 1, (i32)ff_item_prop(other)->endurance);
+    ff_slots_add(ff_town_bag(u), weapon, 1, (i32)ff_item_prop(weapon)->endurance);
+  }
+  lane_sync();
+  // SetBeginCondLevel(15, 15)
+  test_check_true(fj_quest(s, 0, FF_REQ_QUEST_BEGIN, v->npc[0], q[0]) == FF_TID_QUEST_CONDITION);
+  // setup: level 15 with the oracle's allocation, but a Mercenary
+  if (is_main_thread()) {
+    test_check_true(fj_state(ft_log(s, 0), q[0]) < 0);
+    EcsEntity e = ft_avatar(s, 0);
+    FfProgress *g = ecs_component_get_mut(s->sw, e, FfProgress);
+    ecs_component_get_mut(s->sw, e, FfCharacter)->level = 15;
+    ecs_component_get_mut(s->sw, e, FfCharacter)->job = FF_JOB_MERCENARY;
+    g->str = 19, g->sta = 21, g->dex = 20, g->intl = 28, g->stat_points = 0;
+  }
+  lane_sync();
+  // SetBeginCondJob(JOB_VAGRANT)
+  test_check_true(fj_quest(s, 0, FF_REQ_QUEST_BEGIN, v->npc[0], q[0]) == FF_TID_QUEST_CONDITION);
+  if (is_main_thread()) {
+    test_check_true(fj_state(ft_log(s, 0), q[0]) < 0);
+    ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfCharacter)->job = FF_JOB_VAGRANT;
+    fv_oracle_pools(s);
+  }
+  lane_sync();
+  // SetBeginCondPreviousQuest(1, BFTRN)
+  test_check_true(fj_quest(s, 0, FF_REQ_QUEST_BEGIN, v->npc[0], q[1]) == FF_TID_QUEST_CONDITION);
+  // BFTRN: ten kills of its target, 1500 Penya and a Flaris Blinkwing
+  test_check_true(fj_quest(s, 0, FF_REQ_QUEST_BEGIN, v->npc[0], q[0]) == 0);
+  if (is_main_thread()) test_check_true(fj_state(ft_log(s, 0), q[0]) == 0);
+  lane_sync();
+  for (u32 n = 0; n < 9; ++n) fo_kill(s, 0, kill, blink, &before);
+  test_check_true(fj_quest(s, 0, FF_REQ_QUEST_END, v->npc[0], q[0]) == FF_TID_QUEST_CONDITION);
+  fo_kill(s, 0, kill, blink, &before);
+  test_check_true(fj_quest(s, 0, FF_REQ_QUEST_END, v->npc[0], q[0]) == 0);
+  if (is_main_thread()) {
+    const FfPurse *u = FT_SERVER(s, 0, FfPurse);
+    test_check_true(ft_quest_done(ft_log(s, 0), q[0]) && u->penya == 1500 && ft_bag_count(u, blink) == 1);
+  }
+  lane_sync();
+  // TRN1: each Small Aibatt kill drops a Twinklestone (QuestItem at 3e9 of 3e9); the end NPC takes ten
+  test_check_true(fj_quest(s, 0, FF_REQ_QUEST_BEGIN, v->npc[0], q[1]) == 0);
+  for (u32 n = 0; n < 9; ++n) fo_kill(s, 0, stone, blink, &before);
+  test_check_true(fj_quest(s, 0, FF_REQ_QUEST_END, v->npc[1], q[1]) == FF_TID_QUEST_CONDITION);
+  fo_kill(s, 0, stone, blink, &before);
+  if (is_main_thread()) test_check_true(ft_bag_count(FT_SERVER(s, 0, FfPurse), ff_item_id("II_GEN_GEM_GEM_TWINKLESTONE")) == 10);
+  lane_sync();
+  test_check_true(fj_quest(s, 0, FF_REQ_QUEST_END, v->npc[1], q[1]) == 0);
+  if (is_main_thread()) {
+    const FfPurse *u = FT_SERVER(s, 0, FfPurse);
+    test_check_true(ft_quest_done(ft_log(s, 0), q[1]) && u->penya == 3000 && ft_bag_count(u, blink) == 2);
+    test_check_true(ft_bag_count(u, ff_item_id("II_GEN_GEM_GEM_TWINKLESTONE")) == 0);
+  }
+  lane_sync();
+  // TRN2: a label of technique, the named wing and 1500 Penya at the next instructor
+  test_check_true(fj_quest(s, 0, FF_REQ_QUEST_BEGIN, v->npc[1], q[2]) == 0);
+  if (is_main_thread()) test_check_true(fj_state(ft_log(s, 0), q[2]) == 0);
+  lane_sync();
+  test_check_true(fj_quest(s, 0, FF_REQ_QUEST_END, v->npc[2], q[2]) == 0);
+  if (is_main_thread()) {
+    const FfPurse *u = FT_SERVER(s, 0, FfPurse);
+    test_check_true(ft_quest_done(ft_log(s, 0), q[2]) && u->penya == 4500);
+    test_check_true(ft_bag_count(u, label) == 1 && ft_bag_count(u, ff_item_id(v->wing)) == 1);
+    // the job's helmet is refused to a Vagrant (IsInteriorityJob, MoverParam.cpp:408)
+    ff_town_ask(&s->c[0].asks, FF_REQ_USE, (u32)ft_bag_slot(u, helmet), 0, 0, 0);
+  }
+  lane_sync();
+  ft_run(s, 30);
+  if (is_main_thread()) {
+    test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_CANNOT_EQUIP);
+    test_check_true(ft_bag_count(FT_SERVER(s, 0, FfPurse), helmet) == 1);
+  }
+  lane_sync();
+  // TRN3, begun where TRN2 ended; the named wing carries it to the last instructor's town
+  test_check_true(fj_quest(s, 0, FF_REQ_QUEST_BEGIN, v->npc[2], q[3]) == 0);
+  fv_wing(s, ff_item_id(v->wing), v->land);
+  test_check_true(fj_quest(s, 0, FF_REQ_QUEST_END, v->npc[3], q[3]) == FF_TID_QUEST_CONDITION);
+  if (is_main_thread()) test_check_true(fo_kills(ft_log(s, 0), q[3], 0) == 0);
+  lane_sync();
+  // TRN3's one kill of its spawned target, counted from the server's own death of it
+  fo_kill(s, 0, last, label, &before);
+  if (is_main_thread()) test_check_true(fo_kills(ft_log(s, 0), q[3], 0) == 1);
+  lane_sync();
+  // setup: the label taken out, which SetEndCondItem needs
+  if (is_main_thread()) {
+    FfPurse *u = ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfPurse);
+    ff_slots_take(ff_town_bag(u), (u32)ft_bag_slot(u, label), 1);
+  }
+  lane_sync();
+  test_check_true(fj_quest(s, 0, FF_REQ_QUEST_END, v->npc[3], q[3]) == FF_TID_QUEST_CONDITION);
+  if (is_main_thread()) {
+    FfPurse *u = ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfPurse);
+    test_check_true(FT_SERVER(s, 0, FfCharacter)->job == FF_JOB_VAGRANT && !ft_quest_done(ft_log(s, 0), q[3]));
+    ff_slots_add(ff_town_bag(u), label, 1, (i32)ff_item_prop(label)->endurance);
+    fv_oracle_pools(s);
+    points = FT_SERVER(s, 0, FfProgress)->skill_points;
+  }
+  lane_sync();
+  test_check_true(fj_quest(s, 0, FF_REQ_QUEST_END, v->npc[3], q[3]) == 0);
+  if (is_main_thread()) {
+    const FfCharacter *c = FT_SERVER(s, 0, FfCharacter);
+    const FfProgress *g = FT_SERVER(s, 0, FfProgress);
+    const FfPurse *u = FT_SERVER(s, 0, FfPurse);
+    test_check_true(ft_quest_done(ft_log(s, 0), q[3]) && u->penya == 4500 + v->penya && ft_bag_count(u, label) == 0);
+    for (u32 n = 0; n < 4; ++n) test_check_true(ft_bag_count(u, ff_item_id(v->rewards[n])) == 1);
+    test_check_true(ft_bag_count(u, ff_item_id(v->absent)) == 0);
+    // ChangeJob, InitStat: four stats of 15 and 28 GP, TRN3's skill points
+    test_check_true(c->job == v->job && c->level == 15 && g->skill_points == points + v->sp);
+    test_check_true(g->str == 15 && g->sta == 15 && g->dex == 15 && g->intl == 15 && g->stat_points == 28);
+    // the job's propJob row gives the maxima; the stat setters write no pool, so HP and FP stay over a lower maximum
+    i32 hp, mp, fp;
+    fj_maxima(s, 0, &hp, &mp, &fp);
+    test_check_true(hp == 284 && mp == v->max_mp && fp == v->max_fp && c->max_hp == 284);
+    test_check_true(c->hp == 328 && g->mp == 106 && g->fp == 53);
+  }
+  lane_sync();
+  ft_run(s, 30);
+  if (is_main_thread()) {
+    test_check_true(FT_CLIENT(s, 0, FfCharacter)->job == v->job && FT_CLIENT(s, 0, FfProgress)->stat_points == 28);
+    // the character sheet and the parity trace name the replicated job (GetJobString, MoverParam.cpp:353-359)
+    FfPlay sheet = fj_sheet(s, 0);
+    test_check_true(cstr_equal(ff_play_job(&sheet)->symbol, v->symbol) &&
+                    !cstr_equal(ff_play_job(&sheet)->name, ff_job_specs[0].name));
+    test_check_true(sheet.max_hp == 284 && sheet.max_mp == v->max_mp && sheet.max_fp == v->max_fp);
+    ff_town_ask(&s->c[0].asks, FF_REQ_USE, (u32)ft_bag_slot(FT_SERVER(s, 0, FfPurse), other), 0, 0, 0);
+  }
+  lane_sync();
+  ft_run(s, 30);
+  // the Mercenary helmet is refused, the job's own helmet and weapon worn
+  if (is_main_thread()) {
+    test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_CANNOT_EQUIP && ft_bag_count(FT_SERVER(s, 0, FfPurse), other) == 1);
+    ff_town_ask(&s->c[0].asks, FF_REQ_USE, (u32)ft_bag_slot(FT_SERVER(s, 0, FfPurse), helmet), 0, 0, 0);
+  }
+  lane_sync();
+  ft_run(s, 30);
+  fj_hold(s, 0, weapon);
+  if (is_main_thread()) {
+    const FfGear *gear = FT_SERVER(s, 0, FfGear);
+    const FfItemProp *w = ff_item_prop(weapon);
+    test_check_true(gear->item[ff_item_prop(helmet)->parts] == helmet && gear->item[FF_PARTS_RWEAPON] == weapon);
+    // GetHitMinMax: 2 x the weapon's ability plus GetWeaponATK for its type (MoverAttack.cpp:371-438)
+    FfPlay sheet = fj_sheet(s, 0);
+    test_check_true(sheet.weapon_id == weapon && sheet.attack_min == 2 * w->ability_min + v->weapon_atk);
+    test_check_true(sheet.attack_max == 2 * w->ability_max + v->weapon_atk);
+    test_check_true(FT_SERVER(s, 0, FfCharacter)->hp == 328);
+  }
+  lane_sync();
+  // the server stops and starts again on the roster file, with the pools InitStat left over the new maximum and the
+  // recovery clock still held: what it saved is what it restores, nothing refilled or clamped
+  if (is_main_thread()) {
+    const FfCharacter *c = FT_SERVER(s, 0, FfCharacter);
+    const FfProgress *g = FT_SERVER(s, 0, FfProgress);
+    kept[0] = c->hp, kept[1] = g->mp, kept[2] = g->fp, kept[3] = FT_SERVER(s, 0, FfPurse)->penya;
+    test_check_true(kept[0] == 328 && kept[0] > c->max_hp && kept[1] == 106 && kept[2] == 53);
+    test_check_true(kept[1] > v->max_mp || kept[2] > v->max_fp);
+  }
+  lane_sync();
+  ft_run(s, 10);
+  ft_leave(s, 0);
+  if (is_main_thread()) {
+    ft_destroy(s);
+    s = ft_create(v->roster);
+    ft_client_open(s, 0, v->guest + 1u, (u64)v->guest);
+  }
+  lane_sync();
+  ft_run(s, 60);
+  if (is_main_thread()) {
+    const FfCharacter *c = FT_SERVER(s, 0, FfCharacter);
+    const FfProgress *g = FT_SERVER(s, 0, FfProgress);
+    const FfPurse *u = FT_SERVER(s, 0, FfPurse);
+    i32 hp, mp, fp;
+    fj_maxima(s, 0, &hp, &mp, &fp);
+    test_check_true(c->job == v->job && c->level == 15 && c->max_hp == 284 && hp == 284 && mp == v->max_mp && fp == v->max_fp);
+    test_check_true(g->str == 15 && g->sta == 15 && g->stat_points == 28 && g->skill_points == points + v->sp);
+    test_check_true(c->hp == kept[0] && g->mp == kept[1] && g->fp == kept[2] && u->penya == kept[3]);
+    test_check_true(FT_SERVER(s, 0, FfGear)->item[ff_item_prop(helmet)->parts] == helmet && ft_quest_done(ft_log(s, 0), q[3]));
+    test_check_true(FT_SERVER(s, 0, FfGear)->item[FF_PARTS_RWEAPON] == weapon);
+    test_check_true(v3_distancesq(FT_SERVER(s, 0, FfBody)->pos, ff_npcs[ft_npc(v->npc[3])].position) < 25.0f);
+    FfPlay sheet = fj_sheet(s, 0);
+    test_check_true(cstr_equal(ff_play_job(&sheet)->symbol, v->symbol) && sheet.weapon_id == weapon);
+  }
+  lane_sync();
+  // five refunded points on STA: CalcDefenseCore takes the job's DEF factor, (2 x 15 + 20 / 2) / 2.8 - 4 + 6 x factor
+  // (MoverAttack.cpp:573; propJob.inc:5,7)
+  ft_ask(s, 0, FF_REQ_STATS, 0, 5, 0, 0);
+  ft_run(s, 30);
+  if (is_main_thread()) {
+    const FfProgress *g = FT_SERVER(s, 0, FfProgress);
+    test_check_true(g->sta == 20 && g->stat_points == 23);
+    i32 hp, mp, fp;
+    fj_maxima(s, 0, &hp, &mp, &fp);
+    test_check_true(hp == 338 && fp == v->fp_sta20);
+    FfPlay core = fj_sheet(s, 0);
+    core.armor_min = core.armor_max = core.adj_def = 0;
+    test_check_true(ff_play_defense(&core) == v->core);
+  }
+  lane_sync();
+  // a repeated hand-in is refused, and InitStat does not run again
+  test_check_true(fj_quest(s, 0, FF_REQ_QUEST_END, v->npc[3], q[3]) != 0);
+  if (is_main_thread()) {
+    const FfProgress *g = FT_SERVER(s, 0, FfProgress);
+    test_check_true(g->sta == 20 && g->stat_points == 23 && FT_SERVER(s, 0, FfCharacter)->job == v->job);
+    ft_destroy(s);
+    ft_roster_clear(v->roster);
+  }
+  lane_sync();
+}
+
+// QUEST_VOCMAG_BFTRN-TRN3 (propQuest.inc:7153-7552): Wingyei's ten Aibatts, Hee's ten Twinklestones, Hastan's label and
+// Saint Morning Blinkwing, and Seido before Lopaze, whose masa_lopaze_8 (NpcScript.cpp:11784-11796) is ChangeJob(4) +
+// InitStat: +90 SP, +1500 Penya, RECCURENCE, BULLHAMS, REF_HOLD and ACTIVITION; the Magician row (propJob.inc:7: HP 1.4,
+// MP 1.7, FP 0.3, DEF 1.2) gives 284 / 302 / 40, and a Seal wand (Magician, INT) (15 - 10) x 6.0 + 15 x 1.2 = 48
+// (oracle post15.job.magician.final-handoff). Seido spawns on tile [16, 6] at the pack's region (8622, 100, 3558),
+// where the oracle's SetEndCondKillNPC names (8622, 3549)
+void test_ff_town_magician_job(void) {
+  static const FvChain v = {
+    .quest = {"QUEST_VOCMAG_BFTRN", "QUEST_VOCMAG_TRN1", "QUEST_VOCMAG_TRN2", "QUEST_VOCMAG_TRN3"}, .first_id = 159,
+    .npc = {"MaSa_Wingyei", "MaSa_Hee", "MaFl_Hastan", "MaSa_Lopaze"},
+    .wing = "II_SYS_BLI_BLI_SAINTMORNING", .land = {8321.0f, 100.0f, -3720.0f},
+    .job = FF_JOB_MAGICIAN, .symbol = "JOB_MAGICIAN", .sp = 90, .penya = 1500, .max_mp = 302, .max_fp = 40,
+    .fp_sta20 = 51, .core = 17,
+    .rewards = {"II_SYS_SYS_SCR_RECCURENCE", "II_CHR_FOO_COO_BULLHAMS", "II_CHR_REF_REF_HOLD", "II_CHR_SYS_SCR_ACTIVITION"},
+    .absent = "II_CHR_POT_DRI_VITALX", .helmet = "II_ARM_M_MAG_HELMET0101", .weapon = "II_WEA_WAN_SEAL", .weapon_atk = 48,
+    .roster = "out/ff_town_magician_test.hzt", .guest = 3921u,
+  };
+  fv_first_job(&v);
+}
+
+// QUEST_VOCACR_BFTRN-TRN3 (propQuest.inc:4363-4757): Hent's ten Small Aibatts, Pyre's ten Twinklestones, Tucani's label
+// and Darkon Blinkwing, and Shuraiture before Tailer, whose mada_tailer_8 (NpcScript.cpp:4733-4746) is ChangeJob(2) +
+// InitStat: +50 SP, no Penya, RECCURENCE, BULLHAMS, VITALX and ACTIVITION; the Acrobat row (propJob.inc:5: HP 1.4, MP
+// 0.5, FP 0.5, DEF 1.4) gives 284 / 104 / 67, and an Itun yo-yo (15 - 12) x 4.2 + 15 x 1.1 = 29 (oracle
+// post15.job.acrobat.final-handoff)
+void test_ff_town_acrobat_job(void) {
+  static const FvChain v = {
+    .quest = {"QUEST_VOCACR_BFTRN", "QUEST_VOCACR_TRN1", "QUEST_VOCACR_TRN2", "QUEST_VOCACR_TRN3"}, .first_id = 53,
+    .npc = {"MaDa_Hent", "MaDa_Pyre", "MaFl_Tucani", "MaDa_Tailer"},
+    .wing = "II_SYS_BLI_BLI_DARKON", .land = {3896.0f, 59.0f, -4378.0f},
+    .job = FF_JOB_ACROBAT, .symbol = "JOB_ACROBAT", .sp = 50, .penya = 0, .max_mp = 104, .max_fp = 67,
+    .fp_sta20 = 85, .core = 18,
+    .rewards = {"II_SYS_SYS_SCR_RECCURENCE", "II_CHR_FOO_COO_BULLHAMS", "II_CHR_POT_DRI_VITALX", "II_CHR_SYS_SCR_ACTIVITION"},
+    .absent = "II_CHR_REF_REF_HOLD", .helmet = "II_ARM_M_ACR_HELMET0101", .weapon = "II_WEA_YOY_ITUN", .weapon_atk = 29,
+    .roster = "out/ff_town_acrobat_test.hzt", .guest = 3931u,
+  };
+  fv_first_job(&v);
+}
 
 // every lane: one frame of client 0's ordered key messages (a key, | FT_UI_UP for its release; FT_UI_CHAR | cp a
 // typed character) through ff_play_frame, run until a client frame takes them, then the FfInput that frame's new

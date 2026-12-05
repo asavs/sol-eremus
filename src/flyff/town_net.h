@@ -19,7 +19,7 @@
 #define FF_TOWN_SWINGS 4 // ATK1 through ATK4 before another attack request
 #define FF_TOWN_GROUND 64 // things on the ground at once across the town
 #define FF_TOWN_SKILLS 4    // job skills a FF_REQ_SKILLS carries
-#define FF_TOWN_MOBS 128    // mob ghosts the spawn regions hold at most
+#define FF_TOWN_MOBS 160    // mob ghosts the spawn regions hold at most
 #define FF_TOWN_BUFFS 28    // MAX_SKILLBUFF_COUNT (SkillInfluence.h:11)
 #define FF_TOWN_ACTION_SLOTS 5 // MAX_SLOT_QUEUE (ProjectCmn.h:902)
 
@@ -142,6 +142,7 @@ enum {
   FF_TID_PARTY_NOTMEMBER,   // TID_GAME_PARTYNOTEXMEMBER
   FF_TID_PARTY_NONE,        // TID_GAME_NOPARTY
   FF_TID_WRONGITEM,         // TID_GAME_WRONGITEM: the held item is not the hold the skill asks for
+  FF_TID_USINGNOTLEVEL,     // TID_GAME_USINGNOTLEVEL: a Blinkwing's dwLimitLevel1 is above the level
 };
 
 // a connection before it plays: it names its key, the server binds it to a character or says why not

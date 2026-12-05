@@ -3,20 +3,16 @@
 
 // CObject3D::IntersectRayTri (Object3D.cpp:2326-2458) uses the group's render faces, not the
 // optional collision mesh. xUtil3D.cpp:230-273 rejects back faces in the object's own space.
+// A skin vertex follows only its m_pPhysiqueVertex joint (:2380-2390), its render vertex's first influence.
 static void ff_pick_primitive(SubMeshDesc *part, m4 world, const EcsSkinnedModel *skin,
                               v3 origin, v3 dir, FfSurfaceHit *best) {
   m4 inv = m4_inv(world);
   v3 local = m4_mulv3(inv,origin,1), ray = m4_mulv3(inv,dir,0);
-  if (skin && skin->bone_matrices && part->joint_indices && part->joint_weights) {
+  if (skin && skin->bone_matrices && part->joint_indices) {
+    u32 joints = skin->matrix_count ? skin->matrix_count : skin->joint_count;
     for (u32 i=0; i<part->vertex_count; ++i) {
-      v3 posed = V3_ZERO;
-      for (u32 j=0; j<4; ++j) {
-        u32 joint = part->joint_indices[4*i+j];
-        f32 weight = V4_IDX(part->joint_weights[i],j);
-        if (weight && joint < (skin->matrix_count ? skin->matrix_count : skin->joint_count))
-          posed = v3_add(posed,v3_scale(m3x4_mulp(skin->bone_matrices[joint],part->positions[i]),weight));
-      }
-      part->positions[i] = posed;
+      u32 joint = part->joint_indices[4*i];
+      part->positions[i] = joint < joints ? m3x4_mulp(skin->bone_matrices[joint],part->positions[i]) : V3_ZERO;
     }
   }
   for (u32 i=0; i+2<part->index_count; i+=3) {

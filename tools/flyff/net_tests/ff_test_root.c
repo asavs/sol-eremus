@@ -146,6 +146,11 @@ void test_app_register(void) {
   REGISTER_TEST_MULTICORE(test_ff_town_mercenary_job);
   REGISTER_TEST_MULTICORE(test_ff_town_babari_berserk);
   REGISTER_TEST_MULTICORE(test_ff_town_assist_job);
+  REGISTER_TEST_MULTICORE(test_ff_town_saint_morning_wing);
+  REGISTER_TEST_MULTICORE(test_ff_town_darkon_wing);
+  REGISTER_TEST_MULTICORE(test_ff_town_saint_morning_lodestar);
+  REGISTER_TEST_MULTICORE(test_ff_town_magician_job);
+  REGISTER_TEST_MULTICORE(test_ff_town_acrobat_job);
   REGISTER_TEST_MULTICORE(test_ff_town_office_quests);
   REGISTER_TEST_MULTICORE(test_ff_town_uphill_drop);
   REGISTER_TEST_MULTICORE(test_ff_town_dorivinig);

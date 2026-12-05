@@ -27,6 +27,7 @@ typedef struct {
   u32 ready_ms; // dwSkillReadyType: the cast before the item is used, 0 for none
   i32 weapon_type, add_skill_min, add_skill_max; // dwWeaponType, nAddSkillMin, nAddSkillMax
   f32 attack_speed;                              // fAttackSpeed
+  i32 order[4]; // dwItemAtkOrder1-4: a named Blinkwing's x, y, z and angle
 } FfItemProp;
 
 // one CMover::m_ShopInventory row: a vendor's tab entry and the stack it sells (Mover.cpp:4591)
