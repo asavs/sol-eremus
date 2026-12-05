@@ -7,7 +7,7 @@ import weakref
 from pathlib import Path
 
 from tools.flyff import models
-from tools.flyff.play_data import MOB_MOTIONS, MOTIONS, PLAYER_MOTIONS, prepare_play
+from tools.flyff.play_data import CAST_SKILLS, MOB_MOTIONS, MOTIONS, PLAYER_MOTIONS, prepare_play
 from tools.flyff.tests import rig_fixture as rig
 from tools.flyff.tests import smoke_pack as smoke
 
@@ -354,7 +354,32 @@ class Authored:
                     {"dwName": k},
                 )
             )
-        jobs.append([ref("job", "JOB_MERCENARY", 115)] + [3.25] * 16)
+        # the Mercenary's sword chain, then the first jobs' casts: a KT_MAGIC plays three motions from dwUseMotion
+        merc = ref("job", "JOB_MERCENARY", 115)
+        for n, skill in enumerate(["SI_MER_ONE_SPLMASH", "SI_MER_ONE_KEENWHEEL", "SI_MER_ONE_BLINDSIDE"], 4):
+            k = ref("skill", skill, 739 + n)
+            motion = f"MTI_TEST_SKILL{n}"
+            pm[motion] = {"id": 3210 + n, "source": motion, "asset": motion}
+            skills.append((k, {"dwItemJob": "JOB_MERCENARY", "dwExeTarget": "EXT_MELEEATK",
+                               "dwUseChance": "WUI_TARGETINGOBJ", "dwSpellRegion": "SRO_DIRECT",
+                               "dwReferStat1": "DST_STR", "dwReferTarget1": "RT_ATTACK", "dwReferStat2": None,
+                               "dwAttackRange": "AR_SHORT", "dwUseMotion": motion, "dwSubDefine": 93 + n,
+                               "dwReqDisLV": 15, "ExpertMax": 1, "dwLinkKind": None, "dwReferValue1": 15},
+                           {"dwItemJob": merc, "dwUseMotion": ref("motionSlot", motion, 3210 + n)}))
+            ranks.append((ref("skillRank", "RANK_" + str(n), 93 + n),
+                          {"dwSkillLvl": 1, "dwName": skill, "dwAbilityMin": 8, "dwAtkAbilityMax": 9, "dwRepFp": 20,
+                           "dwReqMp": None, "dwCooldown": None, "dwCastingTime": None, "dwSkillRange": None},
+                          {"dwName": k}))
+        for n, skill in enumerate(CAST_SKILLS):
+            magic = skill.startswith("SI_ASS")
+            base = 4000 + 10 * n
+            for step in range(3 if magic else 1):
+                pm[f"MTI_TEST_CAST{n}_{step}"] = {"id": base + step, "source": "cast", "asset": f"cast/{n}/{step}"}
+            motion = f"MTI_TEST_CAST{n}_0"
+            skills.append((ref("skill", skill, 800 + n),
+                           {"dwSkillType": "KT_MAGIC" if magic else "KT_SKILL", "dwUseMotion": motion},
+                           {"dwUseMotion": ref("motionSlot", motion, base)}))
+        jobs.append([merc] + [3.25] * 16)
         table(
             "propJob.inc",
             "jobs",
@@ -481,10 +506,10 @@ int main(void) {
            ff_mob_specs[0].scan==7 && ff_mob_specs[0].berserk_hp==10 && ff_mob_specs[0].berserk_mul==1.5f && ff_mob_specs[0].speed==0.115f && ff_player_spec.speed==0.123f && ff_level_specs[2].xp==179 && ff_level_specs[3].xp==83 && FF_PARTYLEVEL_SPEC_COUNT==10 && ff_partylevel_specs[9].exp==66 && ff_partylevel_specs[1].exp==41 && ff_partylevel_specs[2].point==4 &&
            ff_job_specs[1].id==114 && FF_JOB_SPEC_COUNT==3 && ff_job_specs[2].id==115 && ff_job_specs[2].hp==3.25f &&
            ff_job_specs[2].speed==3.25f && !strcmp(ff_job_specs[2].name,"Sellsword") &&
-           !strcmp(ff_job_specs[2].symbol,"JOB_MERCENARY") && !strcmp(ff_job_specs[0].name,"Wanderer") && ff_job_specs[2].attack_motion==ff_job_specs[0].attack_motion && ff_skill_specs[1].range==7 && FF_SKILL_SPEC_COUNT==4 &&
+           !strcmp(ff_job_specs[2].symbol,"JOB_MERCENARY") && !strcmp(ff_job_specs[0].name,"Wanderer") && ff_job_specs[2].attack_motion==ff_job_specs[0].attack_motion && ff_skill_specs[1].range==7 && FF_SKILL_SPEC_COUNT==7 && ff_skill_specs[4].level==15 && FF_SKILLCAST_SPEC_COUNT==9 && !strcmp(ff_skillcast_specs[0].loop,"MTI_TEST_CAST0_1") && !strcmp(ff_skillcast_specs[7].fire,"MTI_TEST_CAST7_0") &&
            ff_skill_specs[2].id==741 && ff_skill_specs[2].level==10 && ff_skill_specs[2].fp==10 &&
            ff_skill_specs[2].refer==8 && ff_skill_specs[3].id==742 && ff_skill_specs[3].min==9 &&
-           ff_skill_specs[3].max==10 && ff_skill_specs[3].level==15 && FF_SKILLRANK_SPEC_COUNT==4);
+           ff_skill_specs[3].max==10 && ff_skill_specs[3].level==15 && FF_SKILLRANK_SPEC_COUNT==7);
 }
 """
             )

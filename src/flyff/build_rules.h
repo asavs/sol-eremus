@@ -21,11 +21,16 @@ static b32 ff_stats_spend(i32 *points, i32 *const stat[FF_STAT_COUNT], const i64
   return true;
 }
 
-// CWndSkillTreeEx::CheckSkill (WndField.cpp:6608): the character's level reaches the skill's and the prerequisite
-// skills reach their levels among the given ones
-static b32 ff_skill_allowed(const i32 *level, i32 character_level, i32 i) {
+// one job skill's new level in a FF_REQ_SKILLS word
+static u32 ff_skill_half(i32 i, i32 level) { return (u32)(i + 1) << 8 | (u32)level; }
+
+// CWndSkillTreeEx::CheckSkill (WndField.cpp:6608): the skill is one of the character's m_aJobSkill, the Vagrant's or
+// its own job's (Mover.cpp:1487-1498), the character's level reaches the skill's and the prerequisite skills reach
+// their levels among the given ones
+static b32 ff_skill_allowed(const i32 *level, i32 character_level, i32 job, i32 i) {
   if (i < 0 || i >= FF_JOB_SKILL_COUNT) return false;
   const FfJobSkill *k = &ff_job_skills[i];
+  if (k->kind != FF_JTYPE_BASE && k->job != job) return false;
   if (character_level < k->req_level) return false;
   if (k->re_skill1 >= 0 && level[k->re_skill1] < k->re_level1) return false;
   if (k->re_skill2 >= 0 && level[k->re_skill2] < k->re_level2) return false;
@@ -35,11 +40,11 @@ static b32 ff_skill_allowed(const i32 *level, i32 character_level, i32 i) {
 // CDPSrvr::OnDoUseSkillPoint (DPSrvr.cpp:3263-3296): levels never drop, never pass ExpertMax, and the whole
 // request is refused when it costs more than the remaining points. v15's server leaves the level and prerequisite
 // gate to the client's CheckSkill; this server applies it to every skill the request raises
-static b32 ff_skills_spend(i32 *level, i32 *points, const i32 *request, i32 character_level) {
+static b32 ff_skills_spend(i32 *level, i32 *points, const i32 *request, i32 character_level, i32 job) {
   i32 change = 0;
   for (i32 i = 0; i < FF_JOB_SKILL_COUNT; ++i) {
     if (request[i] < level[i] || request[i] > ff_job_skills[i].expert_max ||
-        (request[i] > level[i] && !ff_skill_allowed(request, character_level, i))) {
+        (request[i] > level[i] && !ff_skill_allowed(request, character_level, job, i))) {
       log_warn("Flaris: skill points refused (TID_RESKILLPOINT_ERROR) at %", fmt_cstr(ff_job_skills[i].symbol));
       return false;
     }

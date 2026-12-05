@@ -14,7 +14,7 @@ static void ff_town_client_bar(FfTownSeen *view, FfTownAsks *asks, FfPlayHud *hu
     b32 jobs = true;
     for (i32 i = 0; i < hud->draft_count; ++i) {
       u32 job = ff_town_job_of_slot(hud->draft[i]);
-      jobs = jobs && job, packed |= job << (3 * i);
+      jobs = jobs && job, packed |= job << (6 * i);
     }
     if (!jobs) ff_hud_message(hud, p, "The action slot accepts Vagrant skills.");
     if (!jobs || ff_town_ask(asks, FF_REQ_SKILL_BAR, packed, 0, 0, 0)) hud->bar_dirty = false;

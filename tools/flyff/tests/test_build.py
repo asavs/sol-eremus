@@ -9,9 +9,13 @@ from tools.flyff.play_data import SCHEMA, _emit
 
 
 ROOT = Path(__file__).resolve().parents[3]
-SKILL_COLUMNS = ["dwItemKind1", "dwItemKind2", "dwItemJob", "dwReqDisLV", "ExpertMax", "dwExpertLV", "dwSubDefine",
-                 "dwReSkill1", "dwReSkillLevel1", "dwReSkill2", "dwReSkillLevel2", "szName", "dwComboStyle", "dwHanded"]
-RANK_COLUMNS = ["dwName", "dwSkillLvl", "dwDestParam1", "dwDestParam2", "nAdjParamVal1", "nAdjParamVal2"]
+SKILL_COLUMNS = ["ver", "dwItemKind1", "dwItemKind2", "dwItemJob", "dwReqDisLV", "ExpertMax", "dwExpertLV",
+                 "dwSubDefine", "dwReSkill1", "dwReSkillLevel1", "dwReSkill2", "dwReSkillLevel2", "szName",
+                 "dwComboStyle", "dwHanded", "dwLinkKind", "dwSkillType", "dwExeTarget", "dwUseChance",
+                 "dwAttackRange", "dwReferStat1", "dwReferStat2", "dwReferTarget1", "dwReferTarget2", "dwReferValue1",
+                 "dwReferValue2", "nEvildoing", "dwSkillReady"]
+RANK_COLUMNS = ["dwName", "dwSkillLvl", "dwDestParam1", "dwDestParam2", "nAdjParamVal1", "nAdjParamVal2", "dwReqMp",
+                "dwRepFp", "dwCastingTime", "dwCooldown", "dwSkillTime"]
 BUFFS = [("SI_ASS_HEAL_PATIENCE", 46, "DST_HP_MAX", 80), ("SI_ASS_CHEER_QUICKSTEP", 114, "DST_SPEED", 16),
          ("SI_ASS_CHEER_HASTE", 20, "DST_ATTACKSPEED", 240), ("SI_ASS_CHEER_CATSREFLEX", 115, "DST_BLOCK_MELEE", 4),
          ("SI_ASS_CHEER_CANNONBALL", 50, "DST_DEX", 7), ("SI_ASS_CHEER_MENTALSIGN", 52, "DST_INT", 7),
@@ -25,13 +29,23 @@ class BuildPack:
     def __init__(self):
         skills, ranks, names = [], [], {"IDS_PROPSKILL_TXT_000300": "Haste (Event)", "IDS_PROPSKILL_TXT_000049": "Heap Up"}
 
-        def skill(symbol, ident, kind, job, req, prev=None, sub=0, ref=None, combo=None):
+        def skill(symbol, ident, kind, job, req, prev=None, sub=0, ref=None, combo=None, **fields):
+            values = {"ver": 6, "dwItemKind1": kind, "dwItemKind2": job, "dwItemJob": job, "dwReqDisLV": req,
+                      "ExpertMax": 10 if kind == "JTYPE_BASE" else 20, "dwExpertLV": 1, "dwSubDefine": sub,
+                      "dwReSkill1": prev, "dwReSkillLevel1": 3 if prev else None,
+                      "szName": f"IDS_PROPSKILL_TXT_{ident:06d}", "dwComboStyle": combo,
+                      "dwHanded": "HD_ONE" if combo else None, "dwSkillType": "KT_SKILL",
+                      "dwExeTarget": "EXT_MELEEATK", "dwUseChance": "WUI_TARGETINGOBJ",
+                      "dwAttackRange": "AR_SHORT", "dwReferStat1": "DST_STR", "dwReferTarget1": "RT_ATTACK",
+                      "dwReferValue1": 15, **fields}
             skills.append({"key": {"domain": "skill", "id": ident, "symbol": symbol},
-                           "values": [kind, job, job, req, 10 if kind == "JTYPE_BASE" else 20, 1, sub,
-                                      prev, 3 if prev else None, None, None, f"IDS_PROPSKILL_TXT_{ident:06d}", combo,
-                                      "HD_ONE" if combo else None],
+                           "values": [values.get(c) for c in SKILL_COLUMNS],
                            "references": {"dwSubDefine": {"domain": "skillRank", "id": ref}} if ref else {}})
             names.setdefault(f"IDS_PROPSKILL_TXT_{ident:06d}", symbol.split("_")[-1].title())
+
+        def rank(ident, symbol, level, dst=None, adj=None, **fields):
+            values = {"dwName": symbol, "dwSkillLvl": level, "dwDestParam1": dst, "nAdjParamVal1": adj, **fields}
+            ranks.append({"key": {"domain": "skillRank", "id": ident}, "values": [values.get(c) for c in RANK_COLUMNS]})
 
         skill("SI_VAG_ONE_CLEANHIT", 1, "JTYPE_BASE", "JOB_VAGRANT", 3, combo="CT_STEP")
         skill("SI_VAG_ONE_BRANDISH", 2, "JTYPE_BASE", "JOB_VAGRANT", 5, "SI_VAG_ONE_CLEANHIT", combo="CT_CIRCLE")
@@ -39,19 +53,30 @@ class BuildPack:
         skill("SI_GEN_EVE_HASTE", 300, "JTYPE_BASE", "JOB_VAGRANT", None, sub=2000)
         skill("SI_GEN_FLASH", 301, "JTYPE_COMMON", "JOB_VAGRANT", None)
         skill("SI_GEN_EVE_HEAPUP", 302, "JTYPE_COMMON", "JOB_VAGRANT", None, sub="SA_EVE_HEAPUP_LV01", ref=2100)
-        ranks.append({"key": {"domain": "skillRank", "id": 2001}, "values": ["SI_GEN_EVE_HASTE", 2, "DST_ATTACKSPEED",
-                                                                            None, 300, None]})
-        ranks.append({"key": {"domain": "skillRank", "id": 2100}, "values": ["SI_GEN_EVE_HEAPUP", 1, "DST_STA",
-                                                                            None, 10, None]})
+        rank(2001, "SI_GEN_EVE_HASTE", 2, "DST_ATTACKSPEED", 300)
+        rank(2100, "SI_GEN_EVE_HEAPUP", 1, "DST_STA", 10)
+        # a Mercenary's KT_SKILL melee skill and a KT_MAGIC heal of the Assist's, each over every rank
+        skill("SI_MER_ONE_SPLMASH", 4, "JTYPE_EXPERT", "JOB_MERCENARY", 15, sub=3000, combo="CT_STEP", ExpertMax=2)
+        for level in (1, 2):
+            rank(3000 + level - 1, "SI_MER_ONE_SPLMASH", level, dwRepFp=20 + level)
+        skill("SI_ASS_HEAL_HEALING", 44, "JTYPE_EXPERT", "JOB_ASSIST", 15, sub=3100, ExpertMax=2, dwSkillType="KT_MAGIC",
+              dwExeTarget="EXT_ANOTHERWITH", dwAttackRange="AR_RANGE", dwReferStat1="DST_INT", dwReferTarget1="RT_HEAL",
+              dwReferValue1=30, nEvildoing=1, dwLinkKind="IK3_CHEERSTICK", dwSkillReady=0)
+        for level in (1, 2):
+            rank(3100 + level - 1, "SI_ASS_HEAL_HEALING", level, "DST_HP", 80 + 20 * level, dwReqMp=17,
+                 dwCastingTime=600)
         tokens = ["MaFl_Helper", "{", "setting", "{", "AddMenu", "(", "MMI_NPC_BUFF", ")", ";",
                   "SetBuffSkill", "(", "SI_GEN_EVE_HASTE", ",", "2", ",", "1", ",", "30", ",", "3600000", ")", ";",
                   "SetBuffSkill", "(", "SI_GEN_EVE_HEAPUP", ",", "1", ",", "1", ",", "30", ",", "3600000", ")", ";",
                   "}", "}"]
         tokens += ["MaFl_Helper_ver12", "{", "setting", "{", "AddMenu", "(", "MMI_NPC_BUFF", ")", ";"]
         for n, (symbol, ident, dst, adj) in enumerate(BUFFS):
-            skill(symbol, ident, "JTYPE_EXPERT", "JOB_ASSIST", 20, sub=1000 + 20 * n)
-            ranks.append({"key": {"domain": "skillRank", "id": 1000 + 20 * n + 6},
-                          "values": [symbol, 7, dst, None, adj, None]})
+            skill(symbol, ident, "JTYPE_EXPERT", "JOB_ASSIST", 20, sub=1000 + 20 * n, dwSkillType="KT_MAGIC",
+                  dwExeTarget="EXT_ANOTHERWITH", dwReferStat1="DST_INT", dwReferTarget1="RT_TIME",
+                  dwReferValue1=20000, dwSkillReady=0)
+            for level in range(1, 21):
+                rank(1000 + 20 * n + level - 1, symbol, level, dst, adj if level == 7 else level, dwReqMp=30,
+                     dwCastingTime=1000, dwSkillTime=240000)
             tokens += ["SetBuffSkill", "(", symbol, ",", "7", ",", "1", ",", "60", ",", "3600000", ")", ";"]
         tokens += ["}", "}"]
 
@@ -65,7 +90,8 @@ class BuildPack:
             ("server", "propSkillAdd.csv"): table("skillRanks", {"columns": RANK_COLUMNS, "records": ranks}),
             ("server", "character.inc"): table("characters", {"tokens": tokens}),
             ("client", "defineNeuz.h"): table("definitions", {"symbols": {"MMI_NPC_BUFF": 74}}),
-            ("server", "defineItemkind.h"): table("definitions", {"symbols": {"HD_ONE": 1, "HD_TWO": 2}}),
+            ("server", "defineItemkind.h"): table("definitions", {"symbols": {
+                "HD_ONE": 1, "HD_TWO": 2, "IK3_CHEERSTICK": 4, "JOB_VAGRANT": 0, "JOB_MERCENARY": 1, "JOB_ASSIST": 3}}),
             ("server", "propSkill.txt.txt"): table("locale", {"strings": names}),
             ("client", "defineText.h"): table("definitions", {"symbols": {"TID_GAME_NPCBUFF_LEVELLIMIT": 3573,
                                                                           "TID_GAME_NPCBUFF_FAILED": 3500,
@@ -112,9 +138,21 @@ def authored(label, **fields):
 class BuildDataTests(unittest.TestCase):
     def test_tables(self):
         inc = prepare_build(BuildPack())
-        self.assertIn("FF_JOB_SKILL_COUNT = 3, FF_NPC_BUFF_COUNT = 11", inc)
-        self.assertIn('{2u,"SI_VAG_ONE_BRANDISH",0,1,5,10,0,3,-1,0,2,"WIDC_CUSTOM3",1}', inc)
-        self.assertIn('{3u,"SI_VAG_ONE_OVERCUTTER",0,1,10,10,1,3,-1,0,3,"WIDC_CUSTOM4",1}', inc)
+        self.assertIn("FF_JOB_SKILL_COUNT = 14, FF_NPC_BUFF_COUNT = 11, FF_JOB_SKILL_RANK_COUNT = 184, "
+                      "FF_SKILL_BUFF_COUNT = 180", inc)
+        self.assertIn('{2u,"SI_VAG_ONE_BRANDISH",0,1,5,10,0,3,-1,0,2,"WIDC_CUSTOM3",1,0,-1}', inc)
+        self.assertIn('{3u,"SI_VAG_ONE_OVERCUTTER",0,1,10,10,1,3,-1,0,3,"WIDC_CUSTOM4",1,0,-1}', inc)
+        # the Vagrant's tree, then each first job's own by dwReqDisLV: a first-job skill has no native icon
+        self.assertIn('{3u,"SI_VAG_ONE_OVERCUTTER",0,1,10,10,1,3,-1,0,3,"WIDC_CUSTOM4",1,0,-1},\n'
+                      '{4u,"SI_MER_ONE_SPLMASH",1,2,15,2,-1,0,-1,0,1,NULL,1,1,-1},\n'
+                      '{44u,"SI_ASS_HEAL_HEALING",1,2,15,2,-1,0,-1,0,0,NULL,-1,3,4},', inc)
+        # Heal's cast row: KT_MAGIC, EXT_ANOTHERWITH, AR_RANGE, RT_HEAL on INT by 30; its ranks keep a quarter of an
+        # unset-cooldown version-6 dwCastingTime (Project.cpp:2594-2600) and the DST_HP amount
+        self.assertIn("{1,2,0,10.0f,{3,-1},{3,0},{30,0},1},", inc)
+        self.assertIn("{4u,1,1,17,0,150,0,-1,100},\n{4u,2,2,17,0,150,0,-1,120},", inc)
+        self.assertIn("{3u,2,2,0,22,0,-1,-1,0},", inc)
+        self.assertIn('{20u,"SI_ASS_CHEER_HASTE",2,20,0,1,20,240000u,{FF_BDST_ATTACKSPEED,-1},{2,0},'
+                      '{"DST_ATTACKSPEED",0},NULL,0u,"Haste"},', inc)
         self.assertIn("enum { FF_COMBO_NONE, FF_COMBO_STEP, FF_COMBO_CIRCLE, FF_COMBO_FINISH, FF_COMBO_GENERAL };", inc)
         self.assertIn('{49u,"SI_ASS_CHEER_HEAPUP",7,1,60,1,20,3600000u,{FF_BDST_STA,-1},{14,0},{"DST_STA",0},'
                       '"MaFl_Helper_ver12",0u,"Heap Up"}', inc)

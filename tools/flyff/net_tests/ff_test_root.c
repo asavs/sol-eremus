@@ -75,6 +75,13 @@ void test_app_register(void) {
   REGISTER_TEST_MULTICORE(test_ff_town_skill_roster);
   REGISTER_TEST_MULTICORE(test_ff_town_skill_rejoin);
   REGISTER_TEST_MULTICORE(test_ff_town_skill_ranks);
+  REGISTER_TEST_MULTICORE(test_ff_town_first_job_learning);
+  REGISTER_TEST_MULTICORE(test_ff_town_first_job_weapon);
+  REGISTER_TEST_MULTICORE(test_ff_town_first_job_heal);
+  REGISTER_TEST_MULTICORE(test_ff_town_first_job_buffs);
+  REGISTER_TEST_MULTICORE(test_ff_town_first_job_slash);
+  REGISTER_TEST_MULTICORE(test_ff_town_first_job_burst_crack);
+  REGISTER_TEST_MULTICORE(test_ff_town_first_job_restart);
   REGISTER_TEST_MULTICORE(test_ff_town_buff_clocks);
   REGISTER_TEST_MULTICORE(test_ff_mob_idle);
   REGISTER_TEST_MULTICORE(test_ff_mob_wander);

@@ -56,6 +56,8 @@ static FfAppletRect ff_build_control(FfAppletRect f, i32 window, const char *sym
 
 // CWndSkillTreeEx::GetSkillPoint (WndField.cpp:7131): the Vagrant icon is its custom control, one pixel lower
 static FfAppletRect ff_build_skill_icon(FfAppletRect f, i32 window, i32 i) {
+  // the first jobs' pages are not drawn yet: their skills have no icon here
+  if (!ff_job_skills[i].icon) return (FfAppletRect){0};
   FfAppletRect r = ff_build_control(f, window, ff_job_skills[i].icon);
   r.y += 1;
   r.h -= 1;
@@ -82,10 +84,17 @@ static void ff_build_answer(FfBuild *b, FfApplets *a, FfPlay *p, i32 slot, b32 y
     ok = ff_stats_take(&b->stats, yes, add);
     if (ok) ff_town_ask(b->asks, FF_REQ_STATS, (u32)add[0], (u32)add[1], (u32)add[2], (u32)add[3]);
   } else if (b->asks) {
-    u32 level[FF_TOWN_SKILLS] = {0};
     ok = ff_skills_take(&b->skills, yes);
-    for (i32 i = 0; i < FF_JOB_SKILL_COUNT; ++i) level[i] = (u32)b->skills.staged[i];
-    if (ok) ff_town_ask(b->asks, FF_REQ_SKILLS, level[0], level[1], level[2], level[3]);
+    // the raised skills in tree order, eight to a request, so each prerequisite lands with or before its skill
+    u32 word[4] = {0}, n = 0;
+    for (i32 i = 0; ok && i < FF_JOB_SKILL_COUNT; ++i) {
+      if (b->skills.staged[i] == b->skills.level[i]) continue;
+      word[n / 2] |= ff_skill_half(i, b->skills.staged[i]) << (16 * (n % 2));
+      if (++n < 8 && i + 1 < FF_JOB_SKILL_COUNT) continue;
+      ff_town_ask(b->asks, FF_REQ_SKILLS, word[0], word[1], word[2], word[3]);
+      word[0] = word[1] = word[2] = word[3] = 0, n = 0;
+    }
+    if (n) ff_town_ask(b->asks, FF_REQ_SKILLS, word[0], word[1], word[2], word[3]);
   } else ok = stats ? ff_stats_confirm(&b->stats, p, yes) : ff_skills_confirm(&b->skills, p, yes);
   log_info("Flaris: % % %", fmt_cstr(win->symbol), fmt_cstr(yes ? "yes" : "no"), fmt_cstr(ok ? "applied" : "not applied"));
   ff_applets_close(a, win->id);
@@ -299,8 +308,14 @@ static void ff_build_parity_buffs(StringBuilder *sb, const FfTownBuffView *bs) {
 
 static void ff_build_parity_skills(StringBuilder *sb, const FfSkills *sk) {
   sb_append(sb, "skills {");
-  for (i32 i = 0; i < FF_JOB_SKILL_COUNT; ++i)
-    sb_append_format(sb, "%\"%\":%", fmt_cstr(i ? "," : ""), fmt_cstr(ff_job_skills[i].symbol), fmt_i32(sk->level[i]));
+  // the Vagrant page and every learned first-job skill
+  b32 first = true;
+  for (i32 i = 0; i < FF_JOB_SKILL_COUNT; ++i) {
+    if (!ff_job_skills[i].icon && !sk->level[i]) continue;
+    sb_append_format(sb, "%\"%\":%", fmt_cstr(first ? "" : ","), fmt_cstr(ff_job_skills[i].symbol),
+                     fmt_i32(sk->level[i]));
+    first = false;
+  }
   sb_append(sb, "}");
 }
 
