@@ -1407,9 +1407,11 @@ ecs_system(ff_town_stride, EcsIn(FfInput), EcsInOut(FfBody), EcsInOut(FfStride),
            ecs_deps(EcsExternIn(FfMob), EcsExternIn(FfTownMobs))) {
   NetTick tick = net_sim_tick(ecs_sys_get_resource(NetSimTime), it->step);
   u32 steps = ff_town_steps(tick);
-  FfMotionWorld movement = ff_motion_server_world();
+  FfMotionWorld authority = ff_motion_server_world(), prediction = ff_motion_predict_world();
   for (i32 i = 0; i < it->count; i++) {
-    if (!net_predicted_simulate(ecs_sys_get_component_optional(NetPredicted, i), tick)) continue;
+    const NetPredicted *predicted = ecs_sys_get_component_optional(NetPredicted, i);
+    if (!net_predicted_simulate(predicted, tick)) continue;
+    const FfMotionWorld *movement = predicted ? &prediction : &authority;
     const FfInput *in = ecs_sys_get_component(FfInput, i);
     FfBody *b = ecs_sys_get_component_mut(FfBody, i);
     FfStride *t = ecs_sys_get_component_mut(FfStride, i);
@@ -1437,7 +1439,7 @@ ecs_system(ff_town_stride, EcsIn(FfInput), EcsInOut(FfBody), EcsInOut(FfStride),
       w.step = ff_swing_rate(ff_motion_defs[t->clip - 1].rate, ff_combat_attack_speed(&f));
     }
     for (u32 s = 0; s < steps; ++s) {
-      ff_motion_process(&m, speed, &movement);
+      ff_motion_process(&m, speed, movement);
       m.died = m.blocked = false;
       if (s == 0 && ff_swing_step(&w, ff_town_contact, t) == FF_SWING_RELEASED) {
         ++t->releases;
@@ -1514,7 +1516,7 @@ static u32 ff_town_attack(FfTownCtx *x, u32 slot, u32 serial, u32 skill, u32 use
     v3 from = {at.x, at.y + .5f, at.z}, to = m->pos;
     to.y += .5f;
     f32 f;
-    if (ff_collision_line(from, to, true, &f)) return FF_TID_RANGE;
+    if (ff_collision_line(from, to, FF_COLL_SERVER, &f)) return FF_TID_RANGE;
   }
   const FfMotionDef *clip =
       ff_model_motion_def(ff_player_type, ff_player_spec.id, k ? (CString)k->motion : (CString)ff_job_specs[0].attack_motion);
@@ -1602,7 +1604,7 @@ static void ff_town_arrive(FfTownCtx *x) {
   bar->approach = false;
   v3 from = {at.x, at.y + .5f, at.z}, to = {m->pos.x, m->pos.y + .5f, m->pos.z};
   f32 f;
-  u32 refused = ff_collision_line(from, to, true, &f) ? FF_TID_BLOCKTARGETING
+  u32 refused = ff_collision_line(from, to, FF_COLL_SERVER, &f) ? FF_TID_BLOCKTARGETING
                                                 : ff_town_attack(x, bar->target, bar->serial, bar->slot[bar->queue],
                                                                  FF_SKILL_USE_QUEUEING);
   if (!refused) return;
@@ -2614,7 +2616,7 @@ static v3 ff_town_item_rest(const FfItemSpawnSpec *g, const i32 *point) {
   v3 at = {(f32)point[0], g->y + 1.0f, -(f32)point[1]};
   f32 y, land;
   b32 on_land = flyff_world_land_height(at.x, at.z, &land);
-  if (!ff_collision_under(at, true, &y)) y = on_land ? land : at.y;
+  if (!ff_collision_under(at, FF_COLL_SERVER, &y)) y = on_land ? land : at.y;
   if (on_land && y < land) y = land;
   return (v3){at.x, y, at.z};
 }

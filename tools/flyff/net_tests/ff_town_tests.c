@@ -466,7 +466,7 @@ hz_internal void ft_run(FtSim *s, u32 ticks) {
 hz_internal b32 ft_stand(v3 p, f32 *y) {
   v3 slide = {0};
   if (!flyff_world_height(p.x, p.z, y)) return false;
-  ff_collision_support((v3){p.x, *y + 1.5f, p.z}, true, y, &slide);
+  ff_collision_support((v3){p.x, *y + 1.5f, p.z}, FF_COLL_SERVER, y, &slide);
   return true;
 }
 
@@ -484,7 +484,7 @@ hz_internal b32 ft_clear(v3 a, v3 b, b32 wide) {
       if (!ft_stand((v3){x, 0, z}, &y) || flyff_world_attribute(x, z) % FF_ATTR_NOFLY) return false;
       if (k == 0 && d > 0 && m_absf(y - last) > 0.3f) return false;
       if (k == 0) last = y;
-      v3 probe = ff_collision_slide((v3){x, y + 0.4f, z}, test, true);
+      v3 probe = ff_collision_slide((v3){x, y + 0.4f, z}, test, FF_COLL_SERVER);
       if (probe.x != test.x || probe.z != test.z) return false;
     }
     if (d >= len) return true;
@@ -3007,8 +3007,8 @@ void test_ff_town_skill_obstruction(void) {
     v3 raise = {0, .5f, 0};
     f32 f;
     test_check_true(ff_combat_reach(actor, across, ff_skill_specs[0].reach, ff_player_spec.radius, ff_mob_specs[mob->spec].radius));
-    test_check_true(ff_collision_line(v3_add(actor, raise), v3_add(across, raise), true, &f));
-    test_check_true(!ff_collision_line(v3_add(actor, raise), v3_add(front, raise), true, &f));
+    test_check_true(ff_collision_line(v3_add(actor, raise), v3_add(across, raise), FF_COLL_SERVER, &f));
+    test_check_true(!ff_collision_line(v3_add(actor, raise), v3_add(front, raise), FF_COLL_SERVER, &f));
   }
   lane_sync();
   ft_ask(s, 0, FF_REQ_ATTACK, slot, serial, 1, 0);
@@ -11507,8 +11507,8 @@ void test_ff_town_world_quest_items(void) {
   fw_pick(s, 0, first, yorn, false);
   test_check_true(fw_fire(s, row, true) == 0);
   test_check_true(fw_fire(s, row, false) == 1);
-  // a Yorn left lying is on both grounds through its 180th second and gone from both after it (CItem::Process,
-  // Item.cpp:550-555); the row's clock held off meanwhile (setup)
+  // a Yorn left lying is still on the server ground at exactly its 180th second and gone the tick after
+  // (CItem::Process's strict >, Item.cpp:550-555); the row's clock held off meanwhile (setup)
   if (is_main_thread()) {
     test_check_true(fw_lying(s->c[0].w, yorn, serial, FW_SLOTS) == 1);
     first = serial[0];
@@ -11520,11 +11520,11 @@ void test_ff_town_world_quest_items(void) {
     drop_tick = ft_ground(s->sw, first)->drop_tick;
   }
   lane_sync();
-  ft_run_to(s, drop_tick + 180 * 60 - 1);
-  if (is_main_thread()) test_check_true(ft_ground(s->sw, first) && ft_ground(s->c[0].w, first));
+  ft_run_to(s, drop_tick + 180 * 60);
+  if (is_main_thread()) test_check_true(ft_tick(s) == drop_tick + 180 * 60 && ft_ground(s->sw, first) && ft_ground(s->c[0].w, first));
   lane_sync();
-  ft_run_to(s, drop_tick + 180 * 60 + 2);
-  if (is_main_thread()) test_check_true(!ft_ground(s->sw, first));
+  ft_run_to(s, drop_tick + 180 * 60 + 1);
+  if (is_main_thread()) test_check_true(ft_tick(s) == drop_tick + 180 * 60 + 1 && !ft_ground(s->sw, first));
   lane_sync();
   ft_run(s, 30);
   if (is_main_thread()) {
@@ -11607,5 +11607,67 @@ void test_ff_town_item_row_rates(void) {
     lane_sync();
   }
   if (is_main_thread()) ft_destroy(s);
+  lane_sync();
+}
+
+// Obj_MaFlPrMarseTorch01.o3d's header box is reversed on X and Z. Both worlds run ff_town_stride on the same keys:
+// the authority's sorted box lets the torch's mesh turn the avatar aside, while the client predicting it meets the box
+// as Neuz's IsTouchOBB_Line does, never, and walks straight through. Snapshots are held back so each keeps its own walk;
+// released, the server's position wins
+void test_ff_town_reversed_box_prediction(void) {
+  local_shared FtSim *s;
+  local_shared v3 start, torch;
+  local_shared b32 ready;
+  if (is_main_thread()) {
+    s = ft_create(NULL);
+    ft_client_open(s, 0, 3102u, 0x3102ull);
+    ready = false;
+    // the first such torch with walkable ground three metres either side (the private window holds the Unknown ID
+    // row's tile and its torches)
+    for (u32 i = 0; i < FF_COLL_INSTANCES && !ready; ++i) {
+      const FfCollModel *m = ff_coll_models + ff_coll_instances[i].model;
+      torch = ff_coll_instances[i].transform.position;
+      ready = m->bound_lo.x > m->bound_hi.x && m->bound_lo.y <= m->bound_hi.y && m->bound_lo.z > m->bound_hi.z;
+      for (i32 k = -6; k <= 6 && ready; ++k) ready = flyff_world_attribute(torch.x, torch.z + .5f * (f32)k) == FF_ATTR_NONE;
+    }
+    test_check_true(ready);
+    start = (v3){torch.x - .1f, 0, torch.z - 3};
+    ready = ready && flyff_world_height(start.x, start.z, &start.y);
+  }
+  lane_sync();
+  if (!ready) {
+    if (is_main_thread()) ft_destroy(s);
+    lane_sync();
+    return;
+  }
+  ft_run(s, 60);
+  if (is_main_thread()) {
+    ft_place(s, 0, start);
+    ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfStride)->angle = 0;
+  }
+  lane_sync();
+  ft_run(s, 60);
+  if (is_main_thread()) {
+    test_check_true(v3_length(v3_sub(FT_CLIENT(s, 0, FfBody)->pos, start)) < .05f);
+    test_check_true(ecs_component_get(s->c[0].w, ft_own(s, 0), NetPredicted) != NULL);
+    s->drop_snapshots = true;
+    s->c[0].keys = FF_KEY_AHEAD;
+  }
+  lane_sync();
+  ft_run(s, (u32)(6.0f / FT_STEP) + 1);
+  if (is_main_thread()) {
+    v3 client = FT_CLIENT(s, 0, FfBody)->pos, server = FT_SERVER(s, 0, FfBody)->pos;
+    test_check_true(client.z > torch.z + 2 && m_absf(client.x - start.x) < .001f);
+    test_check_true(server.z < torch.z || m_absf(server.x - start.x) > .05f);
+    s->c[0].keys = 0;
+    s->drop_snapshots = false;
+  }
+  lane_sync();
+  ft_run(s, 65);
+  if (is_main_thread()) {
+    v3 server = FT_SERVER(s, 0, FfBody)->pos;
+    test_check_true(v3_length(v3_sub(FT_CLIENT(s, 0, FfBody)->pos, server)) < .01f);
+    ft_destroy(s);
+  }
   lane_sync();
 }
