@@ -1,6 +1,8 @@
 #ifndef FF_PLAY_HUD_H
 #define FF_PLAY_HUD_H
 
+#define FF_TASKBAR_SKILL 0x80000000u
+
 typedef struct {
   f32 x,y,w,h;
   HzUIFloatingAttachPointType anchor;
@@ -41,7 +43,8 @@ typedef struct {
   FfHudNotice notices[FF_HUD_NOTICES];
   u32 notice_seq;
   String (*said)(Allocator *a, u32 kind, u32 skill, i32 row); // the game's words for an NPC buff refusal
-  u32 taskbar[8][9];
+  u32 taskbar[8][9];         // an item id, or FF_TASKBAR_SKILL | a job skill + 1
+  u32 cast_job;              // network play: a taskbar buff or heal to ask the server to cast, its job skill + 1
   b32 revive, revival_down; // the Lodestar button was clicked since the runtime last asked; pressed on it
   f32 cast;                    // network play: how much of the server's item cast has run, 0 when none runs
   b32 cast_shown;              // the avatar is on screen: the gauge stands over the top of its bounds at cast_x, cast_y
@@ -164,6 +167,27 @@ static void ff_hud_use(FfPlayHud *hud, FfPlay *play, i32 slot) {
 
 static void ff_hud_skill_shortcut(FfPlayHud *hud, FfPlay *p, i32 slot) {
   if (!ff_hud_busy(hud) && ff_hud_default_action(hud,p,slot)) ff_hud_use(hud,p,slot);
+}
+
+// a job skill's name as the skill tree and taskbar label it: its symbol after the last underscore
+static String ff_hud_skill_label(u32 i) {
+  CString symbol = (CString)ff_job_skills[i].symbol;
+  u32 n = (u32)cstr_len(symbol), at = n;
+  while (at > 0 && symbol[at - 1] != '_') --at;
+  return (String){.value = (char *)symbol + at, .len = n - at};
+}
+
+// CWndMgr::UseSkillShortCut for a taskbar SHORTCUT_SKILL (WndManager.cpp:6808-6850): nothing while the Action Slot
+// runs; a melee skill runs as its shortcut on the selected target, and a buff or heal is asked of the server
+static void ff_hud_job_shortcut(FfPlayHud *hud, FfPlay *p, u32 job) {
+  if (ff_hud_busy(hud) || !job || job > FF_JOB_SKILL_COUNT) return;
+  for (i32 slot = 1; slot <= FF_SKILL_SPEC_COUNT; ++slot)
+    if (ff_skill_specs[slot - 1].id == ff_job_skills[job - 1].id) {
+      ff_hud_use(hud, p, slot);
+      return;
+    }
+  if (p->remote) hud->cast_job = job;
+  else ff_hud_message(hud, p, "Action unavailable: check target, skill and resources.");
 }
 
 static b32 ff_play_hud_input(FfPlayHud *hud, FfPlay *p, const InputSystem *in, f32 w, f32 h) {

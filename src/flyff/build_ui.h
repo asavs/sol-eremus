@@ -18,6 +18,9 @@ typedef struct {
   FfTownAsks *asks; // spending goes to the server, which answers with the character
   i32 place;        // a skill icon double-clicked for the Action Slot: its job skill + 1
   i32 click_icon;   // the icon the last click focused, + 1
+  i32 drag;         // a learned skill's icon pressed and held: its job skill + 1
+  i32 drop;         // a skill icon let go away from where it was pressed: its job skill + 1, at drop_at
+  f32 drag_at[2], drop_at[2];
   f32 time, click_time;
 } FfBuild;
 
@@ -54,12 +57,49 @@ static FfAppletRect ff_build_control(FfAppletRect f, i32 window, const char *sym
   return c ? ff_applet_at(f, c->rect.x, c->rect.y, c->rect.w, c->rect.h) : (FfAppletRect){0};
 }
 
-// CWndSkillTreeEx::GetSkillPoint (WndField.cpp:7131): the Vagrant icon is its custom control, one pixel lower
-static FfAppletRect ff_build_skill_icon(FfAppletRect f, i32 window, i32 i) {
-  FfAppletRect r = ff_build_control(f, window, ff_job_skills[i].icon);
-  r.y += 1;
-  r.h -= 1;
-  return r;
+typedef struct {
+  const char *symbol;
+  i32 x, y;
+} FfBuildExpertIcon;
+
+// GetSkillPoint's nRectX and nRectY for the first jobs' skills (WndField.cpp:7155-7205)
+static const FfBuildExpertIcon ff_build_expert_icons[] = {
+  {"SI_MER_ONE_SPLMASH", 34, 109},         {"SI_MER_SHIELD_PROTECTION", 34, 161},
+  {"SI_MER_ONE_KEENWHEEL", 84, 97},        {"SI_MER_ONE_BLOODYSTRIKE", 84, 123},
+  {"SI_MER_SHIELD_PANBARRIER", 84, 149},   {"SI_MER_SUP_IMPOWERWEAPON", 84, 175},
+  {"SI_MER_ONE_BLINDSIDE", 134, 97},       {"SI_MER_ONE_REFLEXHIT", 134, 123},
+  {"SI_MER_ONE_SNEAKER", 134, 149},        {"SI_MER_SUP_SMITEAXE", 134, 175},
+  {"SI_MER_SUP_BLAZINGSWORD", 134, 201},   {"SI_MER_ONE_SPECIALHIT", 184, 97},
+  {"SI_MER_ONE_GUILOTINE", 184, 123},      {"SI_MER_SUP_AXEMASTER", 184, 175},
+  {"SI_MER_SUP_SWORDMASTER", 184, 201},    {"SI_ASS_HEAL_HEALING", 18, 135},
+  {"SI_ASS_HEAL_PATIENCE", 64, 109},       {"SI_ASS_CHEER_QUICKSTEP", 64, 135},
+  {"SI_ASS_CHEER_MENTALSIGN", 64, 161},    {"SI_ASS_KNU_TAMPINGHOLE", 64, 187},
+  {"SI_ASS_HEAL_RESURRECTION", 110, 109},  {"SI_ASS_CHEER_HASTE", 110, 135},
+  {"SI_ASS_CHEER_HEAPUP", 110, 161},       {"SI_ASS_CHEER_STONEHAND", 110, 187},
+  {"SI_ASS_CHEER_CIRCLEHEALING", 156, 109}, {"SI_ASS_CHEER_CATSREFLEX", 156, 135},
+  {"SI_ASS_CHEER_BEEFUP", 156, 161},       {"SI_ASS_KNU_BURSTCRACK", 156, 187},
+  {"SI_ASS_HEAL_PREVENTION", 202, 109},    {"SI_ASS_CHEER_CANNONBALL", 202, 135},
+  {"SI_ASS_CHEER_ACCURACY", 202, 161},     {"SI_ASS_KNU_POWERFIST", 202, 187},
+};
+
+// CWndSkillTreeEx::GetSkillPoint (WndField.cpp:7131-7303): the Vagrant icon is its custom control, one pixel lower;
+// a first job's is 24 square at nRectX less nExpertGapX 9 and nRectY less nExpertGapY 90 from WIDC_STATIC5's
+// corner, shown only on the character's own job's page (InitItem, WndField.cpp:6695-6760)
+static FfAppletRect ff_build_skill_icon(FfAppletRect f, i32 window, i32 i, i32 job) {
+  const FfJobSkill *k = &ff_job_skills[i];
+  if (k->icon) {
+    FfAppletRect r = ff_build_control(f, window, k->icon);
+    r.y += 1;
+    r.h -= 1;
+    return r;
+  }
+  const FfAppletControl *page = ff_applet_control(window, "WIDC_STATIC5");
+  if (k->kind != FF_JTYPE_EXPERT || k->job != job || !page) return (FfAppletRect){0};
+  for (u32 n = 0; n < ARRAY_SIZE(ff_build_expert_icons); ++n)
+    if (cstr_equal((CString)ff_build_expert_icons[n].symbol, (CString)k->symbol))
+      return ff_applet_at(f, page->rect.x + ff_build_expert_icons[n].x - 9,
+                          page->rect.y + ff_build_expert_icons[n].y - 90, 24, 24);
+  return (FfAppletRect){0};
 }
 
 static void ff_build_center(FfApplets *a, i32 id) {
@@ -82,10 +122,17 @@ static void ff_build_answer(FfBuild *b, FfApplets *a, FfPlay *p, i32 slot, b32 y
     ok = ff_stats_take(&b->stats, yes, add);
     if (ok) ff_town_ask(b->asks, FF_REQ_STATS, (u32)add[0], (u32)add[1], (u32)add[2], (u32)add[3]);
   } else if (b->asks) {
-    u32 level[FF_TOWN_SKILLS] = {0};
     ok = ff_skills_take(&b->skills, yes);
-    for (i32 i = 0; i < FF_JOB_SKILL_COUNT; ++i) level[i] = (u32)b->skills.staged[i];
-    if (ok) ff_town_ask(b->asks, FF_REQ_SKILLS, level[0], level[1], level[2], level[3]);
+    // the raised skills in tree order, eight to a request, so each prerequisite lands with or before its skill
+    u32 word[4] = {0}, n = 0;
+    for (i32 i = 0; ok && i < FF_JOB_SKILL_COUNT; ++i) {
+      if (b->skills.staged[i] == b->skills.level[i]) continue;
+      word[n / 2] |= ff_skill_half(i, b->skills.staged[i]) << (16 * (n % 2));
+      if (++n < 8 && i + 1 < FF_JOB_SKILL_COUNT) continue;
+      ff_town_ask(b->asks, FF_REQ_SKILLS, word[0], word[1], word[2], word[3]);
+      word[0] = word[1] = word[2] = word[3] = 0, n = 0;
+    }
+    if (n) ff_town_ask(b->asks, FF_REQ_SKILLS, word[0], word[1], word[2], word[3]);
   } else ok = stats ? ff_stats_confirm(&b->stats, p, yes) : ff_skills_confirm(&b->skills, p, yes);
   log_info("Flaris: % % %", fmt_cstr(win->symbol), fmt_cstr(yes ? "yes" : "no"), fmt_cstr(ok ? "applied" : "not applied"));
   ff_applets_close(a, win->id);
@@ -128,7 +175,10 @@ static b32 ff_build_click(FfBuild *b, FfApplets *a, FfPlay *p, f32 x, f32 y) {
   if (ff_applet_strcmp(sym, "APP_SKILL3")) return false;
   FfSkills *sk = &b->skills;
   for (i32 i = 0; i < FF_JOB_SKILL_COUNT; ++i)
-    if (ff_build_hit(ff_build_skill_icon(f, id, i), x, y)) {
+    if (ff_build_hit(ff_build_skill_icon(f, id, i, p->job), x, y)) {
+      // an icon is picked up to drag onto the taskbar, which takes a learned skill only (CWndSkillTreeEx::OnMouseMove,
+      // WndField.cpp:7397-7421; SetForbid, WndTaskBar.cpp:1917-1924)
+      if (sk->level[i] >= 1) b->drag = i + 1, b->drag_at[0] = x, b->drag_at[1] = y;
       b32 ok = ff_skills_select(sk, p, i);
       log_info("Flaris: skill icon % %", fmt_cstr(ff_job_skills[i].symbol), fmt_cstr(ok ? "focused" : "refused"));
       // a second click within the double-click time puts it in the Action Slot (OnLButtonDblClk, WndField.cpp:8337-8346)
@@ -187,6 +237,21 @@ static void ff_build_input(FfBuild *b, FfApplets *a, FfPlay *p, InputSystem *in,
   }
   if (clicks && in->buttons[MOUSE_LEFT].pressed_this_frame && ff_build_click(b, a, p, in->mouse_pos.x, in->mouse_pos.y))
     in->buttons[MOUSE_LEFT].pressed_this_frame = false;
+  if (b->drag && (in->buttons[MOUSE_LEFT].released_this_frame || !in->buttons[MOUSE_LEFT].is_pressed)) {
+    f32 dx = in->mouse_pos.x - b->drag_at[0], dy = in->mouse_pos.y - b->drag_at[1];
+    if (dx * dx + dy * dy > 16) b->drop = b->drag, b->drop_at[0] = in->mouse_pos.x, b->drop_at[1] = in->mouse_pos.y;
+    b->drag = 0;
+  }
+}
+
+// CWndTaskBar::OnDropIcon: a skill let go over a taskbar slot becomes the slot's SHORTCUT_SKILL (WndTaskBar.cpp:
+// 1871-1994)
+static void ff_build_drop(FfBuild *b, FfPlayHud *hud, f32 w, f32 h) {
+  if (!b->drop) return;
+  for (i32 i = 0; i < (i32)ARRAY_SIZE(hud->taskbar[0]); ++i)
+    if (ff_applet_inside(ff_item_task_slot(i, w, h), b->drop_at[0], b->drop_at[1]))
+      hud->taskbar[hud->page][i] = FF_TASKBAR_SKILL | (u32)b->drop;
+  b->drop = 0;
 }
 
 static i16 ff_build_z(const FfApplets *a, i32 slot) {
@@ -242,14 +307,17 @@ static void ff_build_draw(const FfBuild *b, const FfApplets *a, const FfPlay *p,
       if (r.w) ff_build_text(ff_applet_at(r, i < 2 ? 4 : 14, 1, r.w, 16), cstr_to_str(ff_build_skill_captions[i]), false, z);
     }
     for (i32 i = 0; i < FF_JOB_SKILL_COUNT; ++i) {
-      FfAppletRect r = ff_build_skill_icon(f, id, i);
+      FfAppletRect r = ff_build_skill_icon(f, id, i, p->job);
       if (!r.w) continue;
       b32 usable = ff_skills_check(&b->skills, p, i);
-      ff_applet_label(ff_applet_at(r, -12, -14, 50, 12), cstr_to_str(ff_job_skills[i].symbol + 11), 10,
-                      b->skills.focus == i + 1 ? (HzUIColor){255,214,90,255} : (HzUIColor){236,232,222,255}, z);
-      ff_build_text(ff_applet_at(r, 0, 24, 40, 14),
-                    usable ? str_format(&ta, "Lv %", fmt_i32(b->skills.staged[i]))
-                           : str_format(&ta, "L%+", fmt_i32(ff_job_skills[i].req_level)),
+      HzUIColor name = b->skills.focus == i + 1 ? (HzUIColor){255,214,90,255} : (HzUIColor){236,232,222,255};
+      String level = usable ? str_format(&ta, "Lv %", fmt_i32(b->skills.staged[i]))
+                            : str_format(&ta, "L%+", fmt_i32(ff_job_skills[i].req_level));
+      // a first job's icons stand 26 apart: the name and level go inside the icon's square
+      b32 page = !ff_job_skills[i].icon;
+      ff_applet_label(page ? ff_applet_at(r, -10, 0, 44, 12) : ff_applet_at(r, -12, -14, 50, 12),
+                      ff_hud_skill_label((u32)i), page ? 9 : 10, name, z);
+      ff_build_text(page ? ff_applet_at(r, 0, 12, 40, 12) : ff_applet_at(r, 0, 24, 40, 14), level,
                     b->skills.staged[i] > b->skills.level[i], z);
     }
   }
@@ -299,8 +367,14 @@ static void ff_build_parity_buffs(StringBuilder *sb, const FfTownBuffView *bs) {
 
 static void ff_build_parity_skills(StringBuilder *sb, const FfSkills *sk) {
   sb_append(sb, "skills {");
-  for (i32 i = 0; i < FF_JOB_SKILL_COUNT; ++i)
-    sb_append_format(sb, "%\"%\":%", fmt_cstr(i ? "," : ""), fmt_cstr(ff_job_skills[i].symbol), fmt_i32(sk->level[i]));
+  // the Vagrant page and every learned first-job skill
+  b32 first = true;
+  for (i32 i = 0; i < FF_JOB_SKILL_COUNT; ++i) {
+    if (!ff_job_skills[i].icon && !sk->level[i]) continue;
+    sb_append_format(sb, "%\"%\":%", fmt_cstr(first ? "" : ","), fmt_cstr(ff_job_skills[i].symbol),
+                     fmt_i32(sk->level[i]));
+    first = false;
+  }
   sb_append(sb, "}");
 }
 
@@ -312,7 +386,7 @@ static void ff_build_parity_rect(StringBuilder *sb, b32 *first, String key, FfAp
 }
 
 // ui.controls: screen rects of the build controls the runner aims at ("APP_CHARACTER3.101", "APP_SKILL3.icon:SI_*")
-static void ff_build_parity_controls(StringBuilder *sb, const FfApplets *a) {
+static void ff_build_parity_controls(StringBuilder *sb, const FfApplets *a, i32 job) {
   Allocator ta = FF_APPLET_ALLOC();
   b32 first = true;
   FfAppletRect f;
@@ -327,7 +401,8 @@ static void ff_build_parity_controls(StringBuilder *sb, const FfApplets *a) {
   if (slot >= 0) {
     i32 id = ff_applet_windows[slot].id;
     for (i32 i = 0; i < FF_JOB_SKILL_COUNT; ++i)
-      ff_build_parity_rect(sb, &first, str_format(&ta, "APP_SKILL3.icon:%", fmt_cstr(ff_job_skills[i].symbol)), ff_build_skill_icon(f, id, i));
+      ff_build_parity_rect(sb, &first, str_format(&ta, "APP_SKILL3.icon:%", fmt_cstr(ff_job_skills[i].symbol)),
+                           ff_build_skill_icon(f, id, i, job));
     ff_build_parity_rect(sb, &first, STR_FROM_CSTR("APP_SKILL3.plus"), ff_build_control(f, id, "WIDC_BUTTON1"));
     ff_build_parity_rect(sb, &first, STR_FROM_CSTR("APP_SKILL3.minus"), ff_build_control(f, id, "WIDC_BUTTON2"));
     ff_build_parity_rect(sb, &first, STR_FROM_CSTR("APP_SKILL3.reset"), ff_build_control(f, id, "WIDC_BUTTON3"));

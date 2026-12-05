@@ -21,6 +21,10 @@ PLAYER_MOTIONS = MOTIONS + ("MTI_BACK", "MTI_JUMP1", "MTI_JUMP2", "MTI_JUMP3", "
 # a mob flung by a force death flies in MTI_DMGFLY and lies in MTI_DMGDIE (ActionMoverMsg.cpp:953-960;
 # ActionMoverState.cpp:478-497)
 MOB_MOTIONS = MOTIONS + ("MTI_DMGFLY", "MTI_DMGDIE")
+# the first-job skills whose cast this port runs (call-path spec 09)
+CAST_SKILLS = ("SI_ASS_HEAL_HEALING", "SI_ASS_CHEER_MENTALSIGN", "SI_ASS_CHEER_HEAPUP", "SI_ASS_CHEER_QUICKSTEP",
+               "SI_ASS_CHEER_BEEFUP", "SI_ASS_CHEER_HASTE", "SI_ASS_CHEER_STONEHAND", "SI_MER_SUP_SWORDMASTER",
+               "SI_MER_SUP_IMPOWERWEAPON")
 SCHEMA = {
     "Mob": {
         "unsigned": "id item_id",
@@ -47,6 +51,7 @@ SCHEMA = {
         "float": "range reach",
     },
     "SkillRank": {"unsigned": "skill", "int": "rank min max fp mp"},
+    "SkillCast": {"unsigned": "id", "const char *": "motion loop fire"},
     "MobDrop": {"unsigned": "item probability", "int": "spec count counted option"},
     "MobKind": {"unsigned": "item", "int": "spec kind luck option"},
     "Luck": {"unsigned": "chance"},
@@ -907,6 +912,26 @@ def prepare_play(pack, selection):
     # the Vagrant's other job skills after the jobs' first, so ff_skill_specs keeps its first two rows
     for skill in ("SI_VAG_ONE_BRANDISH", "SI_VAG_ONE_OVERCUTTER"):
         add_clips(player_key, [add_skill(*vagrant, skill, "SRO_DIRECT")])
+    # the Mercenary's sword chain on the Vagrant's sword row, which a Mercenary swings as its own (call-path spec 09)
+    _, _, vslot, vkind, vweapon = vagrant
+    mrow = _one((r for r in job_table["records"] if r[0].get("symbol") == "JOB_MERCENARY"), "JOB_MERCENARY")
+    merc = dict(zip(job_table["columns"], mrow, strict=True))
+    for skill in ("SI_MER_ONE_SPLMASH", "SI_MER_ONE_KEENWHEEL", "SI_MER_ONE_BLINDSIDE"):
+        add_clips(player_key, [add_skill("JOB_MERCENARY", merc, vslot, vkind, vweapon, skill, "SRO_DIRECT")])
+    # the first jobs' buffs and heal: a KT_MAGIC raises the arm on dwUseMotion, holds the cast on the next motion and
+    # lets go on the one after (OBJMSG_MAGICCASTING, ActionMoverMsg.cpp:775-811; ActionMoverState.cpp:686-713); a
+    # KT_SKILL plays dwUseMotion alone (MoverSkill.cpp:769, 827-828)
+    for skill in CAST_SKILLS:
+        s, srefs, sid = _row(skill_sheet, "skill", skill)
+        motion_field = _one((k for k in s if k.startswith("dwUseMotion")), "skill use motion")
+        base = _motion(player, s[motion_field])
+        _need(_ref(s, srefs, motion_field, "motionSlot") == base, "skill motion slot ID mismatch")
+        steps = 3 if s["dwSkillType"] == "KT_MAGIC" else 1
+        tokens = [_one((k for k, v in player["motions"].items() if v["id"] == base + n), f"{skill} motion {n}")
+                  for n in range(steps)]
+        add_clips(player_key, tokens)
+        tokens += [tokens[0]] * (3 - steps)
+        rows["SkillCast"].append({"id": sid["id"], "motion": tokens[0], "loop": tokens[1], "fire": tokens[2]})
     exp = _table(pack, "expTable.inc", "experience")
     _need(
         exp["levelColumns"] == ["entryExp", "pxp", "statPoints", "limitExp"]

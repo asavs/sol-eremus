@@ -112,6 +112,9 @@ static CString ff_town_tid_text(u32 tid) {
                  : tid == FF_TID_BLINK_LIMIT   ? (CString)ff_blink_limit_text
                  // DoUseSkill's AddText of a raw string, never looked up in textClient (MoverSkill.cpp:638-646)
                  : tid == FF_TID_SKILLLEVEL1   ? "SkillLevel1 "
+                 : tid == FF_TID_SKILLLEVEL2   ? "SkillLevel2 "
+                 : tid == FF_TID_NOTELEWEAPON  ? (CString)ff_skill_noteleweapon_text
+                 : tid == FF_TID_DONOTUSEBUFF  ? (CString)ff_skill_donotusebuff_text
                  : tid == FF_TID_LIMITHP       ? (CString)ff_limit_hp_text
                  : tid == FF_TID_LIMITMP       ? (CString)ff_limit_mp_text
                  : tid == FF_TID_LIMITFP       ? (CString)ff_limit_fp_text
@@ -272,6 +275,7 @@ static void ff_town_client(FlyffRuntime *s) {
   }
   ff_party_nearby(&s->party, s->ecs, own);
   ff_town_client_bar(&s->seen, &s->asks, &s->hud, &s->play);
+  ff_town_client_cast(&s->asks, &s->hud, s->party.selected, s->seen.said.gear.item[FF_PARTS_RIDE] != 0);
   ff_town_client_combat(&s->seen, &s->asks, &s->play, &s->interact);
   if (ff_town_client_bank(&s->seen, &s->asks, body->pos, s->items.bank_closing)) ff_item_ui_moved(&s->items, &s->applets);
   s->items.bank_closing = false;

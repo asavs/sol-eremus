@@ -54,7 +54,9 @@ class HudPack:
         self.tables = {}
         for path,col,syms in [("propMotion.txt","szIconName",["MOT_BASE_AUTOATTACK"]),
                               ("propSkill.txt","szIcon",["SI_VAG_ONE_CLEANHIT","SI_ASS_KNU_BURSTCRACK",
-                                                                "SI_VAG_ONE_BRANDISH","SI_VAG_ONE_OVERCUTTER"])]:
+                                                                "SI_VAG_ONE_BRANDISH","SI_VAG_ONE_OVERCUTTER",
+                                                                "SI_MER_ONE_SPLMASH","SI_MER_ONE_KEENWHEEL",
+                                                                "SI_MER_ONE_BLINDSIDE"])]:
             records = []
             for sym in syms:
                 picture("client:Icon/"+sym+".DDS",(32,32))
@@ -126,7 +128,7 @@ class PlayHudTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"needs selected"):
             self.prepare()
 
-    def run_probe(self, *args):
+    def run_probe(self, *mode):
         area = self.pack.root
         (area/"private").mkdir()
         (area/"private/play_hud.inc").write_text(self.prepare()[0])
@@ -136,7 +138,7 @@ class PlayHudTests(unittest.TestCase):
         for d in ["","engine","vendor","generated","generated/engine","vendor/Vulkan-Headers/include"]:
             args += ["-isystem",str(ROOT/"hz/src"/d)]
         subprocess.run([*args,str(Path(__file__).with_name("play_hud_probe.c")),"-lm","-o",str(area/"probe")],check=True)
-        subprocess.run([area/"probe",*args],check=True)
+        subprocess.run([area/"probe",*mode],check=True)
 
     @unittest.skipUnless(shutil.which("clang") and (ROOT/"hz/src/engine/ui/ui.h").exists(),"needs Kaigen SDK headers and clang")
     def test_slot_dispatch_and_rejected_queue_do_not_consume_slots(self):
@@ -148,3 +150,7 @@ class PlayHudTests(unittest.TestCase):
         # for the revival each time, a press dragged off asks nothing, clicking never closes it, and it is gone only once
         # the server's HP is above 0 (resdata.inc:10964-10974; WndField.cpp:12205-12208, 12268-12270; DPClient.cpp:3271-3273)
         self.run_probe("revival")
+
+    @unittest.skipUnless(shutil.which("clang") and (ROOT/"hz/src/engine/ui/ui.h").exists(),"needs Kaigen SDK headers and clang")
+    def test_taskbar_job_skill_runs_melee_or_asks_a_cast(self):
+        self.run_probe("job_shortcut")

@@ -14,9 +14,9 @@ static void ff_town_client_bar(FfTownSeen *view, FfTownAsks *asks, FfPlayHud *hu
     b32 jobs = true;
     for (i32 i = 0; i < hud->draft_count; ++i) {
       u32 job = ff_town_job_of_slot(hud->draft[i]);
-      jobs = jobs && job, packed |= job << (3 * i);
+      jobs = jobs && job, packed |= job << (6 * i);
     }
-    if (!jobs) ff_hud_message(hud, p, "The action slot accepts Vagrant skills.");
+    if (!jobs) ff_hud_message(hud, p, "The action slot accepts melee skills.");
     if (!jobs || ff_town_ask(asks, FF_REQ_SKILL_BAR, packed, 0, 0, 0)) hud->bar_dirty = false;
   }
   hud->drafting = hud->bar_dirty || ff_town_asking(asks, FF_REQ_SKILL_BAR);
@@ -47,6 +47,17 @@ static void ff_town_client_bar(FfTownSeen *view, FfTownAsks *asks, FfPlayHud *hu
     hud->intent = false;
     ff_hud_message(hud, p, "Action unavailable: check target, skill and resources.");
   }
+}
+
+// a taskbar buff or heal: FF_REQ_SKILL_CAST on the character picked in the party window, else the caster; a WUI_NOW
+// or EXT_SELFCHGPARAMET skill always on the caster; a rider sends nothing (CMD_SetUseSkill, MoverMsg.cpp:176,
+// 207-226, 386-393)
+static void ff_town_client_cast(FfTownAsks *asks, FfPlayHud *hud, u32 picked, b32 flying) {
+  u32 job = hud->cast_job;
+  hud->cast_job = 0;
+  if (!job || flying) return;
+  const FfJobSkillCast *c = &ff_job_skill_casts[job - 1];
+  ff_town_ask(asks, FF_REQ_SKILL_CAST, job, c->now || c->exe == FF_EXT_SELFCHGPARAMET ? 0 : picked, 0, 0);
 }
 
 #endif

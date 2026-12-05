@@ -6,7 +6,7 @@
 #include "ecs/ecs.h"
 #include "netcode/netcode.h"
 
-#define FF_TOWN_PROTOCOL 0x4646545bu
+#define FF_TOWN_PROTOCOL 0x4646545cu
 #define FF_TOWN_PORT 4470
 #define FF_TOWN_PLAYERS 16
 #define FF_TOWN_BAG 42      // FF_INVENTORY_MAX
@@ -18,7 +18,7 @@
 #define FF_TOWN_FEED 16
 #define FF_TOWN_SWINGS 4 // ATK1 through ATK4 before another attack request
 #define FF_TOWN_GROUND 64 // things on the ground at once across the town
-#define FF_TOWN_SKILLS 4    // job skills a FF_REQ_SKILLS carries
+#define FF_TOWN_SKILLS 45   // MAX_SKILL_JOB (Mover.h:95): MAX_JOB_SKILL 3, MAX_EXPERT_SKILL 20, MAX_PRO_SKILL 20, 1, 1
 #define FF_TOWN_MOBS 160    // mob ghosts the spawn regions hold at most
 #define FF_TOWN_BUFFS 28    // MAX_SKILLBUFF_COUNT (SkillInfluence.h:11)
 #define FF_TOWN_ACTION_SLOTS 5 // MAX_SLOT_QUEUE (ProjectCmn.h:902)
@@ -39,7 +39,8 @@ enum {
                       // (OnUseSkill's SUT_QUEUESTART)
   FF_REQ_PICKUP,      // a drop serial
   FF_REQ_STATS,       // a..d STR, STA, DEX, INT to add (OnModifyStatus)
-  FF_REQ_SKILLS,      // a..d the job skills' new levels (OnDoUseSkillPoint)
+  FF_REQ_SKILLS,      // a..d up to eight job skills' new levels (OnDoUseSkillPoint), two to a word, each half
+                      // ff_skill_half's (job skill + 1) << 8 | level, ascending; 0 halves name none
   FF_REQ_TUTORIAL,    // a the guide chapter reached (OnTutorialState)
   FF_REQ_GUEST,       // a, b the low and high half of the guest key this browser or machine keeps
   FF_REQ_REVIVE,      // a dead character back at the lodestar (OnRevivalLodestar)
@@ -47,7 +48,7 @@ enum {
   FF_REQ_BANK_CLOSE,  // (OnCloseBankWnd)
   FF_REQ_NPC_BUFF,    // a npc: its SetBuffSkill buffs (OnNPCBuff)
   FF_REQ_BANK_PIN,    // a the old PIN, b the new one, each four digits as a number (OnChangeBankPass)
-  FF_REQ_SKILL_BAR,   // a the Action Slot's five slots, three bits each: a job skill + 1, 0 empty (OnSkillTaskBar)
+  FF_REQ_SKILL_BAR,   // a the Action Slot's five slots, six bits each: a job skill + 1, 0 empty (OnSkillTaskBar)
   FF_REQ_SKILL_STOP,  // the Action Slot stops (OnEndSkillQueue)
   FF_REQ_CAST_CANCEL, // a command given while an item's cast runs, which only cancels it (MoverMsg.cpp:182-208)
   FF_REQ_PARTY_INVITE, // a the invitee's roster slot + 1 (SendPartyMemberRequest)
@@ -58,6 +59,7 @@ enum {
   FF_REQ_PARTY_LEADER, // a the member's roster slot + 1 (SendPartyChangeLeader)
   FF_REQ_PARTY_ITEM,   // a the item share mode 0-3 (SendChangeShareItem)
   FF_REQ_PARTY_EXP,    // a the EXP share mode 0-3 (SendChangeShareExp)
+  FF_REQ_SKILL_CAST,   // a a job skill + 1, b the target's roster slot + 1, 0 the caster (OnUseSkill's idFocusObj)
   FF_REQ_COUNT,
 };
 
@@ -142,6 +144,9 @@ enum {
   FF_TID_PARTY_NOTMEMBER,   // TID_GAME_PARTYNOTEXMEMBER
   FF_TID_PARTY_NONE,        // TID_GAME_NOPARTY
   FF_TID_WRONGITEM,         // TID_GAME_WRONGITEM: the held item is not the hold the skill asks for
+  FF_TID_SKILLLEVEL2,       // DoUseSkill's AddText("SkillLevel2 "): the second prerequisite skill's rank is short
+  FF_TID_NOTELEWEAPON,      // TID_SKILL_NOTELEWEAPON: no weapon in hand carries an element
+  FF_TID_DONOTUSEBUFF,      // TID_GAME_DONOTUSEBUFF: the target holds this buff at a higher level
   FF_TID_FLIGHT_NOUSE,      // TID_PK_FLIGHT_NOUSE: an item with a ready time, used while riding
   FF_TID_USINGNOTLEVEL,     // TID_GAME_USINGNOTLEVEL: a Blinkwing's dwLimitLevel1 is above the level
 };
@@ -220,7 +225,7 @@ typedef struct FfProgress {
   i64 xp;
   i32 stat_points, skill_points;
   i32 str, sta, dex, intl;
-  i32 skill[FF_TOWN_SKILLS];
+  u8 skill[FF_TOWN_SKILLS]; // ranks, none past an ExpertMax of 20
   i32 mp, fp;
   i32 tutorial; // CMover::m_nTutorialState
 } FfProgress;
@@ -314,7 +319,7 @@ typedef struct FfInput {
   u32 flight_count, flight_mouse_x, flight_mouse_y;
   NET_F(.max = 1) NetInputEvent action;
   u32 seq; // the request's sequence number; the server takes each one once
-  NET_F(.max = 32) u32 op; // overflow clamps to FF_REQ_COUNT, never a valid operation
+  NET_F(.max = 33) u32 op; // overflow clamps to FF_REQ_COUNT, never a valid operation
   u32 a, b, c, d;
 } FfInput;
 

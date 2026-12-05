@@ -639,6 +639,12 @@ hz_internal void ft_ask(FtSim *s, u32 k, u32 op, u32 a, u32 b, u32 c, u32 d) {
   ft_run(s, 30);
 }
 
+// every lane: FF_REQ_SKILLS asking these levels of the first four job skills, two to a word
+hz_internal void ft_ask_skills(FtSim *s, u32 k, u32 l0, u32 l1, u32 l2, u32 l3) {
+  ft_ask(s, k, FF_REQ_SKILLS, ff_skill_half(0, (i32)l0) | ff_skill_half(1, (i32)l1) << 16,
+         ff_skill_half(2, (i32)l2) | ff_skill_half(3, (i32)l3) << 16, 0, 0);
+}
+
 // the NPC of that key nearest the start: a key a far town shares, as the Buff Pangs do, names the Flaris one
 hz_internal i32 ft_npc(CString key) {
   i32 best = -1;
@@ -1131,7 +1137,7 @@ void test_ff_town_vagrant(void) {
   lane_sync();
   ft_ask(s, 0, FF_REQ_STATS, 1, 0, 0, 0);
   ft_ask(s, 0, FF_REQ_STATS, 0, 0, 0, 1000);
-  ft_ask(s, 0, FF_REQ_SKILLS, 1, 0, 0, 0);
+  ft_ask_skills(s, 0, 1, 0, 0, 0);
   if (is_main_thread()) {
     const FfProgress *c = FT_SERVER(s, 0, FfProgress);
     test_check_true(c0.str == 15 && c0.stat_points > 0 && c0.skill_points >= ff_job_skills[0].points);
@@ -1422,7 +1428,7 @@ void test_ff_town_roster_damage(void) {
     PlatformFileData f = os_read_file(path, &ta.allocator);
     test_check_true(f.success && f.buffer_len > 64);
     String text = STR(f.buffer, f.buffer_len);
-    test_check_true(str_starts_with(text, STR_FROM_CSTR("type FfRosterFile\nversion 7\n")) &&
+    test_check_true(str_starts_with(text, STR_FROM_CSTR("type FfRosterFile\nversion 8\n")) &&
                     str_contains(text, STR_FROM_CSTR("cooldown_remaining")) && !str_contains(text, STR_FROM_CSTR("connection")) &&
                     !str_contains(text, STR_FROM_CSTR("live ")) && !str_contains(text, STR_FROM_CSTR("open ")) &&
                     !str_contains(text, STR_FROM_CSTR("locked ")));
@@ -1694,13 +1700,13 @@ void test_ff_town_character(void) {
     test_check_true(ff_job_skills[1].req_level == 5 && ff_job_skills[1].re_skill1 == 0 && ff_job_skills[1].re_level1 == 3);
   }
   lane_sync();
-  ft_ask(s, 0, FF_REQ_SKILLS, 0, 1, 0, 0);
+  ft_ask_skills(s, 0, 0, 1, 0, 0);
   if (is_main_thread()) {
     test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_RESKILLPOINT);
     test_check_true(FT_SERVER(s, 0, FfProgress)->skill[1] == 0 && FT_SERVER(s, 0, FfProgress)->skill_points == 20);
   }
   lane_sync();
-  ft_ask(s, 0, FF_REQ_SKILLS, 3, 1, 0, 0);
+  ft_ask_skills(s, 0, 3, 1, 0, 0);
   if (is_main_thread()) {
     const FfProgress *g = FT_CLIENT(s, 0, FfProgress);
     test_check_true(g->skill[0] == 3 && g->skill[1] == 1 && g->skill_points == 20 - 3 * ff_job_skills[0].points - ff_job_skills[1].points);
@@ -2591,7 +2597,7 @@ void test_ff_town_skill(void) {
     ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfProgress)->skill_points = 20;
   }
   lane_sync();
-  ft_ask(s, 0, FF_REQ_SKILLS, 3, 0, 0, 0);
+  ft_ask_skills(s, 0, 3, 0, 0, 0);
   if (is_main_thread()) {
     test_check_true(FT_SERVER(s, 0, FfProgress)->skill[0] == 3);
     ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfProgress)->fp = 0;
@@ -4358,7 +4364,8 @@ void test_ff_town_buff_roster_file(void) {
     disk.due = true;
     test_check_true(ff_town_roster_write(&disk, 0));
     PlatformFileData f = os_read_file(path, &ta.allocator);
-    test_check_true(f.success && str_starts_with(STR(f.buffer, f.buffer_len), STR_FROM_CSTR("type FfRosterFile\nversion 7\n")));
+    test_check_true(f.success &&
+                    str_starts_with(STR(f.buffer, f.buffer_len), STR_FROM_CSTR("type FfRosterFile\nversion 8\n")));
     FfRoster again = {.path = path, .saves = ALLOC_ARRAY(&ta.allocator, FfTownSave, FF_TOWN_ROSTER)};
     test_check_true(ff_town_roster_parse(&again, path) == FF_ROSTER_OK && again.count == 1 && again.saves[0].buffs.count == 0 &&
                     again.saves[0].character.level == 2 && again.saves[0].purse.penya == 125);
@@ -4377,15 +4384,16 @@ void test_ff_town_buff_roster_file(void) {
     test_check_true(ecs_resource_get(s->sw, FfRoster)->saves[0].buffs.count == 9);
     ft_destroy(s);
     TempAllocator ta = tctx_temp_allocator_begin(NULL);
-    // the writer's own v7 file, generated again with the second buff's skill made the first's: two records for Patience
+    // the writer's own file, generated again with the second buff's skill made the first's: two records for Patience
     PlatformFileData good = os_read_file(path, &ta.allocator);
     FfRosterFile *file = ALLOC(&ta.allocator, FfRosterFile);
     u32 version = 0;
     test_check_true(good.success && hzt_read_file(STR(good.buffer, good.buffer_len), &FfRosterFile_typeinfo, file, &version, NULL) &&
-                    version == 7 && file->characters.len == 1 && file->characters.items[0].buffs.len == 9);
+                    version == FF_TOWN_ROSTER_VERSION && file->characters.len == 1 &&
+                    file->characters.items[0].buffs.len == 9);
     file->characters.items[0].buffs.items[1].skill = file->characters.items[0].buffs.items[0].skill;
     StringBuilder sb = sb_create(4096, &ta.allocator);
-    hzt_write_file_generated(&sb, &FfRosterFile_typeinfo, file, 7);
+    hzt_write_file_generated(&sb, &FfRosterFile_typeinfo, file, FF_TOWN_ROSTER_VERSION);
     test_check_true(os_write_file_atomic(path, (const u8 *)sb_get(&sb), sb_length(&sb), 0) == OS_WRITE_OK);
     FfRoster disk = {.path = path, .saves = ALLOC_ARRAY(&ta.allocator, FfTownSave, FF_TOWN_ROSTER)};
     test_check_true(ff_town_roster_parse(&disk, path) != FF_ROSTER_OK);
@@ -5469,7 +5477,7 @@ void test_ff_town_skill_chain(void) {
   ft_skill_open(&s, &mob, &serial, 9506u);
   if (is_main_thread()) ft_skill_vagrant(s, mob, 11, 3, 3, 1, 38, 20);
   lane_sync();
-  ft_ask(s, 0, FF_REQ_SKILL_BAR, 1u | 2u << 3 | 3u << 6, 0, 0, 0);
+  ft_ask(s, 0, FF_REQ_SKILL_BAR, 1u | 2u << 6 | 3u << 12, 0, 0, 0);
   if (is_main_thread()) {
     ft_skill_vagrant(s, mob, 11, 3, 3, 1, 38, 20);
     FfMob *m = ecs_component_get_mut(s->sw, ecs_resource_get(s->sw, FfTownMobs)->entity[mob], FfMob);
@@ -5592,7 +5600,7 @@ void test_ff_town_skill_approach(void) {
   ft_skill_open(&s, &mob, &serial, 9507u);
   if (is_main_thread()) ft_skill_vagrant(s, mob, 11, 3, 3, 1, 38, 20);
   lane_sync();
-  ft_ask(s, 0, FF_REQ_SKILL_BAR, 1u | 2u << 3, 0, 0, 0);
+  ft_ask(s, 0, FF_REQ_SKILL_BAR, 1u | 2u << 6, 0, 0, 0);
   for (u32 how = FT_APPROACH_GO; how <= FT_APPROACH_STOP; ++how) {
     local_shared v3 at;
     if (is_main_thread()) at = ft_mob_get(s->sw, mob)->pos;
@@ -5743,7 +5751,7 @@ void test_ff_town_action_slot_learned(void) {
   ft_skill_open(&s, &mob, &serial, 9512u);
   if (is_main_thread()) ft_skill_vagrant(s, mob, 11, 3, 0, 0, 38, 20);
   lane_sync();
-  ft_ask(s, 0, FF_REQ_SKILL_BAR, 1u | 2u << 3, 0, 0, 0);
+  ft_ask(s, 0, FF_REQ_SKILL_BAR, 1u | 2u << 6, 0, 0, 0);
   if (is_main_thread()) {
     const FfSkillBar *bar = FT_SERVER(s, 0, FfSkillBar);
     test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_INVALID && !bar->slot[0] && !bar->slot[1]);
@@ -5807,7 +5815,7 @@ void test_ff_town_action_slot_learned(void) {
   }
   lane_sync();
   // the bar the server holds is not empty: one naming Over Cutter at rank 0 is refused whole, and the owner keeps it
-  ft_ask(s, 0, FF_REQ_SKILL_BAR, 1u | 2u << 3 | 3u << 6, 0, 0, 0);
+  ft_ask(s, 0, FF_REQ_SKILL_BAR, 1u | 2u << 6 | 3u << 12, 0, 0, 0);
   ft_run(s, 30);
   if (is_main_thread()) {
     const FfSkillBar *bar = FT_SERVER(s, 0, FfSkillBar), *own = FT_CLIENT(s, 0, FfSkillBar);
@@ -5832,15 +5840,15 @@ void test_ff_town_action_slot(void) {
   ft_skill_open(&s, &mob, &serial, 9503u);
   if (is_main_thread()) ft_skill_vagrant(s, mob, 11, 3, 3, 1, 38, 20);
   lane_sync();
-  ft_ask(s, 0, FF_REQ_SKILL_BAR, 3u | 1u << 3, 0, 0, 0);
+  ft_ask(s, 0, FF_REQ_SKILL_BAR, 3u | 1u << 6, 0, 0, 0);
   if (is_main_thread()) {
     const FfSkillBar *bar = FT_SERVER(s, 0, FfSkillBar);
     test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_INVALID && !bar->slot[0] && !bar->slot[1]);
   }
   lane_sync();
-  ft_ask(s, 0, FF_REQ_SKILL_BAR, 1u | 2u << 3 | 3u << 6, 0, 0, 0);
-  ft_ask(s, 0, FF_REQ_SKILL_BAR, 1u | 3u << 3 | 2u << 6, 0, 0, 0);
-  ft_ask(s, 0, FF_REQ_SKILL_BAR, 1u | 2u << 6, 0, 0, 0);
+  ft_ask(s, 0, FF_REQ_SKILL_BAR, 1u | 2u << 6 | 3u << 12, 0, 0, 0);
+  ft_ask(s, 0, FF_REQ_SKILL_BAR, 1u | 3u << 6 | 2u << 12, 0, 0, 0);
+  ft_ask(s, 0, FF_REQ_SKILL_BAR, 1u | 2u << 12, 0, 0, 0);
   if (is_main_thread()) {
     const FfSkillBar *bar = FT_SERVER(s, 0, FfSkillBar), *seen = &s->c[0].view.said.skill_bar;
     test_check_true(bar->slot[0] == 1 && bar->slot[1] == 2 && bar->slot[2] == 3 && !bar->slot[3] && !bar->slot[4]);
@@ -6091,7 +6099,7 @@ void test_ff_town_skill_roster(void) {
   test_check_true(ff_town_roster_write(&disk, 0));
   PlatformFileData f = os_read_file(path, &ta.allocator);
   String v7text = STR(f.buffer, f.buffer_len);
-  test_check_true(f.success && str_starts_with(v7text, STR_FROM_CSTR("type FfRosterFile\nversion 7\n")));
+  test_check_true(f.success && str_starts_with(v7text, STR_FROM_CSTR("type FfRosterFile\nversion 8\n")));
   FfRoster again = {.path = path, .saves = ALLOC_ARRAY(&ta.allocator, FfTownSave, FF_TOWN_ROSTER)};
   test_check_true(ff_town_roster_parse(&again, path) == FF_ROSTER_OK && again.count == 1);
   const FfSkillBar *v7 = &again.saves[0].skill_bar;
@@ -6108,7 +6116,8 @@ void test_ff_town_skill_roster(void) {
   // [Over Cutter, Clean Hit], [Clean Hit, -, Brandish], an unlearned skill or points past 100 are a damaged file
   FfRosterFile *file = ALLOC(&ta.allocator, FfRosterFile);
   u32 version = 0;
-  test_check_true(hzt_read_file(v7text, &FfRosterFile_typeinfo, file, &version, NULL) && version == 7);
+  test_check_true(hzt_read_file(v7text, &FfRosterFile_typeinfo, file, &version, NULL) &&
+                  version == FF_TOWN_ROSTER_VERSION);
   static const u8 bad[4][5] = {{3, 1}, {1, 0, 2}, {1, 2, 3}, {1, 2, 3}};
   for (u32 k = 0; k < 4; ++k) {
     FfRosterFile *copy = ALLOC(&ta.allocator, FfRosterFile);
@@ -6117,7 +6126,7 @@ void test_ff_town_skill_roster(void) {
     if (k == 2) copy->characters.items[0].skill[2] = 0;
     if (k == 3) copy->characters.items[0].action_point = 101;
     StringBuilder sb = sb_create(4096, &ta.allocator);
-    hzt_write_file_generated(&sb, &FfRosterFile_typeinfo, copy, 7);
+    hzt_write_file_generated(&sb, &FfRosterFile_typeinfo, copy, FF_TOWN_ROSTER_VERSION);
     test_check_true(os_write_file_atomic(path, (const u8 *)sb_get(&sb), sb_length(&sb), 0) == OS_WRITE_OK);
     test_check_true(ff_town_roster_parse(&v6, path) != FF_ROSTER_OK);
   }
@@ -6146,7 +6155,7 @@ void test_ff_town_skill_rejoin(void) {
     g->skill[0] = 3, g->skill[1] = 3, g->skill[2] = 1;
   }
   lane_sync();
-  ft_ask(s, 0, FF_REQ_SKILL_BAR, 1u | 2u << 3 | 3u << 6, 0, 0, 0);
+  ft_ask(s, 0, FF_REQ_SKILL_BAR, 1u | 2u << 6 | 3u << 12, 0, 0, 0);
   if (is_main_thread()) {
     ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfSkillBar)->action_point = 42;
     ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfAvatar)->save_dirty = true;
@@ -6214,23 +6223,23 @@ void test_ff_town_skill_ranks(void) {
     ecs_component_get_mut(s->sw, ft_avatar(s, 0), FfProgress)->skill_points = 28;
   }
   lane_sync();
-  ft_ask(s, 0, FF_REQ_SKILLS, 3, 0, 0, 0);
+  ft_ask_skills(s, 0, 3, 0, 0, 0);
   if (is_main_thread()) test_check_true(FT_SERVER(s, 0, FfProgress)->skill_points == 25 && FT_SERVER(s, 0, FfProgress)->skill[0] == 3);
   lane_sync();
-  ft_ask(s, 0, FF_REQ_SKILLS, 3, 3, 0, 0);
+  ft_ask_skills(s, 0, 3, 3, 0, 0);
   if (is_main_thread()) test_check_true(FT_SERVER(s, 0, FfProgress)->skill_points == 22 && FT_SERVER(s, 0, FfProgress)->skill[1] == 3);
   lane_sync();
-  ft_ask(s, 0, FF_REQ_SKILLS, 3, 3, 1, 0);
+  ft_ask_skills(s, 0, 3, 3, 1, 0);
   if (is_main_thread()) test_check_true(FT_SERVER(s, 0, FfProgress)->skill_points == 21 && FT_SERVER(s, 0, FfProgress)->skill[2] == 1);
   lane_sync();
-  ft_ask(s, 0, FF_REQ_SKILLS, 10, 3, 1, 0);
-  ft_ask(s, 0, FF_REQ_SKILLS, 11, 3, 1, 0);
+  ft_ask_skills(s, 0, 10, 3, 1, 0);
+  ft_ask_skills(s, 0, 11, 3, 1, 0);
   if (is_main_thread()) {
     const FfProgress *g = FT_SERVER(s, 0, FfProgress);
     test_check_true(ft_last_refusal(FT_SERVER(s, 0, FfFeed)) == FF_TID_RESKILLPOINT && g->skill[0] == 10 && g->skill_points == 14);
   }
   lane_sync();
-  ft_ask(s, 0, FF_REQ_SKILLS, 10, 10, 10, 0);
+  ft_ask_skills(s, 0, 10, 10, 10, 0);
   if (is_main_thread()) {
     const FfProgress *g = FT_SERVER(s, 0, FfProgress);
     test_check_true(g->skill[1] == 3 && g->skill[2] == 1 && g->skill_points == 14);
@@ -10212,7 +10221,7 @@ void test_ff_town_blinkwing_cancel(void) {
   // inside an Action Slot chain of Clean Hit and Brandish
   if (is_main_thread()) ft_skill_vagrant(s, mob, 11, 3, 3, 1, 38, 20);
   lane_sync();
-  ft_ask(s, 0, FF_REQ_SKILL_BAR, 1u | 2u << 3, 0, 0, 0);
+  ft_ask(s, 0, FF_REQ_SKILL_BAR, 1u | 2u << 6, 0, 0, 0);
   if (is_main_thread()) {
     ft_skill_vagrant(s, mob, 11, 3, 3, 1, 38, 20);
     ft_skill_durable(s, mob);
@@ -11096,7 +11105,7 @@ void test_ff_town_mercenary_job(void) {
   }
   lane_sync();
   // a skill point spent the same way writes levels and points only (DPSrvr.cpp:3270-3324)
-  ft_ask(s, 0, FF_REQ_SKILLS, (u32)learn[0], (u32)learn[1], (u32)learn[2], (u32)learn[3]);
+  ft_ask_skills(s, 0, (u32)learn[0], (u32)learn[1], (u32)learn[2], (u32)learn[3]);
   ft_run(s, 30);
   if (is_main_thread()) {
     const FfProgress *g = FT_SERVER(s, 0, FfProgress);
@@ -13274,3 +13283,4 @@ void test_ff_ui_enter_wire(void) {
   }
   lane_sync();
 }
+#include "ff_first_job_tests.inc"

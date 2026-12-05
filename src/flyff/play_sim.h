@@ -63,7 +63,8 @@ typedef struct {
   i64 xp, next_xp, earned_xp;
   b32 clean_hit;
   b32 assist; // the local sim's Assist training loadout: never a network character's job or hand
-  i32 slot_rank[5]; // network play: the learned level of each shortcut's job skill, as the server holds it
+  // network play: the learned level of each shortcut's job skill, as the server holds it
+  i32 slot_rank[FF_SKILL_SPEC_COUNT + 1];
   i32 queue_slot;   // network play: the shortcut whose next request starts the Action Slot, 0 none
   b32 bar_running;  // network play: the server runs the Action Slot, whose commands auto-attack never replaces
   i32 job, sex; // the character's, as the quest and item rules read them
@@ -110,7 +111,7 @@ typedef struct {
   i32 request_slot, request_target;
   u32 request_serial;
   b32 (*line_blocked)(void *context, v3 from, v3 to);
-  f32 cooldowns[4];
+  f32 cooldowns[FF_SKILL_SPEC_COUNT];
   void (*on_cue)(void *context, u32 mover_id, i32 cue, CString motion, u32 attacker);
   void *cue_context;
 } FfPlay;
@@ -255,7 +256,7 @@ static CString ff_play_attack_motion(const FfPlay *s) {
 }
 
 static b32 ff_play_reaches(const FfPlay *s, i32 slot, i32 target, v3 player) {
-  if (slot < 0 || slot > 4 || target < 0 || (u32)target >= s->count) return false;
+  if (slot < 0 || slot > FF_SKILL_SPEC_COUNT || target < 0 || (u32)target >= s->count) return false;
   const FfPlayMob *m = &s->mobs[target];
   return ff_play_reach(player,m->pos,
       slot ? ff_skill_specs[slot-1].reach : ff_job_specs[s->assist != 0].reach,ff_player_spec.radius,m->spec->radius);
@@ -272,11 +273,12 @@ static b32 ff_play_movement_locked(const FfPlay *s) {
 
 // the shortcut is known: level, job, a learnable Clean Hit and its clip (GetSkill, WndManager.cpp:6813)
 static b32 ff_play_known(const FfPlay *s, i32 slot) {
-  if (slot < 0 || slot > 4) return false;
-  // Brandish and Over Cutter are the server's alone: known once it says they are learned
-  if (slot >= 3 && (!s->remote || s->slot_rank[slot] < 1)) return false;
+  if (slot < 0 || slot > FF_SKILL_SPEC_COUNT) return false;
+  // past Clean Hit a skill is the server's alone: known once it says the character learned it, which its job and
+  // level gated; the local sim knows its preset's Clean Hit and Burst Crack
+  if ((slot >= 2 && s->remote) ? s->slot_rank[slot] < 1 : slot >= 3) return false;
   const FfSkillSpec *k = slot ? &ff_skill_specs[slot-1] : NULL;
-  if (k && (s->level<k->level || (slot==2 && !s->assist) || (slot==1 && s->assist))) return false;
+  if (k && (s->level<k->level || (!s->remote && ((slot==2 && !s->assist) || (slot==1 && s->assist))))) return false;
   if (slot==1 && !s->clean_hit && s->skill_points<1) return false;
   CString token = k ? (CString)k->motion : (CString)ff_job_specs[s->assist != 0].attack_motion;
   const FfMotionDef *clip = ff_model_motion_def(ff_player_type,ff_player_spec.id,token);
@@ -286,7 +288,7 @@ static b32 ff_play_known(const FfPlay *s, i32 slot) {
 // SetSkillQueue and the taskbar's drop take a skill only at a learned level of 1 or more that CheckSkill passes
 // (WndTaskBar.cpp:1806-1813, 1917-1924): the server's level in network play, the sim's own Clean Hit and preset else
 static b32 ff_play_learned(const FfPlay *s, i32 slot) {
-  if (slot < 1 || slot > 4 || !ff_play_known(s, slot)) return false;
+  if (slot < 1 || slot > FF_SKILL_SPEC_COUNT || !ff_play_known(s, slot)) return false;
   if (s->remote) return s->slot_rank[slot] >= 1;
   return slot == 1 ? s->clean_hit : slot == 2;
 }

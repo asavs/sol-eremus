@@ -630,7 +630,8 @@ static void ff_taskbar_poll(FfItemUi *u, FfPlayHud *hud, FfPlay *p, b32 *down) {
     down[KEY_F1 + i] = false;
     if (hud->confirm_reset || p->hp <= 0) continue;
     u32 item = hud->taskbar[hud->page][i];
-    if (item) ff_item_ui_use(u, p, ff_items_find(&u->items.bag, item));
+    if (item & FF_TASKBAR_SKILL) ff_hud_job_shortcut(hud, p, item & ~FF_TASKBAR_SKILL);
+    else if (item) ff_item_ui_use(u, p, ff_items_find(&u->items.bag, item));
     else ff_hud_skill_shortcut(hud, p, (i32)i);
   }
 }
@@ -958,6 +959,11 @@ static void ff_item_ui_draw(const FfItemUi *u, const FfApplets *a, const FfMedia
   for (i32 i = 0; i < 9; ++i) {
     u32 item = a->hud->taskbar[a->hud->page][i];
     if (!item) continue;
+    if (item & FF_TASKBAR_SKILL) {
+      ff_applet_label(ff_item_task_slot(i, w, h), ff_hud_skill_label((item & ~FF_TASKBAR_SKILL) - 1), 9,
+                      (HzUIColor){236,232,222,255}, (i16)(FF_APPLET_Z - 10));
+      continue;
+    }
     FfItemElem e = {item, ff_items_count(&u->items.bag, item), 0};
     ff_item_draw_elem(m, ff_item_task_slot(i, w, h), &e, false, (i16)(FF_APPLET_Z - 10));
   }
